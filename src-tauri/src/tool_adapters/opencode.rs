@@ -71,6 +71,72 @@ fn parse_document(bytes: Option<&[u8]>) -> Result<Value, ()> {
     }
 }
 
+/// 型号条目里按型号目录填的项。
+const PROFILE_FIELDS: [&str; 6] = [
+    "name",
+    "reasoning",
+    "variants",
+    "modalities",
+    "attachment",
+    "limit",
+];
+
+/// 自建的厂商 OpenCode 什么都不知道：思考档位得一档一档写出来才有得选，能看图
+/// 得写明（不写它就不让发图），上下文长度不写它就不知道什么时候该压缩。
+fn model_entry(id: &str) -> Value {
+    let mut entry = serde_json::json!({ "name": id });
+    let Some(profile) = crate::tool_model_profile::profile_any_case(id) else {
+        return entry;
+    };
+    if !profile.reasoning_levels.is_empty() {
+        let variants: Map<String, Value> = profile
+            .reasoning_levels
+            .iter()
+            .map(|level| {
+                (
+                    level.clone(),
+                    serde_json::json!({ "reasoningEffort": level }),
+                )
+            })
+            .collect();
+        entry["reasoning"] = true.into();
+        entry["variants"] = Value::Object(variants);
+    }
+    if let Some(input) = &profile.input {
+        let input: Vec<&str> = input
+            .iter()
+            .map(String::as_str)
+            .filter(|kind| ["text", "image", "audio", "video", "pdf"].contains(kind))
+            .collect();
+        entry["attachment"] = input.contains(&"image").into();
+        entry["modalities"] = serde_json::json!({ "input": input, "output": ["text"] });
+    }
+    if let (Some(context), Some(output)) = (profile.context_window, profile.max_output_tokens) {
+        entry["limit"] = serde_json::json!({ "context": context, "output": output });
+    }
+    entry
+}
+
+/// 型号目录更新后，把我们那一家里每个型号按目录填的项改成新的。
+pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut root = parse_document(Some(bytes)).ok()?;
+    let provider = root.get_mut("provider")?.get_mut(PROVIDER_ID)?;
+    if provider["options"]["baseURL"].as_str() != Some(PROXY_BASE) {
+        return None;
+    }
+    let mut changed = false;
+    for (id, entry) in provider.get_mut("models")?.as_object_mut()? {
+        let fresh = model_entry(id);
+        let Some(entry) = entry.as_object_mut() else {
+            continue;
+        };
+        changed |= common::replace_fields(entry, &fresh, &PROFILE_FIELDS);
+    }
+    let mut bytes = serde_json::to_vec_pretty(&root).ok()?;
+    bytes.push(b'\n');
+    changed.then_some(bytes)
+}
+
 pub(crate) fn render(
     existing: Option<&[u8]>,
     model: &str,
@@ -89,25 +155,7 @@ pub(crate) fn render(
         .ok_or(())?;
     let mut models = Map::new();
     for id in model_ids {
-        let mut entry = serde_json::json!({ "name": id });
-        let levels = crate::tool_model_profile::profile_any_case(id)
-            .map(|profile| profile.reasoning_levels.as_slice())
-            .unwrap_or_default();
-        // 自建的厂商 OpenCode 不知道有哪些思考档位，得一档一档写出来才有得选。
-        if !levels.is_empty() {
-            let variants: Map<String, Value> = levels
-                .iter()
-                .map(|level| {
-                    (
-                        level.clone(),
-                        serde_json::json!({ "reasoningEffort": level }),
-                    )
-                })
-                .collect();
-            entry["reasoning"] = true.into();
-            entry["variants"] = Value::Object(variants);
-        }
-        models.insert(id.clone(), entry);
+        models.insert(id.clone(), model_entry(id));
     }
     providers.insert(
         PROVIDER_ID.into(),

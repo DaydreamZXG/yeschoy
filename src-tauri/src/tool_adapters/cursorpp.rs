@@ -87,6 +87,40 @@ fn model_entry(id: &str) -> Value {
     Value::Object(model)
 }
 
+/// 型号目录更新后，我们那几家里的型号按新目录改显示名和长度上限。
+pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut root: Value = serde_json::from_slice(bytes).ok()?;
+    let mut changed = false;
+    for provider in root.get_mut("providers")?.as_array_mut()? {
+        if provider["name"].as_str() != Some(VENDOR)
+            || !provider["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(PROVIDER_PREFIX))
+        {
+            continue;
+        }
+        let Some(models) = provider.get_mut("models").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for model in models {
+            let Some(id) = model["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(model) = model.as_object_mut() else {
+                continue;
+            };
+            changed |= common::replace_fields(
+                model,
+                &model_entry(&id),
+                &["displayName", "contextTokenLimit", "maxOutputTokens"],
+            );
+        }
+    }
+    let mut bytes = serde_json::to_vec_pretty(&root).ok()?;
+    bytes.push(b'\n');
+    changed.then_some(bytes)
+}
+
 /// One provider per scoped key: each billing group has its own key.
 fn owned_providers(base_url: &str, credential: &ToolCredential) -> Result<Vec<Value>, ()> {
     let mut groups: Vec<(String, Vec<Value>)> = Vec::new();

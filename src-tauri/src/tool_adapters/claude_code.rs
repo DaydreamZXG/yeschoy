@@ -76,6 +76,56 @@ fn auto_compact_window(model: &str) -> Option<u64> {
     (window >= MIN).then(|| window.min(MAX))
 }
 
+fn context_windows(model_ids: &[String]) -> Map<String, Value> {
+    model_ids
+        .iter()
+        .filter_map(|id| {
+            let window = crate::tool_model_profile::capability_profile(id)?.context_window?;
+            Some((id.clone(), json!(window)))
+        })
+        .collect()
+}
+
+/// 型号目录更新后，型号菜单里的名字和能力族、每个型号的上下文长度、自动压缩的
+/// 窗口按新目录改过来。只认现在这种带型号菜单的写法。
+pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    if value["modelPicker"]["replaceBuiltInOptions"].as_bool() != Some(true) {
+        return None;
+    }
+    let before = value.clone();
+    let ids: Vec<String> = value["availableModels"]
+        .as_array()?
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    for option in value["modelPicker"]["options"].as_array_mut()? {
+        let Some(id) = option["model"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        option["label"] = json!(crate::tool_model_profile::display_name(&id));
+        option["behavesAs"] = json!(crate::tool_model_profile::claude_code_behaves_as(&id));
+    }
+    let windows = context_windows(&ids);
+    let window = value["model"].as_str().and_then(auto_compact_window);
+    let root = value.as_object_mut()?;
+    if windows.is_empty() {
+        root.remove("contextWindowByModel");
+    } else {
+        root.insert("contextWindowByModel".into(), Value::Object(windows));
+    }
+    match window {
+        Some(window) => root.insert("autoCompactWindow".into(), window.into()),
+        None => root.remove("autoCompactWindow"),
+    };
+    if value == before {
+        return None;
+    }
+    let mut bytes = serde_json::to_vec_pretty(&value).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
 fn render(existing: Option<&[u8]>, origin: &str, model: &str, helper: &str) -> Result<Vec<u8>, ()> {
     let mut root = match existing {
         Some(bytes) if !bytes.is_empty() => {
@@ -163,13 +213,7 @@ fn render_catalog(
     // both spellings. Claude Code's own schema does not list the key but
     // accepts unknown ones (`additionalProperties: {}`), so writing it is inert
     // there and useful to the surfaces that do read it.
-    let windows: serde_json::Map<String, Value> = model_ids
-        .iter()
-        .filter_map(|id| {
-            let window = crate::tool_model_profile::capability_profile(id)?.context_window?;
-            Some((id.clone(), json!(window)))
-        })
-        .collect();
+    let windows = context_windows(model_ids);
     let root = value.as_object_mut().ok_or(())?;
     if windows.is_empty() {
         // Same rule as `autoCompactWindow`: an entry left over from a previous

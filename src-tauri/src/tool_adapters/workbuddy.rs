@@ -69,6 +69,12 @@ fn configured_model(id: &str, key: &str, endpoint: &str, previous: Option<&Value
     // Full /v1/chat/completions URL. WorkBuddy otherwise appends that path again.
     model.insert("useCustomProtocol".into(), true.into());
 
+    apply_profile(&mut model, id);
+    Value::Object(model)
+}
+
+/// 按型号目录填的那几项：先拿掉，目录里有的再写上。
+fn apply_profile(model: &mut Map<String, Value>, id: &str) {
     for owned in [
         "supportsToolCall",
         "supportsImages",
@@ -101,7 +107,34 @@ fn configured_model(id: &str, key: &str, endpoint: &str, previous: Option<&Value
             model.insert("maxOutputTokens".into(), value.into());
         }
     }
-    Value::Object(model)
+}
+
+/// 型号目录更新后，我们写的那些型号（厂商是我们）按新目录改能力项，别家的不碰。
+pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut root = parse(Some(bytes)).ok()?;
+    let models = match &mut root {
+        Value::Array(models) => models,
+        Value::Object(object) => object.get_mut("models")?.as_array_mut()?,
+        _ => return None,
+    };
+    let mut changed = false;
+    for model in models {
+        let Some(model) = model.as_object_mut() else {
+            continue;
+        };
+        if model.get("vendor").and_then(Value::as_str) != Some(VENDOR) {
+            continue;
+        }
+        let Some(id) = model.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let before = model.clone();
+        apply_profile(model, &id);
+        changed |= *model != before;
+    }
+    let mut bytes = serde_json::to_vec_pretty(&root).ok()?;
+    bytes.push(b'\n');
+    changed.then_some(bytes)
 }
 
 fn update_models(
