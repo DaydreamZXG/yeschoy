@@ -351,6 +351,33 @@ const PROFILE_FIELDS: [&str; 7] = [
     "input_modalities",
 ];
 
+/// 型号目录更新后，已经写好的目录里按目录填的那几项（能不能看图、思考档位、
+/// 上下文长度）改成新的，别的不动。不是我们那份目录、或者没什么可改的，就是 `None`。
+pub(crate) fn refreshed_catalog(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+    if path.file_name()?.to_str()? != OWNED_CATALOG {
+        return None;
+    }
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let mut changed = false;
+    for model in value.get_mut("models")?.as_array_mut()? {
+        let Some(slug) = model["slug"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let fresh = catalog_value(&slug, CodexTransport::DirectResponses).ok()?;
+        let Some(model) = model.as_object_mut() else {
+            continue;
+        };
+        for field in PROFILE_FIELDS {
+            let wanted = &fresh["models"][0][field];
+            if model.get(field).is_some_and(|value| value != wanted) {
+                model.insert(field.into(), wanted.clone());
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| serde_json::to_vec_pretty(&value).ok())?
+}
+
 fn same_models(saved: &[u8], expected: &[u8]) -> bool {
     let strip = |bytes: &[u8]| {
         let mut value: Value = serde_json::from_slice(bytes).ok()?;

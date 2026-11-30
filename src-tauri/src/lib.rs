@@ -177,6 +177,12 @@ pub fn run() {
                     connection_recovery::follow_client_location,
                 )
                 .await;
+                // 型号目录更新过的话，已接好应用里的型号能力（能不能看图、思考档位、
+                // 上下文长度）跟着改，不用用户重新接。
+                let _ = tauri::async_runtime::spawn_blocking(
+                    connection_recovery::refresh_model_profiles,
+                )
+                .await;
                 // Resolve the user's login-shell environment (a macOS app
                 // launched from the Dock cannot see the exports a Terminal
                 // window would; see shell_environment for what that broke).

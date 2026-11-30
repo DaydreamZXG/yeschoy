@@ -111,6 +111,32 @@ fn render_model_catalog(
     pretty(&Value::Object(root.clone()))
 }
 
+/// 型号目录更新后，`models.json` 里我们那一家的型号按新目录补一遍，跟重新接一样。
+pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut root = parse_document(Some(bytes)).ok()?;
+    let provider = root.get_mut("providers")?.get_mut("yeschoy")?;
+    let ids: Vec<String> = provider
+        .get("models")?
+        .as_array()?
+        .iter()
+        .filter_map(|model| model["id"].as_str().map(str::to_owned))
+        .collect();
+    let previous = crate::tool_model_profile::without_profile_fields(
+        provider.get("models")?,
+        crate::tool_model_profile::ModelConsumer::Pi,
+    );
+    let models = crate::tool_model_profile::native_chat_catalog(
+        Some(&previous),
+        &ids,
+        crate::tool_model_profile::ModelConsumer::Pi,
+    );
+    if provider["models"] == models {
+        return None;
+    }
+    provider["models"] = models;
+    pretty(&root).ok()
+}
+
 fn render_settings(existing: Option<&[u8]>, model: &str) -> Result<Vec<u8>, ()> {
     let mut root = parse_document(existing)?;
     let root = root.as_object_mut().ok_or(())?;

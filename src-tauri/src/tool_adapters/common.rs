@@ -898,6 +898,26 @@ pub(crate) mod test_support {
 
 // Shared adapter predicates concern only public model IDs, never credentials.
 // They were hosted by the retired loopback Chat gateway.
+/// `fields` 里的每一项照 `fresh` 改：`fresh` 有就写上，没有就拿掉。返回有没有改。
+pub(crate) fn replace_fields(
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+    fresh: &serde_json::Value,
+    fields: &[&str],
+) -> bool {
+    let mut changed = false;
+    for field in fields {
+        match fresh.get(*field) {
+            Some(value) if entry.get(*field) != Some(value) => {
+                entry.insert((*field).into(), value.clone());
+                changed = true;
+            }
+            None if entry.remove(*field).is_some() => changed = true,
+            _ => {}
+        }
+    }
+    changed
+}
+
 pub(crate) fn validate_catalog(default: &str, ids: &[String]) -> Result<(), super::AdapterFailure> {
     let unique: HashSet<_> = ids.iter().collect();
     if ids.is_empty()

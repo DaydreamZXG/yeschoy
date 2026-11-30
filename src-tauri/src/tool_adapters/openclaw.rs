@@ -202,7 +202,47 @@ fn model_entry(id: &str) -> Value {
         entry["reasoning"] = true.into();
         entry["compat"] = compat;
     }
+    // 不写 `input` OpenClaw 当它只收文字，图就发不出去；上下文长度决定它什么时候压缩。
+    if let Some(profile) = crate::tool_model_profile::profile_any_case(id) {
+        if let Some(input) = &profile.input {
+            let input: Vec<&str> = input
+                .iter()
+                .map(String::as_str)
+                .filter(|kind| ["text", "image"].contains(kind))
+                .collect();
+            entry["input"] = json!(input);
+        }
+        if let Some(context) = profile.context_window {
+            entry["contextWindow"] = json!(context);
+        }
+    }
     entry
+}
+
+/// 型号目录更新后，把我们那一家的型号条目照新目录重写一遍。条目整个是我们写的。
+pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut root = parse_document(Some(bytes)).ok()?;
+    let provider = root
+        .get_mut("models")?
+        .get_mut("providers")?
+        .get_mut(PROVIDER_ID)?;
+    if provider["baseUrl"].as_str() != Some(PROXY_BASE) {
+        return None;
+    }
+    let mut changed = false;
+    for model in provider.get_mut("models")?.as_array_mut()? {
+        let Some(id) = model["id"].as_str() else {
+            continue;
+        };
+        let fresh = model_entry(id);
+        if *model != fresh {
+            *model = fresh;
+            changed = true;
+        }
+    }
+    let mut bytes = serde_json::to_vec_pretty(&root).ok()?;
+    bytes.push(b'\n');
+    changed.then_some(bytes)
 }
 
 pub(crate) fn render(
@@ -786,12 +826,16 @@ mod tests {
                             "supportedReasoningEfforts": ["none", "low", "high", "max"],
                             "reasoningEffortMap": { "off": "none" },
                         },
+                        "input": ["text"],
+                        "contextWindow": 1_048_576,
                     },
                     {
                         "id": "kimi-k3",
                         "name": "kimi-k3",
                         "reasoning": true,
                         "compat": { "supportedReasoningEfforts": ["low", "high", "max"] },
+                        "input": ["text", "image"],
+                        "contextWindow": 1_048_576,
                     },
                 ],
             })

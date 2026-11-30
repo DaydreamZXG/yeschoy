@@ -1250,6 +1250,114 @@ fn follow_helper(
     Ok(true)
 }
 
+/// 这份文件按现在的型号目录重写后的样子：能不能看图、思考档位、上下文长度这些
+/// 按目录填的项。不用改、认不出来都是 `None`。
+fn refreshed_bytes(tool: &str, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+    use crate::tool_adapters::{
+        claude_code, codex_desktop, cursorpp, dsh_web, openclaw, opencode, pi, workbuddy,
+    };
+    match tool {
+        "codex_desktop" => codex_desktop::refreshed_catalog(path, bytes),
+        "claude_code" => claude_code::refreshed(bytes),
+        "opencode" => opencode::refreshed(bytes),
+        "openclaw" => openclaw::refreshed(bytes),
+        "pi" => pi::refreshed(bytes),
+        "workbuddy" => workbuddy::refreshed(bytes),
+        "cursorpp" => cursorpp::refreshed(bytes),
+        "dsh_web" | "dsh_desktop" => dsh_web::refreshed(path, bytes),
+        _ => None,
+    }
+}
+
+/// 型号目录更新以后（新版本带的、或者启动时拉到的），已经接好的应用里按目录写的
+/// 型号能力还是接入那天的。不改的话，比如接的时候目录里还没有这个型号，应用就
+/// 一直以为它不能看图、没有思考档位，只能让用户重新接一次。
+///
+/// 只动还是我们写的样子的配置：用户或别的工具改过的不碰，留给界面照常报“要修”。
+/// 写文件和更新记录之间断电也没关系：下次启动时两边按目录改完仍然对得上，会接着做完。
+fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
+    let Some(mut record) = store.load(tool)? else {
+        return Ok(false);
+    };
+    if record.pending || record.previous.is_some() || record.rollback_checkpoint.is_some() {
+        return Ok(false);
+    }
+    let mut refreshed = record.clone();
+    let mut recorded = false;
+    for file in &mut refreshed.files {
+        if let Some(after) = refreshed_bytes(tool, &file.path, &file.after) {
+            file.after = after;
+            recorded = true;
+        }
+    }
+    // 每份文件只读一次：认它是不是我们写的、算改成什么、提交时比对有没有被
+    // 动过，用的都是这一份。一份已经改完、另一份还没改（中途断电）也认。
+    let mut staged: Option<common::FileTransaction> = None;
+    for (file, fresh) in record.files.iter().zip(&refreshed.files) {
+        let Some(live) = common::snapshot(&file.path).map_err(|_| Failure::Io)? else {
+            return Ok(false);
+        };
+        let ours = |after: &[u8]| live == after || still_ours(&file.path, after, &live);
+        if !ours(&file.after) && !ours(&fresh.after) {
+            return Ok(false);
+        }
+        let Some(target) = refreshed_bytes(tool, &file.path, &live) else {
+            continue;
+        };
+        match staged.as_mut() {
+            Some(transaction) => {
+                transaction.push_with_snapshot(file.path.clone(), Some(live), target)
+            }
+            None => {
+                common::FileTransaction::stage_with_snapshot(file.path.clone(), Some(live), target)
+                    .map(|transaction| staged = Some(transaction))
+            }
+        }
+        .map_err(|_| Failure::Io)?;
+    }
+    let wrote = staged.is_some();
+    if let Some(mut transaction) = staged {
+        match transaction.commit() {
+            Ok(()) => {}
+            Err(common::ConfigFailure::ExternalChange) => return Ok(false),
+            Err(_) => return Err(Failure::Io),
+        }
+    }
+    if recorded {
+        record.files = refreshed.files;
+        store.save(&record)?;
+    }
+    Ok(wrote || recorded)
+}
+
+/// 启动时做一次，在恢复各个本地转发之前。
+pub(crate) fn refresh_model_profiles() {
+    let Ok(_lock) = operation_lock() else {
+        return;
+    };
+    let Ok(Some(store)) = Store::open(false) else {
+        return;
+    };
+    for tool in [
+        "codex_desktop",
+        "claude_code",
+        "opencode",
+        "openclaw",
+        "pi",
+        "workbuddy",
+        "cursorpp",
+        "dsh_web",
+        "dsh_desktop",
+    ] {
+        let outcome = match refresh_profiles(&store, tool) {
+            Ok(true) => "refreshed",
+            Ok(false) => "unchanged",
+            Err(_) => "failed",
+        };
+        log::info!("model_profiles stage=refresh tool={tool} outcome={outcome}");
+    }
+}
+
 /// 启动时做一次。开发构建不做：不然在开发机上跑一下，就会把正式安装的那份
 /// 客户端接好的应用改成指向开发目录里的程序。
 pub(crate) fn follow_client_location() {
@@ -3276,5 +3384,118 @@ mod tests {
             common::snapshot(&file.path).unwrap().unwrap(),
             moved.into_bytes()
         );
+    }
+
+    #[test]
+    fn connected_apps_pick_up_capabilities_the_catalog_learned_later() {
+        let f = Fixture::new();
+        // 接的时候目录里还没有这个型号：写进去的是“只收文字、没有思考档位”。
+        let mut stale =
+            crate::tool_adapters::codex_desktop::bridge_catalog_models(&["gpt-6.2-sol".into()])
+                .unwrap();
+        stale["models"][0]["input_modalities"] = serde_json::json!(["text"]);
+        stale["models"][0]["supported_reasoning_levels"] = serde_json::json!([]);
+        let bytes = serde_json::to_vec_pretty(&stale).unwrap();
+        let file = connected(&f, "codex_desktop", "yeschoy-model-catalog.json", &bytes);
+        assert_eq!(refresh_profiles(&f.0, "codex_desktop"), Ok(true));
+        let live: Value =
+            serde_json::from_slice(&common::snapshot(&file.path).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            live["models"][0]["input_modalities"],
+            serde_json::json!(["text", "image"])
+        );
+        assert_ne!(
+            live["models"][0]["supported_reasoning_levels"],
+            serde_json::json!([])
+        );
+        assert_eq!(live["models"][0]["slug"], "gpt-6.2-sol");
+        assert!(configuration_matches(
+            &f.0.load("codex_desktop").unwrap().unwrap()
+        ));
+        assert_eq!(refresh_profiles(&f.0, "codex_desktop"), Ok(false));
+    }
+
+    #[test]
+    fn a_catalog_someone_else_changed_is_not_refreshed() {
+        let f = Fixture::new();
+        let mut stale =
+            crate::tool_adapters::codex_desktop::bridge_catalog_models(&["gpt-6.2-sol".into()])
+                .unwrap();
+        stale["models"][0]["input_modalities"] = serde_json::json!(["text"]);
+        let bytes = serde_json::to_vec_pretty(&stale).unwrap();
+        let file = connected(&f, "codex_desktop", "yeschoy-model-catalog.json", &bytes);
+        stale["models"][0]["priority"] = serde_json::json!(9);
+        let edited = serde_json::to_vec_pretty(&stale).unwrap();
+        common::atomic_write(&file.path, &edited).unwrap();
+        assert_eq!(refresh_profiles(&f.0, "codex_desktop"), Ok(false));
+        assert_eq!(common::snapshot(&file.path).unwrap().unwrap(), edited);
+    }
+
+    #[test]
+    fn an_interrupted_refresh_is_finished_on_the_next_start() {
+        let f = Fixture::new();
+        let settings = br#"{"provider":{"yeschoy":{"options":{"baseURL":"http://127.0.0.1:15732/opencode/v1"},"models":{"gpt-6.2-sol":{"name":"gpt-6.2-sol"}}}}}"#;
+        let file = connected(&f, "opencode", "opencode.json", settings);
+        let done = crate::tool_adapters::opencode::refreshed(settings).unwrap();
+        let value: Value = serde_json::from_slice(&done).unwrap();
+        let model = &value["provider"]["yeschoy"]["models"]["gpt-6.2-sol"];
+        assert_eq!(model["attachment"], true);
+        assert_eq!(model["modalities"]["input"], json!(["text", "image"]));
+        assert_eq!(model["limit"]["context"], 1_050_000);
+        common::atomic_write(&file.path, &done).unwrap();
+        assert!(!configuration_matches(
+            &f.0.load("opencode").unwrap().unwrap()
+        ));
+        assert_eq!(refresh_profiles(&f.0, "opencode"), Ok(true));
+        assert!(configuration_matches(
+            &f.0.load("opencode").unwrap().unwrap()
+        ));
+        assert_eq!(common::snapshot(&file.path).unwrap().unwrap(), done);
+    }
+
+    #[test]
+    fn every_catalog_driven_app_refreshes_its_model_capabilities() {
+        use crate::tool_adapters::{claude_code, cursorpp, openclaw, pi, workbuddy};
+        let pi_models = br#"{"providers":{"yeschoy":{"models":[{"id":"gpt-6.2-sol","name":"gpt-6.2-sol","input":["text"],"contextWindow":8192,"maxTokens":4096},{"id":"deepseek-v4-flash","name":"x","thinkingLevelMap":{"stale":"x"}}]}}}"#;
+        let value: Value = serde_json::from_slice(&pi::refreshed(pi_models).unwrap()).unwrap();
+        let sol = &value["providers"]["yeschoy"]["models"][0];
+        assert_eq!(sol["input"], json!(["text", "image"]));
+        assert_eq!(sol["contextWindow"], 1_050_000);
+        assert_eq!(sol["maxTokens"], 4096);
+        assert!(
+            value["providers"]["yeschoy"]["models"][1]["thinkingLevelMap"]
+                .get("stale")
+                .is_none()
+        );
+
+        let wb = br#"[{"id":"gpt-6.2-sol","vendor":"\u91ce\u83dcAPI","supportsImages":false},{"id":"x","vendor":"other","supportsImages":false}]"#;
+        let value: Value = serde_json::from_slice(&workbuddy::refreshed(wb).unwrap()).unwrap();
+        assert_eq!(value[0]["supportsImages"], true);
+        assert_eq!(value[1]["supportsImages"], false);
+
+        let cpp = br#"{"providers":[{"id":"yeschoy","name":"\u91ce\u83dcAPI","models":[{"id":"gpt-6.2-sol","displayName":"gpt-6.2-sol"}]}]}"#;
+        let value: Value = serde_json::from_slice(&cursorpp::refreshed(cpp).unwrap()).unwrap();
+        assert_eq!(
+            value["providers"][0]["models"][0]["contextTokenLimit"],
+            1_050_000
+        );
+
+        let cc = br#"{"model":"gpt-6.2-sol","availableModels":["gpt-6.2-sol"],"modelPicker":{"replaceBuiltInOptions":true,"options":[{"model":"gpt-6.2-sol","label":"gpt-6.2-sol","description":"gpt-6.2-sol"}]}}"#;
+        let value: Value = serde_json::from_slice(&claude_code::refreshed(cc).unwrap()).unwrap();
+        assert_eq!(value["contextWindowByModel"]["gpt-6.2-sol"], 1_050_000);
+        assert_eq!(value["autoCompactWindow"], 1_000_000);
+
+        let oc = format!(
+            r#"{{"models":{{"providers":{{"yeschoy":{{"baseUrl":"{}","models":[{{"id":"gpt-6.2-sol","name":"gpt-6.2-sol"}}]}}}}}}}}"#,
+            crate::openclaw_bridge::PROXY_BASE
+        );
+        let value: Value =
+            serde_json::from_slice(&openclaw::refreshed(oc.as_bytes()).unwrap()).unwrap();
+        let model = &value["models"]["providers"]["yeschoy"]["models"][0];
+        assert_eq!(model["input"], json!(["text", "image"]));
+        assert_eq!(model["reasoning"], true);
+        // 已经是新的：不改。
+        let fresh = openclaw::refreshed(oc.as_bytes()).unwrap();
+        assert!(openclaw::refreshed(&fresh).is_none());
     }
 }

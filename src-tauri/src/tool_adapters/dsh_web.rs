@@ -444,6 +444,86 @@ fn render_catalog(
     to_yaml_bytes(&root)
 }
 
+/// 我们那几家里的型号按新目录补一遍，别家的不碰。返回有没有改。
+fn refresh_providers(providers: &mut Mapping) -> Option<bool> {
+    let mut changed = false;
+    for (id, provider) in providers.iter_mut() {
+        if !id
+            .as_str()
+            .is_some_and(|id| is_owned_provider(id, provider))
+        {
+            continue;
+        }
+        let Some(provider) = provider.as_mapping_mut() else {
+            continue;
+        };
+        let key = Value::String("models".into());
+        let Some(previous) = provider
+            .get(&key)
+            .map(serde_json::to_value)
+            .transpose()
+            .ok()?
+        else {
+            continue;
+        };
+        let ids: Vec<String> = previous
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| model["id"].as_str().map(str::to_owned))
+            .collect();
+        let stripped = crate::tool_model_profile::without_profile_fields(
+            &previous,
+            crate::tool_model_profile::ModelConsumer::Dsh,
+        );
+        let models = crate::tool_model_profile::native_chat_catalog(
+            Some(&stripped),
+            &ids,
+            crate::tool_model_profile::ModelConsumer::Dsh,
+        );
+        if models != previous {
+            provider.insert(key, serde_yaml::to_value(models).ok()?);
+            changed = true;
+        }
+    }
+    Some(changed)
+}
+
+/// 型号目录更新后，`settings.yaml` 和 `cordis.patch.yml` 里我们那几家的型号按新目录改。
+pub(crate) fn refreshed(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut changed = false;
+    let root = match path.file_name()?.to_str()? {
+        "settings.yaml" => {
+            let mut root: Value = serde_yaml::from_slice(bytes).ok()?;
+            let providers = root
+                .get_mut(LLM_ENTRY)?
+                .get_mut("providers")?
+                .as_mapping_mut()?;
+            changed |= refresh_providers(providers)?;
+            root
+        }
+        "cordis.patch.yml" => {
+            let mut rows = parse_patch(Some(bytes)).ok()?;
+            for row in &mut rows {
+                if !is_entry_row(row, LLM_ENTRY) {
+                    continue;
+                }
+                let Some(providers) = row
+                    .get_mut("config")
+                    .and_then(|config| config.get_mut("providers"))
+                    .and_then(Value::as_mapping_mut)
+                else {
+                    continue;
+                };
+                changed |= refresh_providers(providers)?;
+            }
+            Value::Sequence(rows)
+        }
+        _ => return None,
+    };
+    changed.then(|| to_yaml_bytes(&root).ok())?
+}
+
 fn is_entry_row(row: &Value, id: &str) -> bool {
     // An `insert` row adds entries rather than configuring one.
     row.get("id").and_then(Value::as_str) == Some(id) && row.get("insert").is_none()
