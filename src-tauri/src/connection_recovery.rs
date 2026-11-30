@@ -1290,7 +1290,7 @@ fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
             recorded = true;
         }
     }
-    if !configuration_matches(&record) && !(recorded && configuration_matches(&refreshed)) {
+    if !(configuration_matches(&record) || recorded && configuration_matches(&refreshed)) {
         return Ok(false);
     }
     let mut staged: Option<common::FileTransaction> = None;
