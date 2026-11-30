@@ -1295,6 +1295,12 @@ fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
     let mut staged: Option<common::FileTransaction> = None;
     for (file, fresh) in record.files.iter().zip(&refreshed.files) {
         let Some(live) = common::snapshot(&file.path).map_err(|_| Failure::Io)? else {
+            // DSH 0.2 搬进 profile 以后会把 `settings.yaml` 改名，没了是正常的。
+            if tool.starts_with("dsh_")
+                && file.path.file_name().and_then(|name| name.to_str()) == Some("settings.yaml")
+            {
+                continue;
+            }
             return Ok(false);
         };
         let ours = |after: &[u8]| live == after || still_ours(&file.path, after, &live);
