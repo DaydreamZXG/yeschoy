@@ -1290,14 +1290,17 @@ fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
             recorded = true;
         }
     }
-    if !(configuration_matches(&record) || recorded && configuration_matches(&refreshed)) {
-        return Ok(false);
-    }
+    // 每份文件只读一次：认它是不是我们写的、算改成什么、提交时比对有没有被
+    // 动过，用的都是这一份。一份已经改完、另一份还没改（中途断电）也认。
     let mut staged: Option<common::FileTransaction> = None;
-    for file in &record.files {
+    for (file, fresh) in record.files.iter().zip(&refreshed.files) {
         let Some(live) = common::snapshot(&file.path).map_err(|_| Failure::Io)? else {
             return Ok(false);
         };
+        let ours = |after: &[u8]| live == after || still_ours(&file.path, after, &live);
+        if !ours(&file.after) && !ours(&fresh.after) {
+            return Ok(false);
+        }
         let Some(target) = refreshed_bytes(tool, &file.path, &live) else {
             continue;
         };
