@@ -282,6 +282,10 @@ pub async fn refresh_model_catalog_v1(request_id: String) -> Result<CatalogProje
     }
     let payload = serde_json::from_str::<Value>(&body).ok();
     tool_model_profile::install(catalog);
+    // 启动时已经按旧目录刷过一遍，这里拉到了新的，已接好的应用再跟着改一次。
+    let _ =
+        tauri::async_runtime::spawn_blocking(crate::connection_recovery::refresh_model_profiles)
+            .await;
     Ok(CatalogProjection {
         request_id,
         schema_version: 1,
