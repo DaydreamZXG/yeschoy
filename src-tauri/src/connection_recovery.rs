@@ -1293,12 +1293,14 @@ fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
     // 每份文件只读一次：认它是不是我们写的、算改成什么、提交时比对有没有被
     // 动过，用的都是这一份。一份已经改完、另一份还没改（中途断电）也认。
     let mut staged: Option<common::FileTransaction> = None;
-    for (file, fresh) in record.files.iter().zip(&refreshed.files) {
+    for (file, fresh) in record.files.iter().zip(refreshed.files.iter_mut()) {
         let Some(live) = common::snapshot(&file.path).map_err(|_| Failure::Io)? else {
             // DSH 0.2 搬进 profile 以后会把 `settings.yaml` 改名，没了是正常的。
             if tool.starts_with("dsh_")
                 && file.path.file_name().and_then(|name| name.to_str()) == Some("settings.yaml")
             {
+                // 没写过的文件，记录里也照原样留着，断开时才认得出放回来的那份。
+                fresh.after = file.after.clone();
                 continue;
             }
             return Ok(false);
