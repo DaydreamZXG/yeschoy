@@ -121,8 +121,12 @@ pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
         .iter()
         .filter_map(|model| model["id"].as_str().map(str::to_owned))
         .collect();
+    let previous = crate::tool_model_profile::without_profile_fields(
+        provider.get("models")?,
+        crate::tool_model_profile::ModelConsumer::Pi,
+    );
     let models = crate::tool_model_profile::native_chat_catalog(
-        provider.get("models"),
+        Some(&previous),
         &ids,
         crate::tool_model_profile::ModelConsumer::Pi,
     );

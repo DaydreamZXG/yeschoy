@@ -472,8 +472,12 @@ fn refresh_providers(providers: &mut Mapping) -> Option<bool> {
             .flatten()
             .filter_map(|model| model["id"].as_str().map(str::to_owned))
             .collect();
+        let stripped = crate::tool_model_profile::without_profile_fields(
+            &previous,
+            crate::tool_model_profile::ModelConsumer::Dsh,
+        );
         let models = crate::tool_model_profile::native_chat_catalog(
-            Some(&previous),
+            Some(&stripped),
             &ids,
             crate::tool_model_profile::ModelConsumer::Dsh,
         );

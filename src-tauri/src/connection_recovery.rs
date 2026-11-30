@@ -3456,11 +3456,16 @@ mod tests {
     #[test]
     fn every_catalog_driven_app_refreshes_its_model_capabilities() {
         use crate::tool_adapters::{claude_code, cursorpp, openclaw, pi, workbuddy};
-        let pi_models = br#"{"providers":{"yeschoy":{"models":[{"id":"gpt-6.2-sol","name":"gpt-6.2-sol","input":["text"]}]}}}"#;
+        let pi_models = br#"{"providers":{"yeschoy":{"models":[{"id":"gpt-6.2-sol","name":"gpt-6.2-sol","input":["text"],"contextWindow":8192,"maxTokens":4096},{"id":"deepseek-v4-flash","name":"x","thinkingLevelMap":{"stale":"x"}}]}}}"#;
         let value: Value = serde_json::from_slice(&pi::refreshed(pi_models).unwrap()).unwrap();
-        assert_eq!(
-            value["providers"]["yeschoy"]["models"][0]["input"],
-            json!(["text", "image"])
+        let sol = &value["providers"]["yeschoy"]["models"][0];
+        assert_eq!(sol["input"], json!(["text", "image"]));
+        assert_eq!(sol["contextWindow"], 1_050_000);
+        assert_eq!(sol["maxTokens"], 4096);
+        assert!(
+            value["providers"]["yeschoy"]["models"][1]["thinkingLevelMap"]
+                .get("stale")
+                .is_none()
         );
 
         let wb = br#"[{"id":"gpt-6.2-sol","vendor":"\u91ce\u83dcAPI","supportsImages":false},{"id":"x","vendor":"other","supportsImages":false}]"#;

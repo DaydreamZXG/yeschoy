@@ -571,6 +571,31 @@ pub(crate) fn native_chat_model(id: &str, consumer: ModelConsumer) -> Value {
     model
 }
 
+/// `native_chat_catalog` 合并时会留着旧条目里的上下文长度和思考设置。目录更新后
+/// 重算之前先把这些按目录写的项拿掉，新目录没有的（比如去掉了思考档位）才会跟着消失。
+pub(crate) fn without_profile_fields(models: &Value, consumer: ModelConsumer) -> Value {
+    let owned: &[&str] = match consumer {
+        ModelConsumer::Pi => &["input", "contextWindow", "reasoning", "thinkingLevelMap"],
+        ModelConsumer::Dsh => &["input", "contextWindow", "reasoningEfforts"],
+    };
+    let mut models = models.clone();
+    for model in models.as_array_mut().into_iter().flatten() {
+        let Some(model) = model.as_object_mut() else {
+            continue;
+        };
+        for key in owned {
+            model.remove(*key);
+        }
+        if let Some(compat) = model.get_mut("compat").and_then(Value::as_object_mut) {
+            compat.remove("supportsReasoningEffort");
+            if compat.is_empty() {
+                model.remove("compat");
+            }
+        }
+    }
+    models
+}
+
 /// A budget too small for a tool call to finish.
 ///
 /// Pi documents `maxTokens` as a real output ceiling, not display metadata, and
