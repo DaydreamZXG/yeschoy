@@ -304,6 +304,44 @@ pub(crate) fn prepare(
     })
 }
 
+/// 我们写的那几家都还在：id、接口、密钥一样，型号一个不少。
+fn providers_present(expected: &[Value], root: &Value) -> bool {
+    let Some(rules) = root["config"]["providerConfigRules"]["providerRules"].as_array() else {
+        return false;
+    };
+    expected.iter().all(|want| {
+        rules.iter().any(|have| {
+            have["providerId"] == want["providerId"]
+                && have["config"]["api"]["type"] == want["config"]["api"]["type"]
+                && have["config"]["api"]["baseUrl"] == want["config"]["api"]["baseUrl"]
+                && have["config"]["access"]["apiKey"] == want["config"]["access"]["apiKey"]
+                && have["config"]["personalModelIds"]
+                    .as_array()
+                    .zip(want["config"]["personalModelIds"].as_array())
+                    .is_some_and(|(h, w)| w.iter().all(|m| h.contains(m)))
+        })
+    })
+}
+
+/// ZCode 读到合法的文件会重新整理一遍，字节对不上不等于被别人改过：看我们写的
+/// 那几家还在不在。
+pub(crate) fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+    if !is_config_file(path) {
+        return None;
+    }
+    let ours: Value = serde_json::from_slice(ours).ok()?;
+    let expected: Vec<Value> = ours["config"]["providerConfigRules"]["providerRules"]
+        .as_array()?
+        .iter()
+        .filter(|rule| is_owned_provider(rule))
+        .cloned()
+        .collect();
+    if expected.is_empty() {
+        return None;
+    }
+    Some(serde_json::from_slice::<Value>(now).is_ok_and(|now| providers_present(&expected, &now)))
+}
+
 impl Prepared {
     pub(crate) fn changes(&self) -> &[common::FileChange] {
         self.transaction.changes()
@@ -323,21 +361,7 @@ impl Prepared {
             .map_err(|_| failed)?
             .ok_or(failed)?;
         let root: Value = serde_json::from_slice(&bytes).map_err(|_| failed)?;
-        let rules = root["config"]["providerConfigRules"]["providerRules"]
-            .as_array()
-            .ok_or(failed)?;
-        let present = self.expected.iter().all(|want| {
-            rules.iter().any(|have| {
-                have["providerId"] == want["providerId"]
-                    && have["config"]["api"]["type"] == want["config"]["api"]["type"]
-                    && have["config"]["api"]["baseUrl"] == want["config"]["api"]["baseUrl"]
-                    && have["config"]["access"]["apiKey"] == want["config"]["access"]["apiKey"]
-                    && have["config"]["personalModelIds"]
-                        .as_array()
-                        .zip(want["config"]["personalModelIds"].as_array())
-                        .is_some_and(|(h, w)| w.iter().all(|m| h.contains(m)))
-            })
-        });
+        let present = providers_present(&self.expected, &root);
         present.then_some(()).ok_or(failed)
     }
 
@@ -625,6 +649,25 @@ mod tests {
             &mut preserved,
         );
         assert_eq!(untouched, now);
+    }
+
+    #[test]
+    fn a_file_zcode_tidied_up_still_counts_as_ours() {
+        let path = PathBuf::from("/h/.zcode/v2/provider_config.json");
+        let ours = serde_json::to_vec(&written(Some(&users_file()))).unwrap();
+        let mut tidied = written(Some(&users_file()));
+        tidied["config"]["providerConfigRules"]["providerRules"][0]["config"]["visibility"] =
+            "visible".into();
+        let tidied_bytes = serde_json::to_vec_pretty(&tidied).unwrap();
+        assert_eq!(still_ours(&path, &ours, &tidied_bytes), Some(true));
+        tidied["config"]["providerConfigRules"]["providerRules"][1]["config"]["access"]["apiKey"] =
+            "someone-else".into();
+        let changed = serde_json::to_vec(&tidied).unwrap();
+        assert_eq!(still_ours(&path, &ours, &changed), Some(false));
+        assert_eq!(
+            still_ours(&PathBuf::from("/h/.ccursor/providers.json"), &ours, &ours),
+            None
+        );
     }
 
     #[test]

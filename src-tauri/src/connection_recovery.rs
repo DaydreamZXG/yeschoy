@@ -1104,7 +1104,7 @@ fn restore_files_inner(record: &Record, require_owned_restored: bool) -> Result<
     Ok(preserved)
 }
 
-/// 文件是不是还是接入时写下的那样。一字不差当然算；Cline、Hermes、OpenClaw
+/// 文件是不是还是接入时写下的那样。一字不差当然算；Cline、Hermes、OpenClaw、ZCode
 /// 的设置文件它们自己和用户平时都会改，看的是我们写的那一块还在不在、还是不是
 /// 那个样子，别处动了不算。
 pub(crate) fn configuration_matches(record: &Record) -> bool {
@@ -1117,8 +1117,9 @@ pub(crate) fn configuration_matches(record: &Record) -> bool {
 }
 
 fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> bool {
-    use crate::tool_adapters::{claude_desktop, cline, hermes, openclaw};
+    use crate::tool_adapters::{claude_desktop, cline, hermes, openclaw, zcode};
     claude_desktop::still_ours(path, ours, now)
+        .or_else(|| zcode::still_ours(path, ours, now))
         .or_else(|| cline::still_ours(path, ours, now))
         .or_else(|| hermes::still_ours(path, ours, now))
         .or_else(|| openclaw::still_ours(ours, now))
