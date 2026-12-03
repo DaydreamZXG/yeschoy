@@ -25,7 +25,6 @@
     "errorExit": "Can't confirm the quit status right now. Try again — nothing being saved is interrupted by force.",
     "cancel": "Cancel",
     "dismiss": "Dismiss",
-    "keepAndExit": "Quit, keep connections",
     "keepRestAndExit": "Quit, keep the rest",
     "background": "Keep running",
     "waitInBackground": "Wait in the background",

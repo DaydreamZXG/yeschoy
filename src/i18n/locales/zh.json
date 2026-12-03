@@ -25,7 +25,6 @@
     "errorExit": "刚才没确认到退出状态，再试一次。正在存的设置不会被打断。",
     "cancel": "取消",
     "dismiss": "收起提示",
-    "keepAndExit": "保留接入并退出",
     "keepRestAndExit": "保留剩余设置并退出",
     "background": "后台运行",
     "waitInBackground": "在后台等待",

@@ -664,42 +664,47 @@ fn windows_close_choice<R: tauri::Runtime>(window: &tauri::Window<R>) -> NativeC
     // The text follows the renderer's language (see ui_language), and so do
     // the button labels, so the body can name them.
     let language = ui_language::current();
+    // Keeping connections is offered only after a restore failed: on a normal
+    // quit, Codex/Claude Desktop would be left pointing at a bridge nobody runs.
+    if exit_response().status == ExitStatus::RestoreFailed {
+        let preserve = ask(
+            owner,
+            language.pick("有应用没能还原", "Some apps were not restored"),
+            language.pick(
+                "重试：再还原一次，先把那几个应用保存并关掉。\n直接退出：保留剩下的设置并退出。\n取消：回去。",
+                "Retry: restore again; save and close those apps first.\nQuit: keep the remaining settings and quit.\nCancel: go back.",
+            ),
+            [
+                language.pick("重试", "Retry"),
+                language.pick("直接退出", "Quit"),
+                language.pick("取消", "Cancel"),
+            ],
+        );
+        return if preserve == IDYES {
+            NativeCloseChoice::RestoreAndExit
+        } else if preserve == IDNO {
+            NativeCloseChoice::Exit
+        } else {
+            NativeCloseChoice::Cancel
+        };
+    }
     let result = ask(
         owner,
         language.pick("关闭 YesChoy？", "Close YesChoy?"),
         language.pick(
-            "恢复并退出：把接过的应用改回原来的设置，再退出。先保存手上的活；Codex/Claude 会被正常关掉，之后不会自动打开。别的命令行应用下次启动时生效。\n更多：后台运行，或保留接入直接退出。\n取消：回去。",
-            "Restore: put connected apps back to their original settings, then quit. Save your work first; Codex/Claude are closed normally and not reopened. Other command-line apps pick this up on their next start.\nMore: keep running in the background, or quit and keep the connections.\nCancel: go back.",
+            "恢复并退出：把接过的应用改回原来的设置，再退出。先保存手上的活；Codex/Claude 会被正常关掉，之后不会自动打开。别的命令行应用下次启动时生效。\n后台运行：藏到托盘里，连接不断。\n取消：回去。",
+            "Restore: put connected apps back to their original settings, then quit. Save your work first; Codex/Claude are closed normally and not reopened. Other command-line apps pick this up on their next start.\nHide: keep running in the tray and stay connected.\nCancel: go back.",
         ),
         [
             language.pick("恢复并退出", "Restore"),
-            language.pick("更多…", "More…"),
+            language.pick("后台运行", "Hide"),
             language.pick("取消", "Cancel"),
         ],
     );
     if result == IDYES {
         NativeCloseChoice::RestoreAndExit
     } else if result == IDNO {
-        let preserve = ask(
-            owner,
-            language.pick("保留接入？", "Keep the connections?"),
-            language.pick(
-                "直接退出：保留接入设置并退出，靠这个客户端转发的应用会断开。\n后台运行：藏到托盘里，连接不断。\n取消：回去。",
-                "Quit: quit and keep the connection settings; apps that go through this app will disconnect.\nHide: keep running in the tray and stay connected.\nCancel: go back.",
-            ),
-            [
-                language.pick("直接退出", "Quit"),
-                language.pick("后台运行", "Hide"),
-                language.pick("取消", "Cancel"),
-            ],
-        );
-        if preserve == IDYES {
-            NativeCloseChoice::Exit
-        } else if preserve == IDNO {
-            NativeCloseChoice::Background
-        } else {
-            NativeCloseChoice::Cancel
-        }
+        NativeCloseChoice::Background
     } else {
         NativeCloseChoice::Cancel
     }
