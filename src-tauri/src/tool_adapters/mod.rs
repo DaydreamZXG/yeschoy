@@ -13,6 +13,7 @@ pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod terminal_launch;
 pub(crate) mod workbuddy;
+pub(crate) mod zcode;
 
 use std::path::{Path, PathBuf};
 
