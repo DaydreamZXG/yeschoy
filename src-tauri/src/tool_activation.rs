@@ -27,7 +27,8 @@ use crate::{
     station_connect::connect_origin_is_acceptable,
     tool_adapters::{
         self, claude_code, claude_desktop, cline, codex_desktop, cursorpp, desktop_lifecycle,
-        dsh_web, hermes, openclaw, opencode, pi, workbuddy, AdapterFailure, ResolvedInstallation,
+        dsh_web, hermes, openclaw, opencode, pi, workbuddy, zcode, AdapterFailure,
+        ResolvedInstallation,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential, ToolModelRoute},
 };
@@ -411,6 +412,7 @@ fn request_is_valid(request: &ToolActivationRequest) -> bool {
                 | "hermes"
                 | "openclaw"
                 | "cursorpp"
+                | "zcode"
         )
         && bounded_plain_text(&request.model_id, 200)
         && bounded_plain_text(&request.billing_group, 128)
@@ -573,6 +575,7 @@ fn model_supports_tool(_pricing: &Value, _model_id: &str, tool_id: &str) -> bool
             | "hermes"
             | "openclaw"
             | "cursorpp"
+            | "zcode"
     )
 }
 
@@ -915,6 +918,7 @@ fn token_name(tool_id: &str) -> &'static str {
         "hermes" => "野菜API Hermes",
         "openclaw" => "野菜API OpenClaw",
         "cursorpp" => "野菜API Cursor++",
+        "zcode" => "野菜API ZCode",
         _ => "野菜API Desktop",
     }
 }
@@ -935,6 +939,7 @@ pub(crate) fn tool_for_token_name(name: &str) -> Option<&'static str> {
         "hermes",
         "openclaw",
         "cursorpp",
+        "zcode",
     ]
     .into_iter()
     // 新名字写应用名，旧名字写两字母代码。两种都要认：用量日志里它们会长期
@@ -1088,6 +1093,7 @@ fn token_code(tool_id: &str) -> &'static str {
         // 当成自己的收走。
         "openclaw" => "cw",
         "cursorpp" => "cp",
+        "zcode" => "zc",
         _ => "tool",
     }
 }
@@ -1111,6 +1117,7 @@ fn token_label(tool_id: &str) -> &'static str {
         "hermes" => "Hermes",
         "openclaw" => "OpenClaw",
         "cursorpp" => "CursorPP",
+        "zcode" => "ZCode",
         _ => "Desktop",
     }
 }
@@ -1800,6 +1807,7 @@ enum PreparedAdapter {
     Dsh(dsh_web::Prepared),
     WorkBuddy(workbuddy::Prepared),
     CursorPP(cursorpp::Prepared),
+    ZCode(zcode::Prepared),
 }
 
 impl PreparedAdapter {
@@ -1816,6 +1824,7 @@ impl PreparedAdapter {
             Self::Dsh(v) => v.changes(),
             Self::WorkBuddy(v) => v.changes(),
             Self::CursorPP(v) => v.changes(),
+            Self::ZCode(v) => v.changes(),
         }
     }
 
@@ -1839,6 +1848,7 @@ impl PreparedAdapter {
             Self::Dsh(value) => value.commit(),
             Self::WorkBuddy(value) => value.commit(),
             Self::CursorPP(value) => value.commit(),
+            Self::ZCode(value) => value.commit(),
         }
     }
 
@@ -1855,6 +1865,7 @@ impl PreparedAdapter {
             Self::Dsh(value) => value.rollback(),
             Self::WorkBuddy(value) => value.rollback(),
             Self::CursorPP(value) => value.rollback(),
+            Self::ZCode(value) => value.rollback(),
         }
     }
 }
@@ -1936,6 +1947,7 @@ fn prepare_adapter(
             workbuddy::prepare_catalog(&home, credential).map(PreparedAdapter::WorkBuddy)
         }
         "cursorpp" => cursorpp::prepare(&home, credential).map(PreparedAdapter::CursorPP),
+        "zcode" => zcode::prepare(&home, credential).map(PreparedAdapter::ZCode),
         _ => Err(AdapterFailure::ConfigurationFailed("invalid_request")),
     }
 }
@@ -1972,7 +1984,7 @@ async fn start_local_adapter(
             .start(credential.clone())
             .await
             .map(|_| ()),
-        "pi" | "dsh_web" | "workbuddy" | "dsh_desktop" | "cursorpp" => Ok(()),
+        "pi" | "dsh_web" | "workbuddy" | "dsh_desktop" | "cursorpp" | "zcode" => Ok(()),
         _ => Err(AdapterFailure::ConfigurationFailed("invalid_request")),
     }
 }
@@ -2016,6 +2028,7 @@ async fn open_configured_adapter(
         "dsh_desktop" => {
             desktop_lifecycle::open_unless_running("dsh_desktop", &installation.path).await
         }
+        "zcode" => desktop_lifecycle::open_unless_running("zcode", &installation.path).await,
         // 它活在 Cursor 里，自己会重读配置；接好就行，不替用户开 Cursor。
         "cursorpp" => Ok(()),
         "claude_code" | "pi" | "opencode" | "cline" | "hermes" | "openclaw" => {
@@ -3284,7 +3297,7 @@ pub async fn configure_desktop_tool_v2(
     .with_skipped(skipped))
 }
 
-const CONNECTION_TOOLS: [&str; 12] = [
+const CONNECTION_TOOLS: [&str; 13] = [
     "claude_code",
     "claude_desktop",
     "codex_desktop",
@@ -3297,6 +3310,7 @@ const CONNECTION_TOOLS: [&str; 12] = [
     "hermes",
     "openclaw",
     "cursorpp",
+    "zcode",
 ];
 
 /// Called only by the exit owner after admission closes and active operations
@@ -3574,7 +3588,7 @@ fn inspect_connections_with(
 
 pub(crate) fn needs_background(tool: &str, credential: &ToolCredential) -> bool {
     // Nothing of ours has to keep running: both read their key from a file.
-    if matches!(tool, "workbuddy" | "dsh_desktop" | "cursorpp") {
+    if matches!(tool, "workbuddy" | "dsh_desktop" | "cursorpp" | "zcode") {
         return false;
     }
     credential.has_model_set()
@@ -3618,7 +3632,7 @@ fn legacy_paths(tool: &str) -> Result<Vec<std::path::PathBuf>, AdapterFailure> {
         }
         "workbuddy" => vec![home.join(".workbuddy/models.json")],
         // Support began with the recovery journal: nothing legacy.
-        "opencode" | "cline" | "hermes" | "openclaw" | "cursorpp" => Vec::new(),
+        "opencode" | "cline" | "hermes" | "openclaw" | "cursorpp" | "zcode" => Vec::new(),
         // Desktop support began with the recovery journal: nothing legacy.
         "dsh_desktop" => Vec::new(),
         _ => return Err(AdapterFailure::UnsupportedProfile),

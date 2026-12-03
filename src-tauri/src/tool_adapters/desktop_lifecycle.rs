@@ -78,7 +78,7 @@ pub(crate) fn reloads_installation(tool_id: &str, path: &Path) -> bool {
 pub(crate) fn observes_running(tool_id: &str) -> bool {
     // These reload their configuration while running, so a running copy is
     // only ever focused, never restarted.
-    requires_reload(tool_id) || matches!(tool_id, "workbuddy" | "dsh_desktop")
+    requires_reload(tool_id) || matches!(tool_id, "workbuddy" | "dsh_desktop" | "zcode")
 }
 
 pub(crate) async fn open_unless_running(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
@@ -218,6 +218,7 @@ mod platform {
             "codex_desktop" => Some("com.openai.codex"),
             "workbuddy" => Some("com.tencent.workbuddy.mac"),
             "dsh_desktop" => Some("com.deepseek.dsh"),
+            "zcode" => Some("dev.zcode.app"),
             _ => None,
         }
     }

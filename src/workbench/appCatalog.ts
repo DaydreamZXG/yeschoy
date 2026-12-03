@@ -8,12 +8,13 @@ import dshIcon from "../assets/icons/official-dsh.svg";
 import opencodeIcon from "../assets/icons/official-opencode.svg";
 import workbuddyIcon from "../assets/icons/official-workbuddy.svg";
 import cursorppIcon from "../assets/icons/cursorpp.svg";
+import zcodeIcon from "../assets/icons/official-zcode.png";
 import type { ActivationToolId } from "../configuration/activation";
 
 /**
  * 工具清单唯一展示源（PRD §3.2 定案）。
  *
- * - `WORKBENCH_APPS`：已支持接入的应用。Claude Code / Claude Desktop / Codex / WorkBuddy / DeepSeek Harness / Pi / OpenCode / Cline / Hermes Agent / OpenClaw。
+ * - `WORKBENCH_APPS`：已支持接入的应用。Claude Code / Claude Desktop / Codex / WorkBuddy / DeepSeek Harness / Pi / OpenCode / Cline / Hermes Agent / OpenClaw / Cursor++ / ZCode。
  * - `COMING_SOON_APPS`：标注「即将支持」的应用，只展示、不提供接入入口。
  *
  * 这份清单和 `ACTIVATION_TOOL_IDS`（activation.ts，Rust 扫描/接入协议契约）
@@ -64,6 +65,7 @@ export const WORKBENCH_APPS: {
   { id: "hermes", name: "Hermes Agent", icon: hermesIcon, common: false },
   { id: "openclaw", name: "OpenClaw", icon: openclawIcon, common: false },
   { id: "cursorpp", name: "Cursor++", icon: cursorppIcon, common: false },
+  { id: "zcode", name: "ZCode", icon: zcodeIcon, common: false },
 ];
 
 /** 「即将支持」的应用：仅展示，无适配器、无接入入口（PRD §3.2）。 */

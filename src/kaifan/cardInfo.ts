@@ -350,6 +350,7 @@ const DIRECT_APPS: readonly string[] = [
   "dsh_web",
   "dsh_desktop",
   "cursorpp",
+  "zcode",
 ];
 
 /** 这个应用接这个型号时能用的方案。 */

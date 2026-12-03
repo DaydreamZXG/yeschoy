@@ -229,6 +229,7 @@ pub(super) fn guide_for(tool: &str, os: &str, arch: &str) -> Option<&'static str
         "dsh_web" => "https://github.com/deepseek-ai/deepseek-harness",
         "workbuddy" => "https://www.workbuddy.cn/",
         "dsh_desktop" => "https://www.deepseek.com/harness/",
+        "zcode" => "https://zcode.z.ai/cn/docs/install",
         _ => return None,
     })
 }

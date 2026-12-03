@@ -64,7 +64,8 @@ function targetScan(requestId = "target-scan-test") {
       | "cline"
       | "hermes"
       | "openclaw"
-      | "cursorpp",
+      | "cursorpp"
+      | "zcode",
     displayName: string,
   ) => ({
     toolId,
@@ -99,6 +100,7 @@ function targetScan(requestId = "target-scan-test") {
       target("hermes", "Hermes Agent"),
       target("openclaw", "OpenClaw"),
       target("cursorpp", "Cursor++"),
+      target("zcode", "ZCode"),
     ],
   };
 }
@@ -427,6 +429,7 @@ describe("desktop tool activation boundary", () => {
       "hermes",
       "openclaw",
       "cursorpp",
+      "zcode",
     ]);
     expect(native).toHaveBeenCalledWith("scan_activation_targets_v1", {
       request: { requestId: expect.stringMatching(/^target-scan-/) },

@@ -690,7 +690,7 @@ export function Join({
     setUndoing(true);
     let key: UndoKey;
     try {
-      key = undoKey(await onUndo(app), saved.restoreMode);
+      key = undoKey(await onUndo(app), saved.restoreMode, app);
     } catch {
       key = "restoreError";
     }

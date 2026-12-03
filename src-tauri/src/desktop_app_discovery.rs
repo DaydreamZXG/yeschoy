@@ -295,6 +295,7 @@ fn discover_macos_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
         "codex_desktop" => &["ChatGPT.app", "Codex.app"],
         "workbuddy" => &["WorkBuddy.app"],
         "dsh_desktop" => &["DeepSeek Harness.app"],
+        "zcode" => &["ZCode.app"],
         _ => &[],
     };
     let mut roots = vec![(PathBuf::from("/Applications"), LocationHint::Applications)];
@@ -423,6 +424,7 @@ fn windows_app_relative_executables(app_id: &str) -> &'static [&'static str] {
             "WorkBuddy\\WorkBuddy.exe",
         ],
         "dsh_desktop" => &["DeepSeek Harness.exe", "DeepSeekHarness.exe"],
+        "zcode" => &["ZCode.exe", "ZCode\\ZCode.exe"],
         _ => &[],
     }
 }
@@ -854,6 +856,8 @@ fn windows_relative_paths(app_id: &str, program_files: bool) -> &'static [&'stat
             "DeepSeekHarness\\DeepSeekHarness.exe",
             "DeepSeek Harness\\DeepSeek Harness.exe",
         ],
+        ("zcode", false) => &["Programs\\ZCode\\ZCode.exe", "ZCode\\ZCode.exe"],
+        ("zcode", true) => &["ZCode\\ZCode.exe"],
         ("dsh_desktop", true) => &[
             "DeepSeek Harness\\DeepSeek Harness.exe",
             "DeepSeekHarness\\DeepSeekHarness.exe",
@@ -934,6 +938,9 @@ fn windows_registered_name_matches(app_id: &str, name: &str, publisher: &str) ->
                 && (compact_publisher.is_empty()
                     || compact_publisher.contains("tencent")
                     || publisher.contains("腾讯"))
+        }
+        "zcode" => {
+            name == "zcode" && (compact_publisher.is_empty() || compact_publisher.contains("zcode"))
         }
         "dsh_desktop" => {
             name == "deepseekharness"
@@ -1178,6 +1185,7 @@ fn windows_app_paths_names(app_id: &str) -> &'static [&'static str] {
         "codex_desktop" => &["Codex.exe", "ChatGPT.exe"],
         "workbuddy" => &["WorkBuddy.exe"],
         "dsh_desktop" => &["DeepSeek Harness.exe", "DeepSeekHarness.exe"],
+        "zcode" => &["ZCode.exe"],
         _ => &[],
     }
 }

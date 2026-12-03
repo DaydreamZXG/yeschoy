@@ -370,6 +370,7 @@ function targets(requestId: string) {
     ["hermes", "Hermes Agent", "0.9.0"],
     ["openclaw", "OpenClaw", "2026.11.6"],
     ["cursorpp", "Cursor++", ""],
+    ["zcode", "ZCode", "4.1.2"],
   ] as const;
   return {
     requestId,

@@ -148,6 +148,7 @@ pub(crate) fn windows_package_name_matches(app_id: &str, name: &str) -> bool {
             name.as_str(),
             "deepseekharness" | "deepseek.harness" | "com.deepseek.harness"
         ),
+        "zcode" => matches!(name.as_str(), "zcode" | "dev.zcode.app"),
         _ => false,
     }
 }
@@ -167,6 +168,7 @@ pub(crate) fn windows_desktop_filename_matches(app_id: &str, path: &Path) -> boo
             name.eq_ignore_ascii_case("DeepSeek Harness.exe")
                 || name.eq_ignore_ascii_case("DeepSeekHarness.exe")
         }
+        "zcode" => name.eq_ignore_ascii_case("ZCode.exe"),
         _ => false,
     }
 }
@@ -213,6 +215,7 @@ pub(crate) fn windows_desktop_file_identity_matches(
                     || company.contains("deepseek")
                     || company_name.contains("深度求索"))
         }
+        "zcode" => product == "zcode" && (company.is_empty() || company.contains("zcode")),
         _ => false,
     };
     gui_executable && windows_desktop_filename_matches(app_id, path) && identity_matches
@@ -349,7 +352,7 @@ pub const PRIMARY_DESKTOP_APP_SPECS: [DesktopAppSpec; 2] = [
     },
 ];
 
-pub const DESKTOP_APP_SPECS: [DesktopAppSpec; 4] = [
+pub const DESKTOP_APP_SPECS: [DesktopAppSpec; 5] = [
     PRIMARY_DESKTOP_APP_SPECS[0],
     PRIMARY_DESKTOP_APP_SPECS[1],
     DesktopAppSpec {
@@ -362,6 +365,12 @@ pub const DESKTOP_APP_SPECS: [DesktopAppSpec; 4] = [
         display_name: "DeepSeek Harness",
         // Real CFBundleIdentifier of the shipped 0.2.0-rc.2 macOS app.
         expected_bundle_id: "com.deepseek.dsh",
+    },
+    DesktopAppSpec {
+        id: "zcode",
+        display_name: "ZCode",
+        // CFBundleIdentifier of the shipped 4.1.2 macOS app.
+        expected_bundle_id: "dev.zcode.app",
     },
 ];
 
