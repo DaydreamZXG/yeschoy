@@ -287,11 +287,9 @@ mod picker {
     pub(super) enum Failure {
         #[cfg_attr(any(target_os = "windows", target_os = "macos"), allow(dead_code))]
         Unsupported,
-        #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
         Unavailable,
     }
 
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     fn prompt(kind: Kind, display_name: &str) -> String {
         let language = crate::ui_language::current();
         match kind {
@@ -474,12 +472,61 @@ mod picker {
         }))
     }
 
+    /// Linux：GNOME 一类桌面带 zenity，KDE 带 kdialog，谁在就用谁。
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     pub(super) async fn pick(
         _window: &tauri::Window,
-        _kind: Kind,
-        _display_name: &str,
+        kind: Kind,
+        display_name: &str,
     ) -> Result<Option<PathBuf>, Failure> {
+        let title = prompt(kind, display_name);
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        let folder = matches!(kind, Kind::Cli(_));
+        let zenity: Vec<String> = [
+            "--file-selection".to_owned(),
+            format!("--title={title}"),
+            format!("--filename={home}/"),
+        ]
+        .into_iter()
+        .chain(folder.then(|| "--directory".to_owned()))
+        .collect();
+        let kdialog: Vec<String> = vec![
+            if folder {
+                "--getexistingdirectory"
+            } else {
+                "--getopenfilename"
+            }
+            .to_owned(),
+            home,
+            "--title".to_owned(),
+            title,
+        ];
+        for (program, args) in [("zenity", zenity), ("kdialog", kdialog)] {
+            let output = match tokio::process::Command::new(program)
+                .args(&args)
+                .kill_on_drop(true)
+                .output()
+                .await
+            {
+                Ok(output) => output,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(Failure::Unavailable),
+            };
+            // 两个都是取消返回 1、出错返回别的。
+            return match output.status.code() {
+                Some(0) => {
+                    let text =
+                        String::from_utf8(output.stdout).map_err(|_| Failure::Unavailable)?;
+                    let chosen = PathBuf::from(text.trim_end_matches(['\n', '\r']));
+                    Ok(Some(match kind {
+                        Kind::Desktop(_) => chosen,
+                        Kind::Cli(executable) => chosen.join(executable),
+                    }))
+                }
+                Some(1) => Ok(None),
+                _ => Err(Failure::Unavailable),
+            };
+        }
         Err(Failure::Unsupported)
     }
 }

@@ -84,6 +84,8 @@ impl Channel {
                 "yeschoy-{version}-{}-windows-x86_64-installer.exe",
                 self.variant
             )
+        } else if cfg!(target_os = "linux") {
+            format!("yeschoy-{version}-{}-linux-x86_64.AppImage", self.variant)
         } else {
             format!(
                 "yeschoy-{version}-{}-macos-universal.app.tar.gz",
@@ -144,6 +146,8 @@ mod tests {
         );
         let suffix = if cfg!(target_os = "windows") {
             "windows-x86_64-installer.exe"
+        } else if cfg!(target_os = "linux") {
+            "linux-x86_64.AppImage"
         } else {
             "macos-universal.app.tar.gz"
         };
@@ -170,6 +174,8 @@ mod tests {
         let version = "0.4.17";
         let suffix = if cfg!(target_os = "windows") {
             "windows-x86_64-installer.exe"
+        } else if cfg!(target_os = "linux") {
+            "linux-x86_64.AppImage"
         } else {
             "macos-universal.app.tar.gz"
         };

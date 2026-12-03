@@ -12,6 +12,8 @@ pub(crate) enum DesktopLaunchTarget {
     MacBundle(PathBuf),
     WindowsExecutable(PathBuf),
     WindowsPackage(WindowsPackageApplication),
+    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    LinuxExecutable(PathBuf),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -378,14 +380,16 @@ pub const DESKTOP_APP_SPECS: [DesktopAppSpec; 5] = [
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub enum LocationHint {
     None,
-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", test)),
+        allow(dead_code)
+    )]
     Applications,
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     UserApplications,
     LocalAppData,
     ProgramFiles,
     /// A location the user picked by hand (`manual_locations`).
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     Manual,
     Multiple,
     Unsupported,

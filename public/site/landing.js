@@ -48,14 +48,14 @@
   }
 
   const ua = navigator.userAgent || "";
-  const platform = /iPhone|iPad|Android/i.test(ua) ? null : /Mac/i.test(ua) ? "mac" : /Windows/i.test(ua) ? "windows" : null;
-  if (platform === "mac") {
+  const platform = /iPhone|iPad|Android/i.test(ua) ? null : /Mac/i.test(ua) ? "mac" : /Windows/i.test(ua) ? "windows" : /Linux|X11/i.test(ua) ? "linux" : null;
+  if (platform === "mac" || platform === "linux") {
     const main = document.querySelector(".btn-main");
     const alt = document.querySelector(".btn-alt");
     if (main && alt) {
-      main.href = "/dl/mac";
-      main.dataset.dl = "mac";
-      main.querySelector("[data-dl-label]").textContent = "下载 Mac 版";
+      main.href = `/dl/${platform}`;
+      main.dataset.dl = platform;
+      main.querySelector("[data-dl-label]").textContent = platform === "mac" ? "下载 Mac 版" : "下载 Linux 版";
       alt.href = "/dl/windows";
       alt.dataset.dl = "windows";
       alt.textContent = "下载 Windows 版";

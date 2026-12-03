@@ -92,7 +92,7 @@ pub(crate) fn activation_candidates(app_id: &str) -> Vec<DesktopActivationCandid
     #[cfg(target_os = "windows")]
     let candidates = discover_windows_candidates(spec);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let candidates: Vec<Candidate> = Vec::new();
+    let candidates = discover_linux_candidates(spec).unwrap_or_default();
 
     candidates
         .into_iter()
@@ -120,10 +120,7 @@ pub(crate) fn resolve_launch_target(app_id: &str, path: &Path) -> Option<Desktop
     #[cfg(target_os = "windows")]
     let candidates = discover_windows_candidates(spec);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let candidates: Vec<Candidate> = {
-        let _ = spec;
-        Vec::new()
-    };
+    let candidates = discover_linux_candidates(spec).unwrap_or_default();
     select_launch_target(candidates, &canonical)
 }
 
@@ -146,8 +143,8 @@ fn activation_path_exists(path: &Path) -> bool {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn activation_path_exists(_path: &Path) -> bool {
-    false
+fn activation_path_exists(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// Implements the frozen `desktop-app-discovery@v1` query.
@@ -186,8 +183,8 @@ fn observe_app(spec: DesktopAppSpec) -> DesktopAppObservation {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = spec;
-        DesktopAppObservation::Unsupported
+        discover_linux_candidates(spec)
+            .map_or(DesktopAppObservation::Unsupported, classify_candidates)
     }
 }
 
@@ -217,7 +214,6 @@ pub(crate) fn validate_manual(
 /// The application at the remembered location, if it still checks out. It
 /// replaces the scan rather than joining it: the user picked it because the
 /// scan found nothing, or the wrong copy.
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn manual_candidate(spec: DesktopAppSpec) -> Option<Candidate> {
     let path = crate::manual_locations::desktop_location(spec.id)?;
     manual_candidate_at(spec.id, &path).ok()
@@ -277,12 +273,71 @@ fn manual_candidate_at(
     })
 }
 
+/// Linux 上只有 ZCode 出了桌面版：deb/rpm 装在 /opt/ZCode，AppImage 放哪都行，
+/// 所以 AppImage 要用户自己指一下。其余桌面应用没有 Linux 版，返回 None。
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn discover_linux_candidates(spec: DesktopAppSpec) -> Option<Vec<Candidate>> {
+    if !LINUX_DESKTOP_APPS.contains(&spec.id) {
+        return None;
+    }
+    if let Some(candidate) = manual_candidate(spec) {
+        return Some(vec![candidate]);
+    }
+    let mut found: Vec<Candidate> = Vec::new();
+    for path in ["/opt/ZCode/zcode"] {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            continue;
+        };
+        if canonical.is_file() && !found.iter().any(|c| c.path == canonical) {
+            found.push(linux_candidate(canonical, LocationHint::Applications));
+        }
+    }
+    Some(found)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const LINUX_DESKTOP_APPS: [&str; 1] = ["zcode"];
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn linux_candidate(path: PathBuf, location_hint: LocationHint) -> Candidate {
+    Candidate {
+        path: path.clone(),
+        location_hint,
+        bundle_identifier: String::new(),
+        version: String::new(),
+        launch_target: DesktopLaunchTarget::LinuxExecutable(path),
+    }
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn manual_candidate_at(
-    _app_id: &str,
-    _path: &Path,
+    app_id: &str,
+    path: &Path,
 ) -> Result<Candidate, crate::manual_locations::Rejection> {
-    Err(crate::manual_locations::Rejection::Unsupported)
+    use crate::manual_locations::Rejection;
+    if !LINUX_DESKTOP_APPS.contains(&app_id) {
+        return Err(Rejection::Unsupported);
+    }
+    if !path.is_absolute() || !path.is_file() {
+        return Err(Rejection::WrongFile);
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|_| Rejection::WrongFile)?;
+    if !linux_desktop_filename_matches(app_id, &canonical) {
+        return Err(Rejection::WrongFile);
+    }
+    Ok(linux_candidate(canonical, LocationHint::Manual))
+}
+
+#[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
+fn linux_desktop_filename_matches(app_id: &str, path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    match app_id {
+        "zcode" => lower == "zcode" || (lower.starts_with("zcode") && lower.ends_with(".appimage")),
+        _ => false,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1821,5 +1876,25 @@ mod tests {
         )
         .is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn linux_zcode_accepts_the_deb_binary_and_appimages_only() {
+        for name in ["zcode", "ZCode-4.1.2-linux-x64.AppImage", "zcode.appimage"] {
+            assert!(linux_desktop_filename_matches(
+                "zcode",
+                Path::new(&format!("/x/{name}"))
+            ));
+        }
+        for name in ["zcode.sh", "Other.AppImage", "ZCode.exe"] {
+            assert!(!linux_desktop_filename_matches(
+                "zcode",
+                Path::new(&format!("/x/{name}"))
+            ));
+        }
+        assert!(!linux_desktop_filename_matches(
+            "claude_desktop",
+            Path::new("/x/zcode")
+        ));
     }
 }
