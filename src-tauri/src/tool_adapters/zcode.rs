@@ -339,7 +339,43 @@ pub(crate) fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
     if expected.is_empty() {
         return None;
     }
-    Some(serde_json::from_slice::<Value>(now).is_ok_and(|now| providers_present(&expected, &now)))
+    let ids = owned_ids(&expected);
+    let rules = |root: &Value| -> Vec<Value> {
+        root["config"]["modelConfigRules"]["providerModelRules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|rule| {
+                rule["providerId"]
+                    .as_str()
+                    .is_some_and(|id| ids.iter().any(|o| o == id))
+            })
+            .cloned()
+            .collect()
+    };
+    let written = rules(&ours);
+    Some(serde_json::from_slice::<Value>(now).is_ok_and(|now| {
+        let current = rules(&now);
+        // 用户在 ZCode 里改过哪个型号的设置，就不算我们的了，刷新也不去盖它。
+        providers_present(&expected, &now)
+            && written.iter().all(|want| {
+                current.iter().any(|have| {
+                    have["providerId"] == want["providerId"]
+                        && have["modelId"] == want["modelId"]
+                        && contains(&have["config"], &want["config"])
+                })
+            })
+    }))
+}
+
+/// `now` 里有 `need` 写的每一项、值也一样；ZCode 补上的默认值不算改动。
+fn contains(now: &Value, need: &Value) -> bool {
+    match (now, need) {
+        (Value::Object(now), Value::Object(need)) => need
+            .iter()
+            .all(|(key, value)| now.get(key).is_some_and(|have| contains(have, value))),
+        (now, need) => now == need,
+    }
 }
 
 impl Prepared {
@@ -660,6 +696,11 @@ mod tests {
             "visible".into();
         let tidied_bytes = serde_json::to_vec_pretty(&tidied).unwrap();
         assert_eq!(still_ours(&path, &ours, &tidied_bytes), Some(true));
+        let mut edited = tidied.clone();
+        edited["config"]["modelConfigRules"]["providerModelRules"][3]["config"]["properties"]
+            ["contextWindow"] = 1.into();
+        let edited = serde_json::to_vec(&edited).unwrap();
+        assert_eq!(still_ours(&path, &ours, &edited), Some(false));
         tidied["config"]["providerConfigRules"]["providerRules"][1]["config"]["access"]["apiKey"] =
             "someone-else".into();
         let changed = serde_json::to_vec(&tidied).unwrap();
