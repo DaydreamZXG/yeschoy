@@ -75,7 +75,7 @@ struct ObservedInstallation {
     location: &'static str,
 }
 
-const TARGETS: [(&str, &str, &str); 12] = [
+const TARGETS: [(&str, &str, &str); 13] = [
     ("claude_code", "Claude Code", "命令行与编辑器工作区"),
     ("claude_desktop", "Claude Desktop", "Claude 桌面应用"),
     (
@@ -96,6 +96,7 @@ const TARGETS: [(&str, &str, &str); 12] = [
     ("hermes", "Hermes Agent", "Hermes Agent 命令行"),
     ("openclaw", "OpenClaw", "OpenClaw 命令行"),
     ("cursorpp", "Cursor++", "已经装好的 Cursor++"),
+    ("zcode", "ZCode", "智谱 ZCode 桌面应用"),
 ];
 
 pub(crate) fn user_home() -> Option<PathBuf> {
@@ -136,6 +137,7 @@ pub(crate) fn desktop_id_for(tool_id: &str) -> Option<&'static str> {
         "codex_desktop" => Some("codex_desktop"),
         "workbuddy" => Some("workbuddy"),
         "dsh_desktop" => Some("dsh_desktop"),
+        "zcode" => Some("zcode"),
         _ => None,
     }
 }
@@ -237,7 +239,7 @@ fn can_attempt(tool_id: &str, installation: &ObservedInstallation) -> bool {
     // not evidence that a configuration contract has changed. The transaction
     // parses/readbacks owned fields and the tool request proves usability.
     match tool_id {
-        "codex_desktop" | "claude_desktop" | "workbuddy" | "dsh_desktop" => {
+        "codex_desktop" | "claude_desktop" | "workbuddy" | "dsh_desktop" | "zcode" => {
             installation.path.exists()
         }
         "claude_code" | "pi" | "opencode" | "dsh_web" | "hermes" | "openclaw" => {

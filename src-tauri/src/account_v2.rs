@@ -2823,6 +2823,7 @@ pub async fn account_logout_v2(
         "hermes",
         "openclaw",
         "cursorpp",
+        "zcode",
     ] {
         crate::request_diagnostics::clear(tool);
     }

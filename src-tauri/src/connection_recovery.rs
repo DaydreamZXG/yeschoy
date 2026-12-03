@@ -155,6 +155,7 @@ fn allowed(tool: &str) -> bool {
             | "hermes"
             | "openclaw"
             | "cursorpp"
+            | "zcode"
     )
 }
 
@@ -938,6 +939,13 @@ pub(crate) fn restore_bytes(
         &mut restored,
         &mut preserved,
     );
+    crate::tool_adapters::zcode::settle_restored(
+        &file.path,
+        &before,
+        &now,
+        &mut restored,
+        &mut preserved,
+    );
     crate::tool_adapters::openclaw::settle_restored(
         &before,
         &after,
@@ -1254,7 +1262,7 @@ fn follow_helper(
 /// 按目录填的项。不用改、认不出来都是 `None`。
 fn refreshed_bytes(tool: &str, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
     use crate::tool_adapters::{
-        claude_code, codex_desktop, cursorpp, dsh_web, openclaw, opencode, pi, workbuddy,
+        claude_code, codex_desktop, cursorpp, dsh_web, openclaw, opencode, pi, workbuddy, zcode,
     };
     match tool {
         "codex_desktop" => codex_desktop::refreshed_catalog(path, bytes),
@@ -1264,6 +1272,7 @@ fn refreshed_bytes(tool: &str, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         "pi" => pi::refreshed(bytes),
         "workbuddy" => workbuddy::refreshed(bytes),
         "cursorpp" => cursorpp::refreshed(bytes),
+        "zcode" => zcode::refreshed(bytes),
         "dsh_web" | "dsh_desktop" => dsh_web::refreshed(path, bytes),
         _ => None,
     }
@@ -1354,6 +1363,7 @@ pub(crate) fn refresh_model_profiles() {
         "pi",
         "workbuddy",
         "cursorpp",
+        "zcode",
         "dsh_web",
         "dsh_desktop",
     ] {
@@ -1680,6 +1690,7 @@ pub(crate) fn legacy_clean(
                 }
             }
         }
+        "zcode" => crate::tool_adapters::zcode::without_ours(&mut value),
         "cursorpp" => {
             if let Some(providers) = value.get_mut("providers").and_then(Value::as_array_mut) {
                 providers.retain(|p| !crate::tool_adapters::cursorpp::is_owned_provider(p));

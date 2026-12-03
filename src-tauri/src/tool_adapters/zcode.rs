@@ -205,7 +205,11 @@ fn parse(existing: Option<&[u8]>) -> Result<Value, ()> {
 }
 
 /// 拿到 `config` 下某一列规则，没有就建一个空的。
-fn rules_at<'a>(config: &'a mut Map<String, Value>, group: &str, list: &str) -> Result<&'a mut Vec<Value>, ()> {
+fn rules_at<'a>(
+    config: &'a mut Map<String, Value>,
+    group: &str,
+    list: &str,
+) -> Result<&'a mut Vec<Value>, ()> {
     config
         .entry(group)
         .or_insert_with(|| json!({}))
@@ -225,7 +229,11 @@ fn owned_ids(rules: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn render(existing: Option<&[u8]>, credential: &ToolCredential, owned: &mut [Value]) -> Result<Vec<u8>, ()> {
+fn render(
+    existing: Option<&[u8]>,
+    credential: &ToolCredential,
+    owned: &mut [Value],
+) -> Result<Vec<u8>, ()> {
     let mut root = parse(existing)?;
     let config = root["config"].as_object_mut().ok_or(())?;
     let rules = rules_at(config, "providerConfigRules", "providerRules")?;
@@ -237,9 +245,17 @@ fn render(existing: Option<&[u8]>, credential: &ToolCredential, owned: &mut [Val
     }
     let ids: Vec<String> = old
         .into_iter()
-        .chain(owned.iter().filter_map(|p| p["providerId"].as_str().map(str::to_owned)))
+        .chain(
+            owned
+                .iter()
+                .filter_map(|p| p["providerId"].as_str().map(str::to_owned)),
+        )
         .collect();
-    let ours = |rule: &Value| rule["providerId"].as_str().is_some_and(|id| ids.iter().any(|o| o == id));
+    let ours = |rule: &Value| {
+        rule["providerId"]
+            .as_str()
+            .is_some_and(|id| ids.iter().any(|o| o == id))
+    };
     // 同一个型号不能同时出现在智能和手动两列里，否则 ZCode 整份个人配置都不认。
     rules_at(config, "modelConfigRules", "manualProviderModelRules")?.retain(|rule| !ours(rule));
     let models = rules_at(config, "modelConfigRules", "providerModelRules")?;
@@ -247,7 +263,11 @@ fn render(existing: Option<&[u8]>, credential: &ToolCredential, owned: &mut [Val
     let mut selected = None;
     for provider in owned.iter() {
         let provider_id = provider["providerId"].as_str().unwrap_or_default();
-        for model in provider["config"]["personalModelIds"].as_array().into_iter().flatten() {
+        for model in provider["config"]["personalModelIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
             let model_id = model.as_str().unwrap_or_default();
             models.push(model_rule(provider_id, model_id));
             if model_id == credential.model_id {
@@ -263,7 +283,10 @@ fn render(existing: Option<&[u8]>, credential: &ToolCredential, owned: &mut [Val
     Ok(bytes)
 }
 
-pub(crate) fn prepare(home: &Path, credential: &ToolCredential) -> Result<Prepared, AdapterFailure> {
+pub(crate) fn prepare(
+    home: &Path,
+    credential: &ToolCredential,
+) -> Result<Prepared, AdapterFailure> {
     let path = config_path(home);
     let before = common::snapshot(&path)
         .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_read_failed"))?;
@@ -329,7 +352,9 @@ pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let ids = owned_ids(root["config"]["providerConfigRules"]["providerRules"].as_array()?);
     let mut changed = false;
     for rule in root["config"]["modelConfigRules"]["providerModelRules"].as_array_mut()? {
-        let ours = rule["providerId"].as_str().is_some_and(|id| ids.iter().any(|o| o == id));
+        let ours = rule["providerId"]
+            .as_str()
+            .is_some_and(|id| ids.iter().any(|o| o == id));
         let Some(model) = rule["modelId"].as_str().filter(|_| ours).map(str::to_owned) else {
             continue;
         };
@@ -361,7 +386,11 @@ pub(crate) fn without_ours(root: &mut Value) {
     {
         rules.retain(|rule| !is_owned_provider(rule));
     }
-    let ours = |rule: &Value| rule["providerId"].as_str().is_some_and(|id| ids.iter().any(|o| o == id));
+    let ours = |rule: &Value| {
+        rule["providerId"]
+            .as_str()
+            .is_some_and(|id| ids.iter().any(|o| o == id))
+    };
     for list in ["providerModelRules", "manualProviderModelRules"] {
         if let Some(rules) = config
             .get_mut("modelConfigRules")
@@ -371,10 +400,13 @@ pub(crate) fn without_ours(root: &mut Value) {
             rules.retain(|rule| !ours(rule));
         }
     }
-    if config.get("defaultModelSelection").is_some_and(|selection| ours(selection)) {
+    if config.get("defaultModelSelection").is_some_and(ours) {
         config.remove("defaultModelSelection");
     }
-    if let Some(order) = config.get_mut("providerOrder").and_then(Value::as_array_mut) {
+    if let Some(order) = config
+        .get_mut("providerOrder")
+        .and_then(Value::as_array_mut)
+    {
         order.retain(|id| !id.as_str().is_some_and(|id| ids.iter().any(|o| o == id)));
     }
 }
@@ -469,18 +501,37 @@ mod tests {
     fn one_provider_per_key_ahead_of_the_users_own() {
         let root = written(Some(&users_file()));
         let config = &root["config"];
-        let rules = config["providerConfigRules"]["providerRules"].as_array().unwrap();
+        let rules = config["providerConfigRules"]["providerRules"]
+            .as_array()
+            .unwrap();
         assert_eq!(rules.len(), 3);
         assert_eq!(rules[0]["providerId"], "yeschoy");
-        assert_eq!(rules[0]["config"]["api"]["baseUrl"], "https://yeschoy.us/v1");
+        assert_eq!(
+            rules[0]["config"]["api"]["baseUrl"],
+            "https://yeschoy.us/v1"
+        );
         assert_eq!(rules[0]["config"]["api"]["type"], "openai-chat-completions");
-        assert_eq!(rules[0]["config"]["access"]["apiKey"], "synthetic-zcode-key-a");
-        assert_eq!(rules[0]["config"]["personalModelIds"], json!(["glm-5.3-flash", "deepseek-v4-flash"]));
+        assert_eq!(
+            rules[0]["config"]["access"]["apiKey"],
+            "synthetic-zcode-key-a"
+        );
+        assert_eq!(
+            rules[0]["config"]["personalModelIds"],
+            json!(["glm-5.3-flash", "deepseek-v4-flash"])
+        );
         assert_eq!(rules[1]["providerId"], "yeschoy-2");
-        assert_eq!(rules[1]["config"]["access"]["apiKey"], "synthetic-zcode-key-b");
+        assert_eq!(
+            rules[1]["config"]["access"]["apiKey"],
+            "synthetic-zcode-key-b"
+        );
         assert_eq!(rules[2]["config"]["access"]["apiKey"], "keep");
-        assert_eq!(config["defaultModelSelection"], json!({"providerId": "yeschoy-2", "modelId": "gpt-6.2-sol"}));
-        let models = config["modelConfigRules"]["providerModelRules"].as_array().unwrap();
+        assert_eq!(
+            config["defaultModelSelection"],
+            json!({"providerId": "yeschoy-2", "modelId": "gpt-6.2-sol"})
+        );
+        let models = config["modelConfigRules"]["providerModelRules"]
+            .as_array()
+            .unwrap();
         assert_eq!(models.len(), 4);
         assert_eq!(models[0]["providerId"], "mine");
     }
@@ -508,13 +559,19 @@ mod tests {
     fn writes_catalog_capabilities_and_the_relays_reasoning_fields() {
         let gpt = model_config("gpt-6.2-sol");
         assert_eq!(gpt["properties"]["inputFormat"]["supportsImage"], true);
-        let levels = gpt["optionSpecs"]["reasoningLevel"]["values"].as_array().unwrap();
+        let levels = gpt["optionSpecs"]["reasoningLevel"]["values"]
+            .as_array()
+            .unwrap();
         assert!(!levels.iter().any(|level| level == "none"));
-        let map = gpt["optionSpecs"]["reasoningLevel"]["map"].as_str().unwrap();
+        let map = gpt["optionSpecs"]["reasoningLevel"]["map"]
+            .as_str()
+            .unwrap();
         assert!(map.starts_with("reasoningLevel == \"low\" ? {\"reasoning_effort\":\"low\"} : "));
         assert!(!map.contains("enable_thinking"));
         let deepseek = model_config("deepseek-v4-flash");
-        let map = deepseek["optionSpecs"]["reasoningLevel"]["map"].as_str().unwrap();
+        let map = deepseek["optionSpecs"]["reasoningLevel"]["map"]
+            .as_str()
+            .unwrap();
         assert!(map.contains("reasoningLevel == \"none\" ? {\"thinking\":{\"type\":\"disabled\"}}"));
         assert_eq!(model_config("not-in-the-catalog"), json!({}));
     }
@@ -522,11 +579,18 @@ mod tests {
     #[test]
     fn refresh_rewrites_only_our_model_rules() {
         let mut root = written(Some(&users_file()));
-        for rule in root["config"]["modelConfigRules"]["providerModelRules"].as_array_mut().unwrap() {
+        for rule in root["config"]["modelConfigRules"]["providerModelRules"]
+            .as_array_mut()
+            .unwrap()
+        {
             rule["config"] = json!({"stale": true});
         }
-        let fresh: Value = serde_json::from_slice(&refreshed(&serde_json::to_vec(&root).unwrap()).unwrap()).unwrap();
-        let models = fresh["config"]["modelConfigRules"]["providerModelRules"].as_array().unwrap();
+        let fresh: Value =
+            serde_json::from_slice(&refreshed(&serde_json::to_vec(&root).unwrap()).unwrap())
+                .unwrap();
+        let models = fresh["config"]["modelConfigRules"]["providerModelRules"]
+            .as_array()
+            .unwrap();
         assert_eq!(models[0]["config"], json!({"stale": true}));
         assert_eq!(models[3]["config"], model_config("gpt-6.2-sol"));
         assert!(refreshed(&serde_json::to_vec(&fresh).unwrap()).is_none());
@@ -536,17 +600,30 @@ mod tests {
     fn restore_takes_ours_out_even_after_zcode_rewrote_them() {
         let before: Value = serde_json::from_slice(&users_file()).unwrap();
         let mut now = written(Some(&users_file()));
-        now["config"]["providerConfigRules"]["providerRules"][0]["config"]["visibility"] = "visible".into();
+        now["config"]["providerConfigRules"]["providerRules"][0]["config"]["visibility"] =
+            "visible".into();
         now["config"]["providerOrder"] = json!(["yeschoy", "mine", "later"]);
         let mut restored = now.clone();
         let mut preserved = false;
-        settle_restored(&PathBuf::from("/h/.zcode/v2/provider_config.json"), &before, &now, &mut restored, &mut preserved);
+        settle_restored(
+            &PathBuf::from("/h/.zcode/v2/provider_config.json"),
+            &before,
+            &now,
+            &mut restored,
+            &mut preserved,
+        );
         let mut expected = before.clone();
         expected["config"]["providerOrder"] = json!(["mine", "later"]);
         assert_eq!(restored, expected);
         assert!(preserved);
         let mut untouched = now.clone();
-        settle_restored(&PathBuf::from("/h/.ccursor/providers.json"), &before, &now, &mut untouched, &mut preserved);
+        settle_restored(
+            &PathBuf::from("/h/.ccursor/providers.json"),
+            &before,
+            &now,
+            &mut untouched,
+            &mut preserved,
+        );
         assert_eq!(untouched, now);
     }
 

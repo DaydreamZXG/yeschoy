@@ -335,6 +335,7 @@ mod picker {
                     "codex_desktop" => "Codex.exe;ChatGPT.exe",
                     "workbuddy" => "WorkBuddy.exe",
                     "dsh_desktop" => "DeepSeek Harness.exe",
+                    "zcode" => "ZCode.exe",
                     _ => "*.exe",
                 };
                 (name.replace(';', ", "), name.to_owned())
