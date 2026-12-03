@@ -325,6 +325,17 @@ fn manual_candidate_at(
     if !linux_desktop_filename_matches(app_id, &canonical) {
         return Err(Rejection::WrongFile);
     }
+    // 刚下载的 AppImage 通常没有可执行权限；用户既然选了它来打开，就替他补上。
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&canonical)
+            .map_err(|_| Rejection::WrongFile)?
+            .permissions();
+        if permissions.mode() & 0o100 == 0 {
+            permissions.set_mode(permissions.mode() | 0o100);
+            std::fs::set_permissions(&canonical, permissions).map_err(|_| Rejection::WrongFile)?;
+        }
+    }
     Ok(linux_candidate(canonical, LocationHint::Manual))
 }
 
@@ -1876,6 +1887,24 @@ mod tests {
         )
         .is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_picked_zcode_appimage_is_made_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("yeschoy-zcode-pick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ZCode-4.1.2-linux-x64.AppImage");
+        std::fs::write(&file, b"\x7fELF").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let candidate = super::manual_candidate_at("zcode", &file).unwrap();
+        let mode = std::fs::metadata(&candidate.path)
+            .unwrap()
+            .permissions()
+            .mode();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode & 0o100, 0o100);
     }
 
     #[test]
