@@ -53,7 +53,11 @@ fn is_owned_id(id: &str) -> bool {
 
 /// 一个方案一家，名字后面带上方案名，ZCode 里才分得清哪家是哪个方案。
 fn provider_name(group: Option<&str>) -> String {
-    match group.map(str::trim).filter(|g| !g.is_empty()) {
+    // default 是站点的标准分组，内部名给人看没意思，就只叫 YesChoy。
+    match group
+        .map(str::trim)
+        .filter(|g| !g.is_empty() && *g != "default")
+    {
         Some(group) => format!("{PROVIDER_NAME} · {group}"),
         None => PROVIDER_NAME.to_owned(),
     }
@@ -647,6 +651,7 @@ mod tests {
         );
         assert_eq!(rules[0]["providerName"], "YesChoy · group-a");
         assert_eq!(rules[1]["providerName"], "YesChoy · group-b");
+        assert_eq!(provider_name(Some("default")), "YesChoy");
         assert!(is_owned_provider(&rules[0]));
         assert!(is_owned_provider(
             &json!({"providerId": "yeschoy", "providerName": "YesChoy"})
