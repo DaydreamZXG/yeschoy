@@ -18,6 +18,8 @@ SNIPPET = pathlib.Path("/etc/nginx/snippets/yeschoy-app-dl.conf")
 INSTALLER = {
     "windows": re.compile(r"-windows-x86_64-installer\.exe$"),
     "mac": re.compile(r"-macos-universal-installer\.dmg$"),
+    "linux": re.compile(r"-linux-x86_64\.AppImage$"),
+    "linux-deb": re.compile(r"-linux-x86_64\.deb$"),
 }
 
 

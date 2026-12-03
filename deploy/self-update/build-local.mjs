@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 const repo = resolve(import.meta.dirname, '../..');
 const [platform, variant, requestedOutput] = process.argv.slice(2);
-assert(['windows', 'macos', 'macos-finalize'].includes(platform));
+assert(['windows', 'macos', 'macos-finalize', 'linux'].includes(platform));
 assert(['official', 'partner', 'community'].includes(variant));
 assert(requestedOutput);
 const output = resolve(requestedOutput);
@@ -21,7 +21,7 @@ const origin = variant === 'partner' ? 'https://ai.yeschoy.io' : 'https://yescho
 const community = variant === 'community' || process.env.YESCHOY_BRIDGE_TO_COMMUNITY === '1';
 const communityPublicKey = readFileSync(`${repo}/src-tauri/community-updater.pub`, 'utf8').trim();
 const prefix = `yeschoy-${version}-${variant}`;
-const folder = `${output}/${platform === 'windows' ? 'windows' : 'macos'}`;
+const folder = `${output}/${platform.startsWith('macos') ? 'macos' : platform}`;
 mkdirSync(`${folder}/public`, { recursive: true });
 mkdirSync(`${folder}/evidence`, { recursive: true });
 const log = `${folder}/evidence/${variant}-${platform}-build.log`;
@@ -125,6 +125,31 @@ if (platform === 'windows') {
   assert.equal(plist.CFBundleShortVersionString, version);
   assert.equal(plist.CFBundleIdentifier, 'com.yeschoy.desktop');
   save('build-inspection', { flavor: variant, variant, version, commit, authorizationPageOrigin: origin, appPath: app, architectures, binarySha256: hash(binary), builds: ['x86_64-apple-darwin', 'aarch64-apple-darwin'].map(buildEvidence), installedApplicationLaunched: false });
+} else if (platform === 'linux') {
+  // 社区版只出 x86_64：AppImage 能自己换成新版，deb 给习惯用包管理器的人。
+  const target = 'x86_64-unknown-linux-gnu';
+  const destination = { appimage: `${folder}/public/${prefix}-linux-x86_64.AppImage`, deb: `${folder}/public/${prefix}-linux-x86_64.deb` };
+  for (const path of Object.values(destination)) assert(!existsSync(path), 'Refusing to replace an existing installer');
+  const config = `${folder}/build-config.json`;
+  writeFileSync(config, JSON.stringify({ bundle: { active: true, createUpdaterArtifacts: false } }));
+  run('pnpm', ['exec', 'tauri', 'build', '--ci', '--target', target, '--bundles', 'appimage,deb', '--config', config, '--', '--locked', '--offline']);
+  const bundle = `${repo}/src-tauri/target/${target}/release/bundle`;
+  const only = (dir, extension) => {
+    const found = readdirSync(`${bundle}/${dir}`).filter(name => name.endsWith(extension) && name.includes(`_${version}_`));
+    assert.equal(found.length, 1, `expected one ${extension} in ${bundle}/${dir}, got ${found}`);
+    return `${bundle}/${dir}/${found[0]}`;
+  };
+  copyFileSync(only('appimage', '.AppImage'), destination.appimage);
+  copyFileSync(only('deb', '.deb'), destination.deb);
+  const elf = readFileSync(`${repo}/src-tauri/target/${target}/release/yeschoy-desktop`);
+  assert.equal(elf.toString('latin1', 1, 4), 'ELF');
+  assert.equal(elf.readUInt16LE(18), 0x3e);
+  const control = run('dpkg-deb', ['--field', destination.deb, 'Package', 'Version', 'Architecture']);
+  assert.match(control, new RegExp(`^Version: ${version.replaceAll('.', '\\.')}$`, 'm'));
+  assert.match(control, /^Architecture: amd64$/m);
+  sign(destination.appimage);
+  sign(destination.deb);
+  save('build-inspection', { platform, variant, version, commit, authorizationPageOrigin: origin, build: buildEvidence(target), appImageSha256: hash(destination.appimage), debSha256: hash(destination.deb), updaterSignatureCreated: true, installedApplicationLaunched: false });
 } else {
   const verification = JSON.parse(readFileSync(`${folder}/evidence/${variant}-verification.json`));
   assert.equal(verification.dmgNotaryStatus, 'Accepted');

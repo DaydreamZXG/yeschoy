@@ -1,4 +1,4 @@
-// 社区版发布：收集 Windows / macOS 构件，用社区版公钥验签，写应用内更新用的 latest.json。
+// 社区版发布：收集 Windows / macOS / Linux 构件，用社区版公钥验签，写应用内更新用的 latest.json。
 // 用法：node community-release.mjs <输出目录> <版本> <owner/repo> <minisign 路径>
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -25,6 +25,8 @@ const files = {
   windows: `${output}/windows/public/${prefix}-windows-x86_64-installer.exe`,
   app: `${output}/macos/public/${prefix}-macos-universal.app.tar.gz`,
   dmg: `${output}/macos/public/${prefix}-macos-universal-installer.dmg`,
+  appimage: `${output}/linux/public/${prefix}-linux-x86_64.AppImage`,
+  deb: `${output}/linux/public/${prefix}-linux-x86_64.deb`,
 };
 const signatures = {};
 const sums = [];
@@ -50,6 +52,8 @@ const manifest = {
     'windows-x86_64': { url: url(`${prefix}-windows-x86_64-installer.exe`), signature: signatures.windows },
     'darwin-x86_64': mac,
     'darwin-aarch64': mac,
+    // deb 装的不能自己换成新版，只有 AppImage 走应用内更新。
+    'linux-x86_64': { url: url(`${prefix}-linux-x86_64.AppImage`), signature: signatures.appimage },
   },
 };
 writeFileSync(`${release}/latest.json`, JSON.stringify(manifest, null, 2) + '\n');

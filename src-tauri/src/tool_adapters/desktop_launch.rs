@@ -35,6 +35,7 @@ fn dispatch(
         DesktopLaunchTarget::MacBundle(path) => launcher.open_bundle(path),
         DesktopLaunchTarget::WindowsExecutable(path) => launcher.spawn_executable(path),
         DesktopLaunchTarget::WindowsPackage(app) => launcher.activate_package(app),
+        DesktopLaunchTarget::LinuxExecutable(path) => launcher.spawn_executable(path),
     }
 }
 
@@ -74,7 +75,7 @@ impl Launcher for NativeLauncher {
     }
 
     fn spawn_executable(&mut self, path: &Path) -> Result<(), AdapterFailure> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let mut command = Command::new(path);
             if self.loopback_no_proxy {
@@ -91,7 +92,7 @@ impl Launcher for NativeLauncher {
                 .map(|_| ())
                 .map_err(|error| io_error("spawn", "desktop_launch_start_failed", error))
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
             let _ = (path, self.loopback_no_proxy);
             Err(AdapterFailure::UnsupportedProfile)

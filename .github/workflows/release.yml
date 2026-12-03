@@ -319,9 +319,73 @@ jobs:
           if [ -n "${KEYCHAIN_PATH:-}" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
           rm -rf ~/.config/yeschoy-release
 
+  linux:
+    name: Linux AppImage and deb (${{ matrix.variant }})
+    needs: renderer
+    # 22.04 的 glibc 较老，打出来的包在新发行版上也能跑。
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    environment: yeschoy-signing
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - variant: community
+            key_secret: UPDATER_KEY_COMMUNITY
+    env:
+      UPDATER_KEY: ${{ secrets[matrix.key_secret] }}
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require signing secrets
+        run: scripts/ci/require-secrets.sh "Linux ${{ matrix.variant }} build" UPDATER_KEY
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: renderer-dist
+          path: dist
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - run: pnpm install --frozen-lockfile
+      - name: WebKitGTK and bundler dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev patchelf file xdg-utils minisign
+      - name: Rust 1.94.0
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --target x86_64-unknown-linux-gnu
+          cargo +1.94.0 fetch --locked --manifest-path src-tauri/Cargo.toml
+      - name: Restore and verify the ${{ matrix.variant }} updater key
+        run: |
+          scripts/ci/restore-updater-key.sh "${{ matrix.variant }}"
+          scripts/ci/verify-updater-key.sh "${{ matrix.variant }}"
+      - name: build-local.mjs linux ${{ matrix.variant }}
+        run: node deploy/self-update/build-local.mjs linux "${{ matrix.variant }}" "$GITHUB_WORKSPACE/$OUT"
+        env:
+          RUSTUP_TOOLCHAIN: 1.94.0
+          YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+      - name: Show build log on failure
+        if: failure()
+        run: tail -n 200 "$OUT"/linux/evidence/*-build.log || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lin-${{ matrix.variant }}
+          path: |
+            ${{ env.OUT }}/linux/public
+            ${{ env.OUT }}/linux/evidence
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove key
+        if: always()
+        run: rm -rf ~/.config/yeschoy-release
+
   release:
     name: Assemble latest.json and publish the GitHub release
-    needs: [windows, macos]
+    needs: [windows, macos, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: ${{ inputs.mode == 'publish' && 'yeschoy-release' || '' }}
@@ -341,6 +405,11 @@ jobs:
           pattern: mac-*
           merge-multiple: true
           path: ${{ env.OUT }}/macos
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: lin-*
+          merge-multiple: true
+          path: ${{ env.OUT }}/linux
       - name: Collect assets, verify signatures, write latest.json
         env:
           RELEASE_NOTES: ${{ inputs.notes }}
