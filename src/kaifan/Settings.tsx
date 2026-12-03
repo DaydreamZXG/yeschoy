@@ -132,7 +132,7 @@ export function Settings({
     setAsking(null);
     try {
       const result = await onRestore(connection.toolId);
-      const key = undoKey(result, connection.restoreMode);
+      const key = undoKey(result, connection.restoreMode, connection.toolId);
       setSaid({
         text: t(`kaifan.settings.${key}`, { app }),
         mood: key === "restoreFailed" ? "panic" : "happy",

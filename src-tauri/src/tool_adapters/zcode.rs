@@ -51,8 +51,23 @@ fn is_owned_id(id: &str) -> bool {
             .is_some_and(|n| n.parse::<u32>().is_ok())
 }
 
+/// 一个方案一家，名字后面带上方案名，ZCode 里才分得清哪家是哪个方案。
+fn provider_name(group: Option<&str>) -> String {
+    match group.map(str::trim).filter(|g| !g.is_empty()) {
+        Some(group) => format!("{PROVIDER_NAME} · {group}"),
+        None => PROVIDER_NAME.to_owned(),
+    }
+}
+
+fn is_owned_name(name: &str) -> bool {
+    name == PROVIDER_NAME
+        || name
+            .strip_prefix(PROVIDER_NAME)
+            .is_some_and(|rest| rest.starts_with(" · "))
+}
+
 pub(crate) fn is_owned_provider(rule: &Value) -> bool {
-    rule["providerName"].as_str() == Some(PROVIDER_NAME)
+    rule["providerName"].as_str().is_some_and(is_owned_name)
         && rule["providerId"].as_str().is_some_and(is_owned_id)
 }
 
@@ -135,27 +150,52 @@ fn model_config(id: &str) -> Value {
     Value::Object(config)
 }
 
+/// ZCode 只认带思考档位的默认型号，没带就当没设，退回列表里第一家的第一个型号。
+fn default_level(config: &Value) -> Option<String> {
+    let values: Vec<&str> = config["optionSpecs"]["reasoningLevel"]["values"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    ["medium", "high"]
+        .into_iter()
+        .find(|want| values.contains(want))
+        .or_else(|| {
+            values
+                .iter()
+                .copied()
+                .find(|v| !matches!(*v, "none" | "disabled"))
+        })
+        .or_else(|| values.first().copied())
+        .map(str::to_owned)
+}
+
 fn model_rule(provider_id: &str, model_id: &str) -> Value {
     json!({"providerId": provider_id, "modelId": model_id, "config": model_config(model_id)})
 }
 
 /// 一把密钥一家：每个价格方案各有一把。
 fn owned_providers(base_url: &str, credential: &ToolCredential) -> Result<Vec<Value>, ()> {
-    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let mut groups: Vec<(String, Option<&str>, Vec<String>)> = Vec::new();
     for id in credential.model_ids() {
         let route = credential.resolve_model(&id).map_err(|_| ())?;
         let key = route.upstream_key().to_owned();
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, models)) => models.push(id),
-            None => groups.push((key, vec![id])),
+        let group = credential
+            .models
+            .iter()
+            .find(|r| r.model_id == id)
+            .map(|r| r.billing_group.as_str());
+        match groups.iter_mut().find(|(k, _, _)| *k == key) {
+            Some((_, _, models)) => models.push(id),
+            None => groups.push((key, group, vec![id])),
         }
     }
     Ok(groups
         .into_iter()
-        .map(|(key, models)| {
+        .map(|(key, group, models)| {
             json!({
                 "providerId": PROVIDER_PREFIX,
-                "providerName": PROVIDER_NAME,
+                "providerName": provider_name(group),
                 "config": {
                     "group": "standard-personal",
                     "access": {"type": "api-key", "apiKey": key},
@@ -269,10 +309,17 @@ fn render(
             .flatten()
         {
             let model_id = model.as_str().unwrap_or_default();
-            models.push(model_rule(provider_id, model_id));
+            let rule = model_rule(provider_id, model_id);
             if model_id == credential.model_id {
-                selected = Some(json!({"providerId": provider_id, "modelId": model_id}));
+                selected = default_level(&rule["config"]).map(|level| {
+                    json!({
+                        "providerId": provider_id,
+                        "modelId": model_id,
+                        "options": {"reasoningLevel": level},
+                    })
+                });
             }
+            models.push(rule);
         }
     }
     if let Some(selection) = selected {
@@ -587,8 +634,19 @@ mod tests {
         assert_eq!(rules[2]["config"]["access"]["apiKey"], "keep");
         assert_eq!(
             config["defaultModelSelection"],
-            json!({"providerId": "yeschoy-2", "modelId": "gpt-6.2-sol"})
+            json!({"providerId": "yeschoy-2", "modelId": "gpt-6.2-sol",
+                "options": {"reasoningLevel": "medium"}})
         );
+        assert_eq!(rules[0]["providerName"], "YesChoy · group-a");
+        assert_eq!(rules[1]["providerName"], "YesChoy · group-b");
+        assert!(is_owned_provider(&rules[0]));
+        assert!(is_owned_provider(
+            &json!({"providerId": "yeschoy", "providerName": "YesChoy"})
+        ));
+        assert!(!is_owned_provider(
+            &json!({"providerId": "yeschoy", "providerName": "YesChoyX"})
+        ));
+        assert!(!is_owned_provider(&rules[2]));
         let models = config["modelConfigRules"]["providerModelRules"]
             .as_array()
             .unwrap();
