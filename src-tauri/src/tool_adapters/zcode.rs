@@ -322,8 +322,16 @@ fn render(
             models.push(rule);
         }
     }
-    if let Some(selection) = selected {
-        config.insert("defaultModelSelection".into(), selection);
+    match selected {
+        Some(selection) => {
+            config.insert("defaultModelSelection".into(), selection);
+        }
+        // 型号目录里没有这个型号，给不出 ZCode 认的档位；指着我们旧型号的默认就不留了。
+        None => {
+            if config.get("defaultModelSelection").is_some_and(ours) {
+                config.remove("defaultModelSelection");
+            }
+        }
     }
     let mut bytes = serde_json::to_vec_pretty(&root).map_err(|_| ())?;
     bytes.push(b'\n');
@@ -652,6 +660,27 @@ mod tests {
             .unwrap();
         assert_eq!(models.len(), 4);
         assert_eq!(models[0]["providerId"], "mine");
+    }
+
+    #[test]
+    fn an_uncatalogued_model_drops_our_old_default() {
+        let mut credential = credential();
+        credential.model_id = "not-in-the-catalog".into();
+        credential.models[2].model_id = "not-in-the-catalog".into();
+        let before = serde_json::to_vec(&written(None)).unwrap();
+        let mut owned = owned_providers("https://yeschoy.us/v1", &credential).unwrap();
+        let root: Value =
+            serde_json::from_slice(&render(Some(&before), &credential, &mut owned).unwrap())
+                .unwrap();
+        assert!(root["config"].get("defaultModelSelection").is_none());
+        let mut owned = owned_providers("https://yeschoy.us/v1", &credential).unwrap();
+        let root: Value =
+            serde_json::from_slice(&render(Some(&users_file()), &credential, &mut owned).unwrap())
+                .unwrap();
+        assert_eq!(
+            root["config"]["defaultModelSelection"],
+            json!({"providerId": "mine", "modelId": "m"})
+        );
     }
 
     #[test]
