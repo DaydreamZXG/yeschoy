@@ -12,7 +12,7 @@ pub(crate) enum DesktopLaunchTarget {
     MacBundle(PathBuf),
     WindowsExecutable(PathBuf),
     WindowsPackage(WindowsPackageApplication),
-    #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     LinuxExecutable(PathBuf),
 }
 
