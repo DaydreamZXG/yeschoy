@@ -293,9 +293,9 @@ export function ShutdownHost() {
           {t(phase === "choice" ? "quit.errorBackground" : "quit.errorExit")}
         </p>
       )}
-      {/* 四个同等重量的按钮里，用户真正要选的只有两个：走还是留。
-          「保留接入并退出」是给知道自己在做什么的人的出口，降成文字按钮 ——
-          但它必须还在：这个客户端有过退不掉的历史，任何一条退出路径都不删。 */}
+      {/* 平常退出一律先恢复：保留接入的话，靠本机转发的 Codex、Claude 桌面版
+          在 YesChoy 退出后就没人接了。只有恢复失败时才给「保留剩余设置并退出」，
+          这个客户端有过退不掉的历史，那条出路不能删。 */}
       <footer>
         <button
           type="button"
@@ -305,7 +305,7 @@ export function ShutdownHost() {
         >
           {t(phase === "choice" ? "quit.cancel" : "quit.dismiss")}
         </button>
-        {(phase === "choice" || phase === "restore_failed") && (
+        {phase === "restore_failed" && (
           <button
             type="button"
             className="text-button quit-keep-connected"
@@ -313,9 +313,7 @@ export function ShutdownHost() {
               void confirmExit(false);
             }}
           >
-            {t(
-              phase === "choice" ? "quit.keepAndExit" : "quit.keepRestAndExit",
-            )}
+            {t("quit.keepRestAndExit")}
           </button>
         )}
         <button type="button" className="subtle-button" onClick={background}>

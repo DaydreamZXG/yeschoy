@@ -97,13 +97,11 @@ describe("global desktop close choice and cooperative exit", () => {
       ),
     ).toBe(false);
   });
-  it("explicit preserve exit never requests restoration", async () => {
+  it("offers no preserve exit until restoration has failed", async () => {
     await openSettingsChoice();
-    fireEvent.click(screen.getByRole("button", { name: "保留接入并退出" }));
-    await flush();
-    expect(native).toHaveBeenCalledWith("quit_desktop_assistant", {
-      restoreSettings: false,
-    });
+    expect(
+      screen.queryByRole("button", { name: /保留/ }),
+    ).not.toBeInTheDocument();
   });
   it("names failed tools and offers retry or preserve exit without hiding successes", async () => {
     await openSettingsChoice();
