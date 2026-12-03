@@ -25,6 +25,10 @@ const COMMUNITY_PUBKEY: &str = env!("YESCHOY_COMMUNITY_UPDATER_PUBKEY");
 const CHANNELS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/update-channels.json"));
 
 pub(crate) fn compiled_channel() -> Result<Channel, &'static str> {
+    // 只有 AppImage 能就地换新；deb 归 dpkg 管，换不了，让人去官网下新包。
+    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
+        return Err("updater_not_configured");
+    }
     match DISTRIBUTION {
         "official" | "partner" => {
             channel_for_origin(CHANNELS_JSON, env!("YESCHOY_AUTHORIZATION_PAGE_ORIGIN"))
