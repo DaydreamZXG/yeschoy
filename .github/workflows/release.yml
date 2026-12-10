@@ -91,6 +91,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test:unit
+      - name: Test download mirror routing and publication
+        run: |
+          python3 -B -m unittest discover -s deploy/yeschoy-app
+          python3 -B -m unittest discover -s scripts/ci
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
         with:
           toolchain: "1.95"
@@ -396,7 +400,7 @@ jobs:
     name: Assemble latest.json and publish the GitHub release
     needs: [windows, macos, linux]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 150
     environment: ${{ inputs.mode == 'publish' && 'yeschoy-release' || '' }}
     permissions:
       contents: write
@@ -442,3 +446,19 @@ jobs:
           printf '%s\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/notes.txt"
           gh release create "v$RELEASE_VERSION" "$OUT"/release/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "YesChoy $RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.txt" --latest
+      - name: Mirror the release to Gitee
+        if: inputs.mode == 'publish' && github.repository == 'DaydreamZXG/yeschoy'
+        continue-on-error: true
+        timeout-minutes: 120
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::notice::GITEE_TOKEN is not configured; skipping the Gitee mirror."
+            exit 0
+          fi
+          tag="v$RELEASE_VERSION"
+          git fetch --unshallow --no-tags origin \
+            "refs/heads/main:refs/remotes/origin/main" "refs/tags/$tag:refs/tags/$tag"
+          python3 scripts/ci/mirror-gitee-release.py "$tag" "$OUT/release"

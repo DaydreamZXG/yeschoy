@@ -1,0 +1,54 @@
+name: Mirror YesChoy release to Gitee
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GitHub release tag (for example v0.5.8), or latest
+        required: true
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yeschoy-release
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'DaydreamZXG/yeschoy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    environment: yeschoy-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the GitHub release and mirror it to Gitee
+        timeout-minutes: 120
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::notice::GITEE_TOKEN is not configured; skipping the Gitee mirror."
+            exit 0
+          fi
+          release=()
+          if [ "$RELEASE_TAG" != latest ]; then
+            release+=("$RELEASE_TAG")
+          fi
+          tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json isDraft,tagName \
+            --jq 'select(.isDraft | not) | .tagName' -- "${release[@]}")"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not resolve a published YesChoy release tag."
+            exit 1
+          fi
+          assets="$RUNNER_TEMP/gitee-release"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$assets"
+          python3 scripts/ci/mirror-gitee-release.py "$tag" "$assets"
