@@ -72,8 +72,8 @@ def mirror(tag, directory, token):
         if len(items) < 100:
             break
     failed = False
-    for asset in sorted(directory.iterdir()):
-        size = asset.stat().st_size
+    assets = ((asset.stat().st_size, asset) for asset in directory.iterdir())
+    for size, asset in sorted(assets):
         if size > MAX_ATTACHMENT_BYTES:
             print(f"::warning::Skipping {asset.name}: exceeds Gitee's 100 MB attachment limit.")
         elif asset.name in existing:

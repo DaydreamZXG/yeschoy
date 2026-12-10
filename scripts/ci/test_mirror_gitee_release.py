@@ -19,7 +19,7 @@ class MirrorReleaseTest(unittest.TestCase):
             "refs/tags/v1.2.3:refs/tags/v1.2.3",
         ])
 
-    def test_creates_release_and_uploads_only_missing_in_limit_attachments(self):
+    def test_creates_release_and_uploads_missing_in_limit_attachments_smallest_first(self):
         def request(path, **kwargs):
             if path == "/tags/v1.2.3":
                 self.assertEqual(kwargs, {
@@ -49,12 +49,13 @@ class MirrorReleaseTest(unittest.TestCase):
         }):
             directory = Path(temp)
             (directory / "latest.json").write_text('{"version":"1.2.3","notes":"Release notes"}')
+            (directory / "a-large.AppImage").write_bytes(b"." * 99)
             (directory / "already.sig").write_bytes(b".")
             (directory / "missing.exe").write_bytes(b"...")
             (directory / "too-big.AppImage").write_bytes(b"." * 101)
             self.assertEqual(mirror("v1.2.3", directory, b"test-token"), 0)
         push.assert_called_once_with("v1.2.3", b"test-token")
-        self.assertEqual(uploaded, ["latest.json", "missing.exe"])
+        self.assertEqual(uploaded, ["missing.exe", "latest.json", "a-large.AppImage"])
 
     def test_rerun_skips_complete_attachments_and_does_not_duplicate_conflicts(self):
         request = Mock(side_effect=[
