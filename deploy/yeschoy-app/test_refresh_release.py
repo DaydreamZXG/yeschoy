@@ -1,12 +1,15 @@
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
+import json
 from pathlib import Path
 import runpy
+import ssl
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, call, patch
+from urllib.error import HTTPError, URLError
 
 
 refresh = runpy.run_path(str(Path(__file__).with_name("refresh-release.py")))
@@ -25,6 +28,9 @@ class DownloadRoutingTest(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.cache = Path(directory.name) / ".gitee-verified.json"
+        sleep = patch("time.sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
 
     def fetch(self, url):
         return {
@@ -37,10 +43,11 @@ class DownloadRoutingTest(unittest.TestCase):
         sizes = {
             mirror: 100,
             f"{GITHUB}/download/v1.2.3/{WINDOWS}": 100,
+            f"{GITHUB}/download/v1.2.3/{MAC}": 100,
             f"{GITEE}/download/v1.2.3/{MAC}": None,
         }
         with patch.dict(latest_release.__globals__, {
-            "fetch": self.fetch, "attachment_size": sizes.__getitem__,
+            "fetch": self.fetch, "attachment_size": lambda url, **_: sizes[url],
             "attachment_sha256": Mock(return_value="a" * 64),
         }):
             result = latest_release(self.cache)["installers"]
@@ -50,7 +57,7 @@ class DownloadRoutingTest(unittest.TestCase):
     def test_wrong_size_or_unavailable_asset_keeps_github(self):
         windows = f"{GITEE}/download/v1.2.3/{WINDOWS}"
         mac = f"{GITEE}/download/v1.2.3/{MAC}"
-        def size(url):
+        def size(url, **_):
             if url == mac:
                 raise TimeoutError
             return 99 if url == windows else 100
@@ -86,7 +93,78 @@ class DownloadRoutingTest(unittest.TestCase):
             size.return_value = 101
             result = latest_release(self.cache)["installers"]
         self.assertEqual(result["windows"]["url"], f"{GITHUB}/download/v1.2.3/{WINDOWS}")
-        digest.assert_any_call(mirror, 101)
+        digest.assert_any_call(mirror, 101, deadline=ANY)
+
+    def test_transient_gitee_errors_keep_only_current_verified_route(self):
+        mirror = f"{GITEE}/download/v1.2.3/{WINDOWS}"
+        mac = f"{GITEE}/download/v1.2.3/{MAC}"
+        records = {
+            "windows": ["1.2.3", WINDOWS, mirror, 100, "a" * 64],
+            "mac": ["1.2.3", MAC, mac, 99, "b" * 64],
+        }
+        for error in (
+            TimeoutError("timed out"),
+            URLError(ssl.SSLError("handshake failed")),
+            ConnectionResetError("connection reset"),
+            HTTPError(mirror, 503, "unavailable", None, None),
+        ):
+            with self.subTest(error=error):
+                self.cache.write_text(json.dumps(records))
+                self.sleep.reset_mock()
+
+                def size(url, **_):
+                    if url.startswith(GITEE):
+                        raise error
+                    return 100
+
+                probe = Mock(side_effect=size)
+                with patch.dict(latest_release.__globals__, {
+                    "fetch": self.fetch, "attachment_size": probe,
+                    "attachment_sha256": Mock(side_effect=AssertionError("unexpected download")),
+                }):
+                    result = latest_release(self.cache)["installers"]
+                self.assertEqual(result["windows"]["url"], mirror)
+                self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
+                self.assertEqual(json.loads(self.cache.read_text()), {"windows": records["windows"]})
+                self.assertEqual(probe.call_args_list.count(call(mirror, timeout=12)), 3)
+                self.assertEqual(self.sleep.call_args_list, [call(1), call(2), call(1), call(2)])
+
+    def test_explicit_gitee_404_and_size_mismatch_invalidate_cached_routes(self):
+        mirror = f"{GITEE}/download/v1.2.3/{WINDOWS}"
+        mac = f"{GITEE}/download/v1.2.3/{MAC}"
+        self.cache.write_text(json.dumps({
+            "windows": ["1.2.3", WINDOWS, mirror, 100, "a" * 64],
+            "mac": ["1.2.3", MAC, mac, 100, "b" * 64],
+        }))
+
+        def size(url, **_):
+            if url == mirror:
+                raise HTTPError(url, 404, "not found", None, None)
+            return 99 if url == mac else 100
+
+        probe = Mock(side_effect=size)
+        with patch.dict(latest_release.__globals__, {
+            "fetch": self.fetch, "attachment_size": probe,
+        }):
+            result = latest_release(self.cache)["installers"]
+        self.assertEqual(result["windows"]["url"], f"{GITHUB}/download/v1.2.3/{WINDOWS}")
+        self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
+        self.assertEqual(json.loads(self.cache.read_text()), {})
+        self.assertEqual(probe.call_args_list.count(call(mirror, timeout=12)), 1)
+        self.sleep.assert_not_called()
+
+    def test_retries_stream_failure_then_uses_verified_download(self):
+        mirror = f"{GITEE}/download/v1.2.3/{WINDOWS}"
+        mac = f"{GITEE}/download/v1.2.3/{MAC}"
+        digest = Mock(side_effect=[ConnectionResetError, "a" * 64])
+        with patch.dict(latest_release.__globals__, {
+            "fetch": self.fetch, "attachment_size": lambda url, **_: None if url == mac else 100,
+            "attachment_sha256": digest,
+        }):
+            result = latest_release(self.cache)["installers"]
+        self.assertEqual(result["windows"]["url"], mirror)
+        self.assertEqual(digest.call_args_list, [call(mirror, 100, deadline=ANY)] * 2)
+        self.sleep.assert_called_once_with(1)
 
     def test_streamed_attachment_checks_digest_and_full_length(self):
         data = b"install bytes" * 100_000
