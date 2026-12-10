@@ -1,3 +1,4 @@
+from email.message import Message
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
@@ -8,7 +9,7 @@ import ssl
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
-from unittest.mock import ANY, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 from urllib.error import HTTPError, URLError
 
 
@@ -106,6 +107,7 @@ class DownloadRoutingTest(unittest.TestCase):
             TimeoutError("timed out"),
             URLError(ssl.SSLError("handshake failed")),
             ConnectionResetError("connection reset"),
+            HTTPError(mirror, 429, "rate limited", None, None),
             HTTPError(mirror, 503, "unavailable", None, None),
         ):
             with self.subTest(error=error):
@@ -151,6 +153,37 @@ class DownloadRoutingTest(unittest.TestCase):
         self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
         self.assertEqual(json.loads(self.cache.read_text()), {})
         self.assertEqual(probe.call_args_list.count(call(mirror, timeout=12)), 1)
+        self.sleep.assert_not_called()
+
+    def test_gitee_html_and_http_410_invalidate_cached_routes(self):
+        mirror = f"{GITEE}/download/v1.2.3/{WINDOWS}"
+        mac = f"{GITEE}/download/v1.2.3/{MAC}"
+        self.cache.write_text(json.dumps({
+            "windows": ["1.2.3", WINDOWS, mirror, 100, "a" * 64],
+            "mac": ["1.2.3", MAC, mac, 100, "b" * 64],
+        }))
+
+        def open_head(request, *, timeout):
+            url = request.full_url
+            if url == mac:
+                raise HTTPError(url, 410, "gone", None, None)
+            headers = Message()
+            headers["Content-Type"] = "text/html" if url == mirror else "application/octet-stream"
+            headers["Content-Length"] = "100"
+            response = MagicMock()
+            response.__enter__.return_value = Mock(status=200, headers=headers)
+            return response
+
+        opener = Mock()
+        opener.open.side_effect = open_head
+        with patch.dict(latest_release.__globals__, {"fetch": self.fetch}), patch(
+            "urllib.request.build_opener", return_value=opener,
+        ):
+            result = latest_release(self.cache)["installers"]
+        self.assertEqual(result["windows"]["url"], f"{GITHUB}/download/v1.2.3/{WINDOWS}")
+        self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
+        self.assertEqual(json.loads(self.cache.read_text()), {})
+        self.assertEqual(opener.open.call_count, 4)
         self.sleep.assert_not_called()
 
     def test_retries_stream_failure_then_uses_verified_download(self):

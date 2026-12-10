@@ -4,16 +4,19 @@
 latest.json 给出版本号，再读那个版本的 SHA256SUMS.txt 拿安装包文件名。
 只在内容变了时才写文件、重载 nginx。
 """
+import errno
 import hashlib
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import json
 import pathlib
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 import urllib.request
 
 REPO = "DaydreamZXG/yeschoy"
@@ -54,8 +57,18 @@ def attachment_size(url, *, timeout=5):
         return size if size > 0 else None
 
 
-class MirrorMismatch(ValueError):
-    pass
+def is_transient_gitee_error(error):
+    if isinstance(error, HTTPError):
+        return error.code == 429 or 500 <= error.code < 600
+    if isinstance(error, URLError):
+        error = error.reason
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(error, (TimeoutError, ConnectionError, ssl.SSLError, IncompleteRead)) or (
+        isinstance(error, OSError) and error.errno in {
+            errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH,
+        }
+    )
 
 
 def gitee_request(operation, *args, **kwargs):
@@ -63,7 +76,7 @@ def gitee_request(operation, *args, **kwargs):
         try:
             return operation(*args, **kwargs)
         except (OSError, HTTPException) as error:
-            if attempt == 2 or isinstance(error, HTTPError) and not 500 <= error.code < 600:
+            if attempt == 2 or not is_transient_gitee_error(error):
                 raise
             time.sleep(2 ** attempt)
 
@@ -75,7 +88,7 @@ def attachment_sha256(url, size, *, deadline=None):
         deadline = time.monotonic() + 120
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise ValueError("download exceeded verification deadline")
+        raise TimeoutError("download exceeded verification deadline")
     received = 0
     with urllib.request.urlopen(request, timeout=min(25, remaining)) as response:
         if response.status != 200:
@@ -83,12 +96,12 @@ def attachment_sha256(url, size, *, deadline=None):
         while chunk := response.read1(1024 * 1024):
             received += len(chunk)
             if received > size:
-                raise MirrorMismatch("download exceeded expected size")
+                raise ValueError("download exceeded expected size")
             if time.monotonic() > deadline:
-                raise ValueError("download exceeded verification deadline")
+                raise TimeoutError("download exceeded verification deadline")
             digest.update(chunk)
     if received != size:
-        raise MirrorMismatch("download size does not match HEAD")
+        raise ValueError("download size does not match HEAD")
     return digest.hexdigest()
 
 
@@ -136,11 +149,11 @@ def prefer_gitee_installers(version, installers, cache_path):
             if mirror_size is None:
                 raise ValueError("Gitee attachment size unavailable")
             if mirror_size != size:
-                raise MirrorMismatch("attachment size mismatch")
+                raise ValueError("attachment size mismatch")
             if cached != record and gitee_request(
                 attachment_sha256, mirror, size, deadline=time.monotonic() + 120,
             ) != expected:
-                raise MirrorMismatch("SHA-256 mismatch")
+                raise ValueError("SHA-256 mismatch")
         except (OSError, ValueError, HTTPException) as error:
             reason = str(error) or type(error).__name__
             if record is None:
@@ -149,9 +162,7 @@ def prefer_gitee_installers(version, installers, cache_path):
                     verified[platform] = cached
                 print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
                 continue
-            if cached != record or isinstance(error, MirrorMismatch) or (
-                isinstance(error, HTTPError) and error.code == 404
-            ):
+            if cached != record or not is_transient_gitee_error(error):
                 print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
                 continue
             print(f"refresh-release: Gitee {filename}: {reason}; keeping verified mirror", file=sys.stderr)
