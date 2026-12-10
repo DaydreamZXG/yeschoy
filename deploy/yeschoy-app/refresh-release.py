@@ -13,6 +13,7 @@ import urllib.request
 
 REPO = "DaydreamZXG/yeschoy"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+GITEE_REPO = "zeng-xiangguo/yeschoy"
 WEB_ROOT = pathlib.Path("/var/www/yeschoy-app")
 SNIPPET = pathlib.Path("/etc/nginx/snippets/yeschoy-app-dl.conf")
 INSTALLER = {
@@ -29,6 +30,36 @@ def fetch(url):
         return response.read().decode()
 
 
+class HeadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        redirect = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirect is not None:
+            redirect.method = req.get_method()
+        return redirect
+
+
+def attachment_size(url):
+    request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "yeschoy.app"})
+    opener = urllib.request.build_opener(HeadRedirectHandler())
+    with opener.open(request, timeout=5) as response:
+        if response.status != 200 or response.headers.get_content_type() == "text/html":
+            return None
+        size = int(response.headers.get("Content-Length", "0"))
+        return size if size > 0 else None
+
+
+def prefer_gitee_installers(version, installers):
+    for installer in installers.values():
+        filename = installer["url"].rsplit("/", 1)[-1]
+        mirror = f"https://gitee.com/{GITEE_REPO}/releases/download/v{version}/{filename}"
+        try:
+            size = attachment_size(mirror)
+            if size is not None and size == attachment_size(installer["url"]):
+                installer["url"] = mirror
+        except (OSError, ValueError):
+            continue
+
+
 def latest_release():
     manifest = json.loads(fetch(f"{RELEASES_PAGE}/download/latest.json"))
     version = str(manifest.get("version") or "").removeprefix("v")
@@ -42,6 +73,7 @@ def latest_release():
             if len(parts) == 2 and pattern.search(parts[1]):
                 installers[platform] = {"url": f"{base}/{parts[1]}", "sha256": parts[0]}
                 break
+    prefer_gitee_installers(version, installers)
     return {
         "version": version,
         "publishedAt": manifest.get("pub_date"),
