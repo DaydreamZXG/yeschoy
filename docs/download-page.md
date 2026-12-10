@@ -21,8 +21,9 @@
 
 [`deploy/yeschoy-app/refresh-release.py`](../deploy/yeschoy-app/refresh-release.py) 每 10 分钟跑一次
 （`/etc/cron.d/yeschoy-app`）：先读 `releases/latest/download/latest.json` 拿版本号，再读该版本的
-`SHA256SUMS.txt` 拿安装包文件名和校验值。同版本的 Gitee 附件如果能匿名访问且大小与 GitHub 一致，
-就优先用 Gitee；否则保留对应的 GitHub 安装包地址。脚本写出 `/api/latest.json` 和 nginx 片段
+`SHA256SUMS.txt` 拿安装包文件名和校验值。Gitee 附件可匿名下载、大小一致且 SHA-256 校验通过后，
+才优先用 Gitee；否则记录原因并保留 GitHub 地址。校验结果缓存在 API 输出旁，版本、文件名、URL、大小
+和校验值都与缓存一致时不会重复下载。脚本写出 `/api/latest.json` 和 nginx 片段
 `/etc/nginx/snippets/yeschoy-app-dl.conf`，变了才重载 nginx。不调 GitHub 或 Gitee API。读不到 GitHub 清单时
 保留上一次的结果；尚无跳转时回到 GitHub Releases 页。发新版后不用改页面。
 
