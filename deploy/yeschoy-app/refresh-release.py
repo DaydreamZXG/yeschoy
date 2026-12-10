@@ -4,15 +4,19 @@
 latest.json 给出版本号，再读那个版本的 SHA256SUMS.txt 拿安装包文件名。
 只在内容变了时才写文件、重载 nginx。
 """
+import errno
 import hashlib
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import json
 import pathlib
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError, URLError
 import urllib.request
 
 REPO = "DaydreamZXG/yeschoy"
@@ -43,28 +47,58 @@ class HeadRedirectHandler(urllib.request.HTTPRedirectHandler):
         return redirect
 
 
-def attachment_size(url):
+def attachment_size(url, *, timeout=5):
     request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "yeschoy.app"})
     opener = urllib.request.build_opener(HeadRedirectHandler())
-    with opener.open(request, timeout=5) as response:
+    with opener.open(request, timeout=timeout) as response:
         if response.status != 200 or response.headers.get_content_type() == "text/html":
             return None
         size = int(response.headers.get("Content-Length", "0"))
         return size if size > 0 else None
 
 
-def attachment_sha256(url, size):
+def is_transient_gitee_error(error):
+    if isinstance(error, HTTPError):
+        return error.code == 429 or 500 <= error.code < 600
+    if isinstance(error, URLError):
+        error = error.reason
+    if isinstance(error, socket.gaierror):
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(error, (TimeoutError, ConnectionError, ssl.SSLError, IncompleteRead)) or (
+        isinstance(error, OSError) and error.errno in {
+            errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH,
+        }
+    )
+
+
+def gitee_request(operation, *args, **kwargs):
+    for attempt in range(3):
+        try:
+            return operation(*args, **kwargs)
+        except (OSError, HTTPException) as error:
+            if attempt == 2 or not is_transient_gitee_error(error):
+                raise
+            time.sleep(2 ** attempt)
+
+
+def attachment_sha256(url, size, *, deadline=None):
     request = urllib.request.Request(url, headers={"User-Agent": "yeschoy.app"})
     digest = hashlib.sha256()
-    deadline = time.monotonic() + 120
+    if deadline is None:
+        deadline = time.monotonic() + 120
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("download exceeded verification deadline")
     received = 0
-    with urllib.request.urlopen(request, timeout=15) as response:
+    with urllib.request.urlopen(request, timeout=min(25, remaining)) as response:
         if response.status != 200:
             raise ValueError(f"unexpected download status {response.status}")
         while chunk := response.read1(1024 * 1024):
             received += len(chunk)
-            if received > size or time.monotonic() > deadline:
-                raise ValueError("download exceeded expected size or verification deadline")
+            if received > size:
+                raise ValueError("download exceeded expected size")
+            if time.monotonic() > deadline:
+                raise TimeoutError("download exceeded verification deadline")
             digest.update(chunk)
     if received != size:
         raise ValueError("download size does not match HEAD")
@@ -102,18 +136,36 @@ def prefer_gitee_installers(version, installers, cache_path):
     for platform, installer in installers.items():
         filename = installer["url"].rsplit("/", 1)[-1]
         mirror = f"https://gitee.com/{GITEE_REPO}/releases/download/v{version}/{filename}"
+        expected = installer["sha256"].lower()
+        identity = [version, filename, mirror]
+        cached = previous.get(platform)
+        record = None
         try:
-            size = attachment_size(mirror)
-            if size is None or size != attachment_size(installer["url"]):
-                raise ValueError("missing attachment or size mismatch")
-            expected = installer["sha256"].lower()
-            record = [version, filename, mirror, size, expected]
-            if previous.get(platform) != record and attachment_sha256(mirror, size) != expected:
+            size = attachment_size(installer["url"])
+            if size is None:
+                raise ValueError("GitHub attachment size unavailable")
+            record = [*identity, size, expected]
+            mirror_size = gitee_request(attachment_size, mirror, timeout=12)
+            if mirror_size is None:
+                raise ValueError("Gitee attachment size unavailable")
+            if mirror_size != size:
+                raise ValueError("attachment size mismatch")
+            if cached != record and gitee_request(
+                attachment_sha256, mirror, size, deadline=time.monotonic() + 120,
+            ) != expected:
                 raise ValueError("SHA-256 mismatch")
         except (OSError, ValueError, HTTPException) as error:
             reason = str(error) or type(error).__name__
-            print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
-            continue
+            if record is None:
+                if (isinstance(cached, list) and len(cached) == 5
+                        and cached[:3] == identity and cached[4] == expected):
+                    verified[platform] = cached
+                print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
+                continue
+            if cached != record or not is_transient_gitee_error(error):
+                print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
+                continue
+            print(f"refresh-release: Gitee {filename}: {reason}; keeping verified mirror", file=sys.stderr)
         installer["url"] = mirror
         verified[platform] = record
     if verified != previous:
