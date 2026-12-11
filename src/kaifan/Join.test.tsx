@@ -1626,7 +1626,7 @@ describe("接入：应用多了不堆在一起", () => {
     await waitFor(() =>
       expect(chip(/^Cline/)).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(screen.getByRole("button", { name: /还有 5 个/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /还有 4 个/ })).toBeTruthy();
   });
 
   it("DSH 网页版退役：接过的点进来看得到，能打开、能放回去，不能再接", async () => {

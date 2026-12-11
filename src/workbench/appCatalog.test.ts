@@ -66,6 +66,7 @@ describe("tool catalog single source of truth (#9)", () => {
     ).toEqual([
       "claude_desktop",
       "codex_desktop",
+      "dsh_desktop",
       "opencode",
       "claude_code",
       "workbuddy",
@@ -77,9 +78,9 @@ describe("tool catalog single source of truth (#9)", () => {
     expect(appsForHome([], 5).map((app) => app.id)).toEqual([
       "claude_desktop",
       "codex_desktop",
+      "dsh_desktop",
       "opencode",
       "claude_code",
-      "workbuddy",
     ]);
     expect(
       appsForHome(["dsh_web", "claude_code"], 5).map((app) => app.id),
@@ -88,7 +89,7 @@ describe("tool catalog single source of truth (#9)", () => {
       "dsh_web",
       "claude_desktop",
       "codex_desktop",
-      "opencode",
+      "dsh_desktop",
     ]);
   });
 });
