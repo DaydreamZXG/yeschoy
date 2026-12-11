@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tauri::{window::Color, Manager, Window};
+use tauri::{window::Color, Runtime, WebviewWindow, Window};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,14 +23,11 @@ pub struct AppearanceRequest {
     theme: Palette,
 }
 
-pub fn initialize(app: &tauri::App) -> tauri::Result<()> {
-    if let Some(webview) = app.get_webview_window("main") {
-        // The interface is always dark; painting the same near-black behind
-        // it keeps resizing and the first frame from flashing another colour.
-        let window = webview.as_ref().window();
-        window.set_background_color(Some(Palette::Dark.color()))?;
-    }
-    Ok(())
+pub fn paint<R: Runtime>(webview: &WebviewWindow<R>) -> tauri::Result<()> {
+    // The interface is always dark; painting the same near-black behind
+    // it keeps resizing and the first frame from flashing another colour.
+    let window = webview.as_ref().window();
+    window.set_background_color(Some(Palette::Dark.color()))
 }
 
 /// Only paints native chrome. Never overrides NSApplication/OS appearance:

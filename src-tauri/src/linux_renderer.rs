@@ -61,10 +61,7 @@ fn paint_canvas_on_cpu(view: &webkit2gtk::WebView) {
     log::info!("linux_renderer stage=canvas_on_cpu applied={known}");
 }
 
-pub fn reload_when_renderer_dies(app: &tauri::App) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
+pub fn reload_when_renderer_dies<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let wired = window.with_webview(|webview| {
         use webkit2gtk::WebViewExt;
         paint_canvas_on_cpu(&webview.inner());

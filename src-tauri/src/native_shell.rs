@@ -80,8 +80,7 @@ pub(crate) fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
     let _ = app;
 }
 
-/// 「后台运行」在 Windows 上把窗口藏进托盘：任务栏里不占位置，托盘里点一下就回来。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// 「后台运行」把窗口藏进托盘（macOS 是菜单栏图标）：任务栏里不占位置，托盘里点一下就回来。
 pub(crate) fn show_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // 托盘只建一次，之后只切换显示。这里可能正跑在托盘自己的菜单回调里（退出… → 更多 → 后台），
     // Tauri 那时还攥着菜单回调表的锁；再 build 一个带 on_menu_event 的托盘会去抢同一把锁，界面就卡死。

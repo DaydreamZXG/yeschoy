@@ -105,6 +105,11 @@ pub(crate) fn handle_connect_url(raw: &str) -> StationConnectHandleOutcome {
 }
 
 fn deliver_connect_urls<R: Runtime, S: AsRef<str>>(app: &AppHandle<R>, urls: &[S]) {
+    // 窗口在轻量后台里被释放了的话先建回来：要用户在界面里点「信任并继续」。
+    // 新界面挂载后会发 station-trust-sync，把这里暂存的站点再要一遍。
+    if !urls.is_empty() {
+        crate::restore_released_window(app);
+    }
     for url in urls {
         match handle_connect_url(url.as_ref()) {
             StationConnectHandleOutcome::Accepted(request) => {
