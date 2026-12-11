@@ -443,9 +443,15 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/notes.txt"
+          NOTES_FILE="docs/release-notes/v$RELEASE_VERSION.md"
+          if [ -f "$NOTES_FILE" ]; then
+            echo "Using long-form release notes from $NOTES_FILE"
+          else
+            NOTES_FILE="$RUNNER_TEMP/notes.txt"
+            printf '%s\n' "$RELEASE_NOTES" > "$NOTES_FILE"
+          fi
           gh release create "v$RELEASE_VERSION" "$OUT"/release/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "YesChoy $RELEASE_VERSION" --notes-file "$RUNNER_TEMP/notes.txt" --latest
+            --target "$GITHUB_SHA" --title "YesChoy $RELEASE_VERSION" --notes-file "$NOTES_FILE" --latest
       - name: Mirror the release to Gitee
         if: inputs.mode == 'publish' && github.repository == 'DaydreamZXG/yeschoy'
         continue-on-error: true
