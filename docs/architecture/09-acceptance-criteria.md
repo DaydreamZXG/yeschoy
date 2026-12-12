@@ -126,3 +126,5 @@ P2 退出条件里的 `--locked --offline` 冒烟：`cargo check --locked --offl
 | M4 | 30 个模块一个大环 | 持平：63 个模块、211 条边、最大环 5，分层违规 0、层间环 0、层内环 2 个（白名单内） | `check_module_boundaries.py`、`module_graph.py` |
 
 同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1007 个测试通过、4 个声明过的忽略（P3 新增：`mint_tokens` 三个、`Footprint::discard/release` 两个，以及 S2/S3 的 `prepare_catalog` 与 `handoff` 测试）。P3 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、Python 单测没有重跑。Windows 分支本机编译不了，要靠 CI 的 Windows 任务。
+
+P3 之后补了后半段演练（07 · PR-3.5）：`configure.rs` 加 6 个测试，`python3 scripts/ci/run-rust-tests.py` 1017 个测试通过、4 个声明过的忽略，`fmt --check` 与 `clippy -D warnings` 通过。变异检查：分别跳过 `restore_after_failure` 里的凭据还原、`prepared.rollback()`、`Footprint::release` 里的撤日志，各有 2、1、3 个演练测试变红，改回后全绿。演练用的钥匙串是按线程生效的内存版，只覆盖不跳线程的路径（`spawn_blocking` 里的钥匙串访问会绕过它）。

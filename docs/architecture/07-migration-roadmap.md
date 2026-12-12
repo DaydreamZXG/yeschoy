@@ -66,9 +66,10 @@
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
 | PR-3.1 | 文件拆分（S1）：`tool_activation/{tokens,models,connections}.rs` 纯搬移。原计划的 `activation/plan.rs` + 执行器**改道不做**（ADR-0006 补记）：编排改为具名阶段函数 | 搬移前后全量测试同结果 | 已完成（c302d10） |
-| PR-3.2 | 编排重构（S4）：事务本体进 `tool_activation/configure.rs`，`run → attempt` 主线 + 具名阶段（authenticate/stage/apply/deliver）；收回归一 `Footprint`（`discard`/`roll_back` 共用 `release`）；`publish` 同步且必须传入 pending Record；补 `mint_tokens` 循环（FakeTokens）与 `Footprint::discard/release`（临时目录 `Store::at`）测试 | `delete_created_tokens` 调用点收敛到 1；新增 5 个测试绿；全量 1007 通过 | 已完成（0192187）。整条命令的端到端演练（FakeTokens + Script 假 CLI）未做，残留风险见 06 · 6.15 |
+| PR-3.2 | 编排重构（S4）：事务本体进 `tool_activation/configure.rs`，`run → attempt` 主线 + 具名阶段（authenticate/stage/apply/deliver）；收回归一 `Footprint`（`discard`/`roll_back` 共用 `release`）；`publish` 同步且必须传入 pending Record；补 `mint_tokens` 循环（FakeTokens）与 `Footprint::discard/release`（临时目录 `Store::at`）测试 | `delete_created_tokens` 调用点收敛到 1；新增 5 个测试绿；全量 1007 通过 | 已完成（0192187）。后半段演练见下方「P3 之后」，前半段仍测不到，残留风险见 06 · 6.15 |
 | PR-3.3 | `prepare` 分派统一进 `tool_adapters::prepare_catalog`（S2）；打开已接应用统一进 `open_configured_adapter`，`Runtimes`/`start_runtime`/`handoff` 收口（S3） | 分派只此一处 | 已完成（2e6e8e6、84bb28b） |
 | PR-3.4 | G6 换成 `handoff` 整表行为测试后删除（S3）；G1–G5 实测确认守的是退出接线，**保留但去邻接**：改 `function_body` 括号配对截取单函数体，逐字节清单补 `configure.rs` 等共 12 个退出路径文件（S5） | `exit_restore.rs` 的接线断言不再依赖函数相邻关系；M11 按修订目标达标（09 · 9.1） | 已完成（84bb28b、S5） |
+| PR-3.5 | P3 之后补：后半段演练。`attempt` 后半段拆成 `stage_or_discard` / `settle`；加三个测试接缝（`Context.app` 可空、`home_override`、`legacy::memory_keychain`）；`configure.rs` 加 6 个演练测试（Cursor++ + 粘贴密钥） | 全量 1017 通过、4 个声明过的忽略；跳过凭据还原、文件还原、撤日志三种变异各让对应测试变红 | 已完成。前半段与桌面应用重启、本机转发的还原仍测不到，见 06 · 6.15 |
 
 **P3 实际退出状态**：M5 达标（包装器 35 行，编排主线 `attempt` 58 行）、M6 的 activation 部分达标（`tool_activation.rs` 881 生产行、`configure.rs` 1493 行；全仓库最大文件归 P4）、M7 达标（调用点 = 1）、M11 按修订目标达标；`cargo test --lib exit_restore` 全绿，全量 1007 通过、4 个声明过的忽略。实测见 09 · 9.5。
 

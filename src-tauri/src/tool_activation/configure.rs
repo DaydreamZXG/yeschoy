@@ -5,11 +5,11 @@
 //! 1. 准入：排队、拿锁（`attempt` 开头），确认应用和 claude.ai 登录态的状态
 //!    （`check_application`），先把上一次没做完的接入还原掉（`finish_interrupted`）。
 //! 2. 鉴权（`authenticate`）：拿站点会话、检查型号、记下钥匙串里原来的凭据。
-//! 3. 暂存（`stage`）：铸令牌、准备设置、记 pending 日志、接管登录态和 Codex 历史。
-//!    做过的事边做边记进 `Footprint`；这一段任何一步停下，都由 `Footprint::discard`
-//!    一处收回。
+//! 3. 暂存（`stage`，由 `stage_or_discard` 包着）：铸令牌、准备设置、记 pending 日志、
+//!    接管登录态和 Codex 历史。做过的事边做边记进 `Footprint`；这一段任何一步停下，
+//!    都由 `Footprint::discard` 一处收回。
 //! 4. 提交（`publish`）：发布凭据、写文件。从这里起没有取消点，失败只能显式还原，
-//!    不能指望 Drop。
+//!    不能指望 Drop。4 到 6 都在 `settle` 里。
 //! 5. 生效（`apply`）：起本机转发、按需重开桌面应用、把日志转为完成。失败走
 //!    `roll_back`：先还原文件、凭据、登录态和转发，再走和 `discard` 同一个收尾
 //!    `Footprint::release`。
@@ -96,7 +96,8 @@ fn log_stage(request: &ToolActivationRequest, started: std::time::Instant, name:
 
 /// 每一步都要用的东西：请求、取消信号、进度事件和排障时间线。
 struct Context<'a> {
-    app: &'a tauri::AppHandle,
+    /// 发进度事件用。生产里一定有；测试没有 Tauri 窗口、造不出这个类型，传 `None`。
+    app: Option<&'a tauri::AppHandle>,
     request: &'a ToolActivationRequest,
     tool: ToolId,
     account: &'a AccountV2State,
@@ -104,6 +105,9 @@ struct Context<'a> {
     cancellation: &'a ActivationCancellation,
     permit: shutdown_coordinator::OperationPermit,
     started: std::time::Instant,
+    /// 测试把「用户主目录」指到临时目录，不去碰开发机真实的 HOME。
+    #[cfg(test)]
+    home_override: Option<PathBuf>,
 }
 
 impl<'a> Context<'a> {
@@ -122,7 +126,7 @@ impl<'a> Context<'a> {
             .admit_operation()
             .map_err(|_| failed(cancel_reason(cancellation)))?;
         Ok(Self {
-            app,
+            app: Some(app),
             request,
             tool,
             account,
@@ -130,6 +134,8 @@ impl<'a> Context<'a> {
             cancellation,
             permit,
             started,
+            #[cfg(test)]
+            home_override: None,
         })
     }
 
@@ -164,7 +170,18 @@ impl<'a> Context<'a> {
     }
 
     fn progress(&self, stage: &'static str, completed_steps: u8) {
-        emit_activation_progress(self.app, self.request, stage, completed_steps);
+        if let Some(app) = self.app {
+            emit_activation_progress(app, self.request, stage, completed_steps);
+        }
+    }
+
+    /// 用户主目录。接入里所有要主目录的地方都从这里取，测试才能指到临时目录。
+    fn home(&self) -> Option<PathBuf> {
+        #[cfg(test)]
+        if let Some(home) = &self.home_override {
+            return Some(home.clone());
+        }
+        crate::platform::user_home()
     }
 
     fn mark(&self, name: &str) {
@@ -210,42 +227,63 @@ async fn attempt(
     // these futures on shutdown; finish the bounded request then clean up.
     ctx.check_cancelled()?;
     let auth = authenticate(ctx, epoch).await?;
+    let (staged, mut footprint) =
+        stage_or_discard(ctx, &auth, epoch, store, &installation, &mut reload_guard).await?;
+    footprint.closed_running_app = reload_guard.closed;
+    reload_guard.disarm();
+    Ok(settle(ctx, &auth, epoch, staged, footprint, &installation).await)
+}
+
+/// 提交前：暂存好要写的一切。停下时当场收回已经做过的事再返回；这一段还没写过
+/// 应用的设置和钥匙串里的凭据。
+///
+/// 和 `settle` 分成两个函数，是为了测试能在两段之间插入故障（外部改了文件、
+/// 用户点了取消）；`attempt` 照旧顺序调它们，没有别的逻辑。
+async fn stage_or_discard(
+    ctx: &Context<'_>,
+    auth: &Authenticated,
+    epoch: NativeSessionEpoch,
+    store: Option<Store>,
+    installation: &ResolvedInstallation,
+    reload_guard: &mut DesktopReloadGuard,
+) -> Step<(Staged, Footprint)> {
     let mut footprint = Footprint::default();
-    let mut staged = match stage(
+    match stage(
         ctx,
-        &auth,
+        auth,
         epoch,
         store,
-        &installation,
-        &mut reload_guard,
+        installation,
+        reload_guard,
         &mut footprint,
     )
     .await
     {
-        Ok(staged) => staged,
+        Ok(staged) => Ok((staged, footprint)),
         Err(refused) => {
             footprint.discard(&auth.tokens(), &auth.origin).await;
-            return Err(refused);
+            Err(refused)
         }
-    };
+    }
+}
+
+/// 提交之后：写进去、交付；失败就还原，还原不了就停在那一步。
+async fn settle(
+    ctx: &Context<'_>,
+    auth: &Authenticated,
+    epoch: NativeSessionEpoch,
+    mut staged: Staged,
+    mut footprint: Footprint,
+    installation: &ResolvedInstallation,
+) -> ToolActivationProjection {
     // No cancellation point between credential publication and local file
     // commit. From here failures require an explicit successful rollback, not
     // a Drop that could reopen a partially-written or unrecoverable
     // configuration.
-    footprint.closed_running_app = reload_guard.closed;
-    reload_guard.disarm();
-    if let Err(error) = apply(ctx, epoch, &mut staged, &mut footprint, &installation).await {
-        return Ok(roll_back(
-            ctx,
-            &auth,
-            &mut staged,
-            &mut footprint,
-            &installation,
-            error,
-        )
-        .await);
+    if let Err(error) = apply(ctx, epoch, &mut staged, &mut footprint, installation).await {
+        return roll_back(ctx, auth, &mut staged, &mut footprint, installation, error).await;
     }
-    Ok(deliver(ctx, &auth, staged, &footprint, &installation).await)
+    deliver(ctx, auth, staged, &footprint, installation).await
 }
 
 /// 这次接入属于哪个账户会话。之后每次动账户前都核对一遍，中途换了账户就停。
@@ -384,7 +422,8 @@ async fn finish_interrupted(
         }
     }
     if ctx.tool == ToolId::CodexDesktop
-        && crate::platform::user_home()
+        && ctx
+            .home()
             .is_none_or(|home| crate::codex_history_takeover::restore(&home).is_err())
     {
         return Err(failed("codex_history_takeover_recovery_failed"));
@@ -702,7 +741,13 @@ async fn stage(
     // tool and sends the user into a false "higher precedence" failure.
     ctx.progress("preparing_settings", 5);
     let hint = codex_provider_hint(ctx, &store)?;
-    let prepared = prepare_adapter(request, &credential, default_transport, hint.as_deref())?;
+    let prepared = prepare_adapter(
+        ctx.home(),
+        request,
+        &credential,
+        default_transport,
+        hint.as_deref(),
+    )?;
     ctx.mark("prepared");
     let journal = begin_journal(ctx, auth, store, &prepared, &credential)?;
     // 日志记下之后的步骤都在 `take_over_existing` 里：它停下时日志交给 footprint，
@@ -789,7 +834,7 @@ async fn take_over_existing(
         }
     }
     if ctx.tool == ToolId::CodexDesktop {
-        let home = crate::platform::user_home().ok_or_else(|| failed("home_unavailable"))?;
+        let home = ctx.home().ok_or_else(|| failed("home_unavailable"))?;
         let provider_id = prepared
             .codex_provider_id()
             .ok_or_else(|| failed("codex_history_takeover_failed"))?
@@ -1268,12 +1313,13 @@ pub(super) fn credential_for_models(
 }
 
 fn prepare_adapter(
+    home: Option<PathBuf>,
     request: &ToolActivationRequest,
     credential: &ToolCredential,
     model_transport: Option<ModelTransport>,
     codex_provider_hint: Option<&str>,
 ) -> Result<PreparedAdapter, AdapterFailure> {
-    let home = crate::platform::user_home()
+    let home = home
         .filter(|path| path.is_absolute() && path.is_dir())
         .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
     let tool = ToolId::from_slug(&request.tool_id)
@@ -1489,5 +1535,326 @@ pub(super) fn restoration_failure(
         ))
     } else {
         None
+    }
+}
+
+/// 接入命令后半段的演练：真走 `stage_or_discard → settle`（提交、生效、还原、交付）。
+///
+/// 用 Cursor++（没有本机转发、不重启、不联网）加粘贴密钥的线路，所以整段不碰网络。
+/// 前半段（鉴权、铸令牌、型号探测、应用发现）要真账户和真站点，这里手工造出它的
+/// 结果（`Authenticated`），不演练。
+///
+/// 钥匙串走内存版（`legacy::memory_keychain`），按线程生效：这里的测试必须跑在单线程
+/// 运行时上（`#[tokio::test]` 的默认），被测路径上也不能有 `spawn_blocking` 摸钥匙串。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        legacy::memory_keychain,
+        tool_adapters::{
+            claude_code::ClaudeCodeRuntimeState, claude_desktop::ClaudeDesktopRuntimeState,
+            codex_desktop::CodexRuntimeState, common, cursorpp, dsh_web::DshRuntimeState,
+        },
+    };
+
+    const TOOL: &str = "cursorpp";
+    const ORIGIN: &str = "https://relay.example.com";
+    const KEY_A: &str = "sk-rehearsal-key-aaaaaaaaaaaa";
+    const KEY_B: &str = "sk-rehearsal-key-bbbbbbbbbbbb";
+    /// 用户自己的 providers.json：接入前后都不能被动。
+    const THEIRS: &[u8] = br#"{"$schemaVersion":1,"providers":[{"id":"mine","name":"Mine","type":"anthropic","baseUrl":"https://api.anthropic.com","auth":{"kind":"apiKey","value":"keep"},"models":[{"id":"kimi-k3"}]}]}"#;
+
+    struct Rig {
+        home: PathBuf,
+        account: AccountV2State,
+        cancellation: ActivationCancellation,
+        claude_code: ClaudeCodeRuntimeState,
+        claude_desktop: ClaudeDesktopRuntimeState,
+        codex: CodexRuntimeState,
+        dsh: DshRuntimeState,
+        _keychain: memory_keychain::Armed,
+    }
+
+    impl Rig {
+        fn new(label: &str) -> Self {
+            let keychain = memory_keychain::arm();
+            let home = common::temporary_working_directory(label).unwrap();
+            std::fs::create_dir_all(cursorpp::config_dir(&home)).unwrap();
+            std::fs::create_dir_all(home.join("recovery")).unwrap();
+            let rig = Self {
+                home,
+                account: AccountV2State::default(),
+                cancellation: ActivationCancellation::default(),
+                claude_code: ClaudeCodeRuntimeState::default(),
+                claude_desktop: ClaudeDesktopRuntimeState::default(),
+                codex: CodexRuntimeState::default(),
+                dsh: DshRuntimeState::default(),
+                _keychain: keychain,
+            };
+            std::fs::write(rig.settings_path(), THEIRS).unwrap();
+            rig
+        }
+
+        fn settings_path(&self) -> PathBuf {
+            cursorpp::providers_path(&self.home)
+        }
+
+        fn settings(&self) -> Vec<u8> {
+            std::fs::read(self.settings_path()).unwrap()
+        }
+
+        fn store(&self) -> Store {
+            Store::at(self.home.join("recovery"))
+        }
+
+        /// `None` 是没有日志；`Some(true)` 是还停在 pending。
+        fn journal_pending(&self) -> Option<bool> {
+            self.store()
+                .load(TOOL)
+                .unwrap()
+                .map(|record| record.pending)
+        }
+
+        fn installation(&self) -> ResolvedInstallation {
+            ResolvedInstallation {
+                path: self.home.join("Cursor++"),
+            }
+        }
+
+        fn context<'a>(&'a self, request: &'a ToolActivationRequest) -> Context<'a> {
+            Context {
+                app: None,
+                request,
+                tool: ToolId::Cursorpp,
+                account: &self.account,
+                runtimes: Runtimes {
+                    claude_code: &self.claude_code,
+                    claude_desktop: &self.claude_desktop,
+                    codex: &self.codex,
+                    dsh: &self.dsh,
+                },
+                cancellation: &self.cancellation,
+                permit: shutdown_coordinator::global().admit_operation().unwrap(),
+                started: std::time::Instant::now(),
+                home_override: Some(self.home.clone()),
+            }
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.home);
+        }
+    }
+
+    fn request_for(model: &str) -> ToolActivationRequest {
+        ToolActivationRequest {
+            request_id: "rehearsal".into(),
+            line_id: "line".into(),
+            tool_id: TOOL.into(),
+            model_id: model.into(),
+            installation_id: "i0123456789abcdef".into(),
+            billing_group: "default".into(),
+            models: None,
+            installation_job_id: None,
+            restart_running_app: false,
+            displace_claude_login: false,
+        }
+    }
+
+    /// 鉴权那一段的结果，手工造：粘贴密钥的线路没有会话令牌。
+    fn authenticated(request: &ToolActivationRequest, key: &str) -> Authenticated {
+        Authenticated {
+            origin: ORIGIN.into(),
+            access_token: String::new(),
+            pasted_key: Some(key.into()),
+            bindings: request.bindings(),
+            transports: vec![None],
+            credential_before: tool_credentials::snapshot(TOOL).unwrap(),
+            previous_record: tool_credentials::load(TOOL).ok(),
+        }
+    }
+
+    async fn stage_it(
+        rig: &Rig,
+        ctx: &Context<'_>,
+        key: &str,
+    ) -> (Authenticated, Step<(Staged, Footprint)>) {
+        let installation = rig.installation();
+        let auth = authenticated(ctx.request, key);
+        let epoch = native_session_epoch(&rig.account).unwrap();
+        let mut guard = DesktopReloadGuard::new(ctx.request, &installation);
+        let staged = stage_or_discard(
+            ctx,
+            &auth,
+            epoch,
+            Some(rig.store()),
+            &installation,
+            &mut guard,
+        )
+        .await;
+        (auth, staged)
+    }
+
+    async fn settle_it(
+        rig: &Rig,
+        ctx: &Context<'_>,
+        auth: &Authenticated,
+        staged: Staged,
+        footprint: Footprint,
+    ) -> ToolActivationProjection {
+        let epoch = native_session_epoch(&rig.account).unwrap();
+        settle(ctx, auth, epoch, staged, footprint, &rig.installation()).await
+    }
+
+    /// 前后半段连着走一遍，中间不插故障。
+    async fn activate(rig: &Rig, model: &str, key: &str) -> ToolActivationProjection {
+        let request = request_for(model);
+        let ctx = rig.context(&request);
+        let (auth, staged) = stage_it(rig, &ctx, key).await;
+        let (staged, footprint) = staged.unwrap();
+        settle_it(rig, &ctx, &auth, staged, footprint).await
+    }
+
+    #[tokio::test]
+    async fn first_activation_writes_settings_credential_and_a_finished_journal() {
+        let rig = Rig::new("rehearsal-first");
+        let projection = activate(&rig, "kimi-k3", KEY_A).await;
+        assert_eq!(
+            (projection.status, projection.reason_code),
+            ("ready", "configuration_ready")
+        );
+        let root: Value = serde_json::from_slice(&rig.settings()).unwrap();
+        let providers = root["providers"].as_array().unwrap();
+        assert_eq!(providers[0]["id"], "yeschoy");
+        assert_eq!(providers[0]["auth"]["value"], KEY_A);
+        assert!(providers
+            .iter()
+            .any(|p| p["id"] == "mine" && p["auth"]["value"] == "keep"));
+        let credential = tool_credentials::load(TOOL).unwrap();
+        assert_eq!(credential.api_key, KEY_A);
+        assert!(credential.pasted_key);
+        assert_eq!(rig.journal_pending(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn cancelling_after_the_commit_puts_the_previous_connection_back() {
+        let rig = Rig::new("rehearsal-cancel-after");
+        assert_eq!(activate(&rig, "kimi-k3", KEY_A).await.status, "ready");
+        let settings_a = rig.settings();
+        let credential_a = tool_credentials::snapshot(TOOL).unwrap();
+        assert!(credential_a.is_some());
+
+        let request = request_for("glm-5.3-flash");
+        let ctx = rig.context(&request);
+        let (auth, staged) = stage_it(&rig, &ctx, KEY_B).await;
+        let (staged, footprint) = staged.unwrap();
+        // 暂存阶段不写设置也不写凭据。
+        assert_eq!(rig.settings(), settings_a);
+        assert_eq!(tool_credentials::snapshot(TOOL).unwrap(), credential_a);
+        assert_eq!(rig.journal_pending(), Some(true));
+
+        // 取消在提交之后才被看到：`finish` 前的那次检查会让这次接入失败，
+        // 原因码 `activation_cancelled` 本身就说明文件和凭据已经写过一遍。
+        rig.cancellation.request();
+        let projection = settle_it(&rig, &ctx, &auth, staged, footprint).await;
+        assert_eq!(
+            (projection.status, projection.reason_code),
+            ("configuration_failed", "activation_cancelled")
+        );
+        assert_eq!(rig.settings(), settings_a);
+        assert_eq!(tool_credentials::snapshot(TOOL).unwrap(), credential_a);
+        assert_eq!(rig.journal_pending(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn an_outside_edit_before_the_commit_is_kept_and_the_credential_goes_back() {
+        let rig = Rig::new("rehearsal-outside-edit");
+        assert_eq!(activate(&rig, "kimi-k3", KEY_A).await.status, "ready");
+        let credential_a = tool_credentials::snapshot(TOOL).unwrap();
+
+        let request = request_for("glm-5.3-flash");
+        let ctx = rig.context(&request);
+        let (auth, staged) = stage_it(&rig, &ctx, KEY_B).await;
+        let (staged, footprint) = staged.unwrap();
+        // 用户（或别的工具）在我们暂存之后改了文件：提交要拒绝，而且不能覆盖它。
+        // 凭据是先于文件发布的，所以这里验的是「凭据发布了、文件被拒」时凭据能还回去。
+        let edited = br#"{"$schemaVersion":1,"providers":[],"edited":"by someone else"}"#;
+        std::fs::write(rig.settings_path(), edited).unwrap();
+
+        let projection = settle_it(&rig, &ctx, &auth, staged, footprint).await;
+        assert_eq!(
+            (projection.status, projection.reason_code),
+            ("external_override", "higher_precedence_override")
+        );
+        assert_eq!(rig.settings(), edited);
+        assert_eq!(tool_credentials::snapshot(TOOL).unwrap(), credential_a);
+        assert_eq!(rig.journal_pending(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn the_next_activation_undoes_one_that_stopped_after_publishing() {
+        let rig = Rig::new("rehearsal-crash");
+        let request = request_for("kimi-k3");
+        let ctx = rig.context(&request);
+        {
+            let (_auth, staged) = stage_it(&rig, &ctx, KEY_A).await;
+            let (mut staged, _footprint) = staged.unwrap();
+            publish(
+                &staged.journal.record,
+                TOOL,
+                &staged.credential,
+                &mut staged.prepared,
+            )
+            .unwrap();
+            // 到这里什么都不收尾，等于发布之后掉了电。
+        }
+        assert_eq!(rig.journal_pending(), Some(true));
+        assert_ne!(rig.settings(), THEIRS);
+        assert!(tool_credentials::snapshot(TOOL).unwrap().is_some());
+
+        let installation = rig.installation();
+        let mut guard = DesktopReloadGuard::new(&request, &installation);
+        finish_interrupted(&ctx, &rig.store(), &installation, &mut guard)
+            .await
+            .unwrap();
+        assert_eq!(rig.settings(), THEIRS);
+        assert_eq!(tool_credentials::snapshot(TOOL).unwrap(), None);
+        assert_eq!(rig.journal_pending(), None);
+    }
+
+    #[tokio::test]
+    async fn cancelling_before_staging_leaves_nothing_behind() {
+        let rig = Rig::new("rehearsal-cancel-before");
+        rig.cancellation.request();
+        let request = request_for("kimi-k3");
+        let ctx = rig.context(&request);
+        let (_auth, staged) = stage_it(&rig, &ctx, KEY_A).await;
+        let Err(refused) = staged else {
+            panic!("取消之后暂存不该成功");
+        };
+        assert_eq!(
+            refused.projection(&request).reason_code,
+            "activation_cancelled"
+        );
+        assert_eq!(rig.settings(), THEIRS);
+        assert_eq!(tool_credentials::snapshot(TOOL).unwrap(), None);
+        assert_eq!(rig.journal_pending(), None);
+    }
+
+    #[tokio::test]
+    async fn discarding_after_the_journal_is_written_takes_the_journal_back() {
+        let rig = Rig::new("rehearsal-discard");
+        let request = request_for("kimi-k3");
+        let ctx = rig.context(&request);
+        let (auth, staged) = stage_it(&rig, &ctx, KEY_A).await;
+        let (staged, mut footprint) = staged.unwrap();
+        assert_eq!(rig.journal_pending(), Some(true));
+        // `stage` 在日志记下之后停下时，就是把日志交给 footprint 再返回。
+        footprint.journal = Some(staged.journal);
+        footprint.discard(&auth.tokens(), &auth.origin).await;
+        assert_eq!(rig.settings(), THEIRS);
+        assert_eq!(tool_credentials::snapshot(TOOL).unwrap(), None);
+        assert_eq!(rig.journal_pending(), None);
     }
 }

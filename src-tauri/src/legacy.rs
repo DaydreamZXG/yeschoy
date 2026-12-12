@@ -113,6 +113,12 @@ pub(crate) struct OsKeys;
 
 impl Keys for OsKeys {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, KeyFault> {
+        #[cfg(test)]
+        if let Some(found) = memory_keychain::with(|keys| {
+            keys.get(&(service.to_owned(), account.to_owned())).cloned()
+        }) {
+            return Ok(found);
+        }
         match Entry::new(service, account)
             .map_err(|_| KeyFault)?
             .get_password()
@@ -123,12 +129,28 @@ impl Keys for OsKeys {
         }
     }
     fn set(&self, service: &str, account: &str, value: &str) -> Result<(), KeyFault> {
+        #[cfg(test)]
+        if memory_keychain::with(|keys| {
+            keys.insert((service.to_owned(), account.to_owned()), value.to_owned());
+        })
+        .is_some()
+        {
+            return Ok(());
+        }
         Entry::new(service, account)
             .map_err(|_| KeyFault)?
             .set_password(value)
             .map_err(|_| KeyFault)
     }
     fn delete(&self, service: &str, account: &str) -> Result<(), KeyFault> {
+        #[cfg(test)]
+        if memory_keychain::with(|keys| {
+            keys.remove(&(service.to_owned(), account.to_owned()));
+        })
+        .is_some()
+        {
+            return Ok(());
+        }
         match Entry::new(service, account)
             .map_err(|_| KeyFault)?
             .delete_credential()
@@ -138,6 +160,11 @@ impl Keys for OsKeys {
         }
     }
     fn hold(&self) -> Option<Box<dyn std::any::Any>> {
+        // 内存钥匙串没有别的进程要错开，也不该去碰真实的数据目录。
+        #[cfg(test)]
+        if memory_keychain::with(|_| ()).is_some() {
+            return None;
+        }
         // 只用已经有的数据目录，不新建：取密钥的进程比搬目录那一步还早，它要是
         // 先建了新目录，旧目录就再也搬不过来。
         let root = data_root(&crate::platform::user_home()?);
@@ -302,6 +329,41 @@ pub(crate) fn followed_command(
     }
     let quoted = quote(current.to_str()?);
     (!quoted.is_empty()).then(|| format!("{quoted}{kind}{tool}"))
+}
+
+/// 测试用的内存钥匙串，按线程生效：哪个线程 `arm()` 过，哪个线程上走 `OsKeys` 的读写
+/// 就落在内存里，不碰系统钥匙串；别的线程、别的测试照旧。
+///
+/// 只对不跳线程的路径有效：`spawn_blocking` 里的钥匙串访问会绕过它，直接打到真钥匙串上。
+/// 用它的测试要先确认被测路径没有这种跳转。
+#[cfg(test)]
+pub(crate) mod memory_keychain {
+    use std::{cell::RefCell, collections::BTreeMap};
+
+    type Keys = BTreeMap<(String, String), String>;
+
+    thread_local! {
+        static ARMED: RefCell<Option<Keys>> = const { RefCell::new(None) };
+    }
+
+    #[must_use = "钥匙串只在这个守卫活着的时候是内存版"]
+    pub(crate) struct Armed;
+
+    pub(crate) fn arm() -> Armed {
+        ARMED.with(|armed| *armed.borrow_mut() = Some(Keys::new()));
+        Armed
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            ARMED.with(|armed| *armed.borrow_mut() = None);
+        }
+    }
+
+    /// 在内存钥匙串上做点事；这个线程没 `arm()` 过就是 `None`，调用方走真实路径。
+    pub(super) fn with<R>(operation: impl FnOnce(&mut Keys) -> R) -> Option<R> {
+        ARMED.with(|armed| armed.borrow_mut().as_mut().map(operation))
+    }
 }
 
 #[cfg(test)]

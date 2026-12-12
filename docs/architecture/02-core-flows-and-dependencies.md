@@ -68,7 +68,7 @@ sequenceDiagram
 - 「先记日志再写文件」由签名保证：`publish` 是同步函数，必须传入 pending 日志的 `Record`；凭据发布到文件提交之间没有 `await`，也就没有取消点。
 - 提交后的还原**不是逆序撤销**，是 fail-closed 的固定顺序：文件（按 `requires_reload` 分 `connection_recovery::restore_attempt` / `prepared.rollback`）→ Codex 历史 → 凭据 → 登录态 → 本机转发；任何一步还原不了就停在那一步，令牌和 pending 日志都留着，用户还能点「还原」重试，下一次接入的 `finish_interrupted` 也会先处理它。
 - `prepare` 的分派只有一处（`tool_adapters::prepare_catalog`）；打开已接应用的入口只有一处（`open_configured_adapter`）。
-- 这条命令本身仍没有端到端测试（要 Tauri handle、钥匙串和真网络）；可测的部分抽成了可注入的函数：`mint_tokens`（FakeTokens 覆盖「分组失败跳过」「全局失败整单停」「取消保留已铸 leases」）、`surviving_bindings`、`needs_claude_login_consent`、`Footprint::discard/release`（临时目录 `Store::at` + FakeTokens）。
+- 整条命令没法直接驱动（要 Tauri handle、真钥匙串和真网络），只演练后半段：`configure.rs` 的 `tests` 用 Cursor++ 加粘贴密钥的线路，手工造出鉴权结果，真走 `stage_or_discard → settle`（见 06 · 6.15 第 3 条）。前半段（鉴权、铸令牌、型号探测、应用发现）仍测不到。另外抽成了可注入的函数：`mint_tokens`（FakeTokens 覆盖「分组失败跳过」「全局失败整单停」「取消保留已铸 leases」）、`surviving_bindings`、`needs_claude_login_consent`、`Footprint::discard/release`（临时目录 `Store::at` + FakeTokens）。
 - `exit_restore.rs` 的源码守卫守的是**退出接线**（`drain_desktop_runtimes` 不调 restore、更新器只走 drain 不走 `begin_user_shutdown`、关窗传 `true`、exit restore 只用 normal quit），不是这条命令的顺序；守卫只锚定单个函数体（`function_body` 按括号配对截取），另有退出路径文件的逐字节清单防止旧测试二进制冒充新代码。
 
 调研时（`cb453d2`）它还是一个 929 行的单函数：67 个 `return`、22 处 `delete_created_tokens`、7 处 `abandon`、11 个取消检查点，回滚在各出错分支手写，`prepare` 分派写了三遍。那段历史见 [03](03-problems-and-tech-debt.md) S2 和 [ADR-0006](adr/0006-activation-plan-and-compensation.md)。
