@@ -1402,6 +1402,31 @@ describe("接入：选应用、选人、点一下", () => {
     );
   });
 
+  it("用户在找应用的时候先点了一个：晚到的结果不把它换掉", async () => {
+    type Scanned = Awaited<ReturnType<typeof scanActivationTargets>>;
+    let finish: (value: Scanned) => void = () => {};
+    scan.mockImplementationOnce(
+      () =>
+        new Promise<Scanned>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
+    finish({
+      requestId: "scan",
+      schemaVersion: 1,
+      platform: "macos",
+      targets: [target("claude_desktop"), target("codex_desktop")],
+    } as Scanned);
+    await ready();
+    // 没点的话，装了的里面第一个没接的是 Claude Desktop。
+    expect(screen.getByRole("button", { name: /Codex/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
   it("没指定应用时，装了的里面先选还没接的：点「接入新应用」不落在接好的上面", async () => {
     setup({ connections: savedOn("default") });
     await ready();
