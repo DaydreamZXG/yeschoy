@@ -1900,6 +1900,360 @@ mod tests {
     }
 
     #[test]
+    fn pi_legacy_clean_takes_the_provider_that_used_our_helper_and_the_default_it_selected() {
+        let f = Fixture::new();
+        let path = f.path(".pi/agent/models.json");
+        let local = json!({"baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "local"});
+        let ours = json!({
+            "providers": {
+                "yeschoy": {
+                    "baseUrl": "https://yeschoy.com/v1",
+                    "apiKey": "!\"/opt/yeschoy\" credential-helper pi",
+                },
+                "local": local,
+            },
+            "defaultProvider": "yeschoy",
+            "defaultModel": "model-new",
+        });
+        let cleaned = legacy_clean(
+            "pi",
+            &path,
+            Some(ours.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({"providers": {"local": local}})
+        );
+
+        // \u6307\u7740\u522B\u5904\u3001\u5BC6\u94A5\u4E5F\u4E0D\u662F\u6211\u4EEC\u7684\u53D6\u5BC6\u94A5\u547D\u4EE4\uFF1A\u4E0D\u662F\u6211\u4EEC\u7684\uFF0C\u7559\u4E0B\u3002\u9ED8\u8BA4\u9009\u62E9\u867D\u7136\u5199\u7740
+        // yeschoy\uFF0C\u4F46\u578B\u53F7\u4E0D\u662F\u6211\u4EEC\u63A5\u5165\u7684\u90A3\u4E2A\uFF0C\u53EA\u53D6\u6D88\u9009\u62E9\uFF0C\u578B\u53F7\u7559\u4E0B\u3002
+        let theirs = json!({
+            "providers": {"yeschoy": {"baseUrl": "https://relay.example.com/v1", "apiKey": "sk-user"}},
+            "defaultProvider": "yeschoy",
+            "defaultModel": "user-model",
+        });
+        let cleaned = legacy_clean(
+            "pi",
+            &path,
+            Some(theirs.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "providers": {"yeschoy": {"baseUrl": "https://relay.example.com/v1", "apiKey": "sk-user"}},
+                "defaultModel": "user-model",
+            })
+        );
+    }
+
+    #[test]
+    fn opencode_legacy_clean_takes_only_the_provider_that_points_at_our_bridge() {
+        let f = Fixture::new();
+        let path = f.path(".config/opencode/opencode.json");
+        let other = json!({"options": {"baseURL": "http://127.0.0.1:11434/v1"}});
+        let ours = json!({
+            "theme": "tokyonight",
+            "provider": {
+                "yeschoy": {"options": {"baseURL": crate::opencode_bridge::PROXY_BASE}},
+                "ollama": other,
+            },
+            "model": "yeschoy/model-new",
+        });
+        let cleaned = legacy_clean(
+            "opencode",
+            &path,
+            Some(ours.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({"theme": "tokyonight", "provider": {"ollama": other}})
+        );
+
+        // \u7528\u6237\u81EA\u5DF1\u7528 yeschoy \u8FD9\u4E2A\u540D\u5B57\u914D\u4E86\u522B\u7684\u5730\u5740\uFF1A\u4E0D\u78B0\uFF1B\u9009\u7740\u522B\u5BB6\u7684\u578B\u53F7\u4E5F\u4E0D\u78B0\u3002
+        let theirs = json!({
+            "provider": {"yeschoy": {"options": {"baseURL": "https://relay.example.com/v1"}}},
+            "model": "ollama/llama",
+        });
+        let cleaned = legacy_clean(
+            "opencode",
+            &path,
+            Some(theirs.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(document(&path, Some(&cleaned)).unwrap(), theirs);
+    }
+
+    #[test]
+    fn dsh_legacy_clean_takes_the_settings_we_wrote_and_nothing_the_user_set() {
+        let f = Fixture::new();
+        let path = f.path("settings.yaml");
+        let ours = b"llm-pi-ai:\n  providers:\n    local: {baseURL: x}\n    yeschoy: {apiKeyEnv: YESCHOY_DSH_API_KEY, baseURL: 'https://yeschoy.com/v1'}\nagent-default-model: {provider: yeschoy, model: model-new}\nother: 1\n";
+        let cleaned = legacy_clean("dsh_web", &path, Some(ours), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "llm-pi-ai": {"providers": {"local": {"baseURL": "x"}}},
+                "agent-default-model": {},
+                "other": 1,
+            })
+        );
+
+        // \u5730\u5740\u548C\u5BC6\u94A5\u53D8\u91CF\u90FD\u4E0D\u662F\u6211\u4EEC\u7684\uFF1A\u4F9B\u5E94\u5546\u7559\u4E0B\uFF1B\u9ED8\u8BA4\u578B\u53F7\u8FD8\u9009\u7740 yeschoy \u5C31\u53D6\u6D88\u9009\u62E9\uFF0C
+        // \u4F46\u578B\u53F7\u4E0D\u662F\u6211\u4EEC\u63A5\u5165\u7684\u90A3\u4E2A\uFF0C\u7559\u4E0B\u3002
+        let theirs = b"llm-pi-ai:\n  providers:\n    yeschoy: {apiKeyEnv: OTHER_KEY, baseURL: 'https://relay.example.com/v1'}\nagent-default-model: {provider: yeschoy, model: user-model}\n";
+        let cleaned = legacy_clean("dsh_web", &path, Some(theirs), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "llm-pi-ai": {"providers": {"yeschoy": {"apiKeyEnv": "OTHER_KEY", "baseURL": "https://relay.example.com/v1"}}},
+                "agent-default-model": {"model": "user-model"},
+            })
+        );
+
+        // \u684C\u9762\u7248\u5171\u7528\u7F51\u9875\u7248\u7684\u8865\u4E01\uFF1ADSH \u5BFC\u5165\u6211\u4EEC\u7684\u914D\u7F6E\u90A3\u4E00\u4EFD\uFF0C\u540C\u6837\u8981\u62FF\u8D70\u3002
+        let patch = f.path("profiles/desktop/cordis.patch.yml");
+        let imported = b"- id: agent-default-model\n  config: {provider: yeschoy, model: m}\n";
+        let cleaned = legacy_clean("dsh_desktop", &patch, Some(imported), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(document(&patch, Some(&cleaned)).unwrap(), json!([]));
+    }
+
+    /// \u8FD9\u4E24\u4E2A\u5E94\u7528\u7684\u6E05\u7406\u76F4\u63A5\u62FF\u9002\u914D\u5668\u81EA\u5DF1\u7684\u5224\u5B9A\uFF08\u540D\u5B57\u3001id \u524D\u7F00\uFF09\uFF0C\u6240\u4EE5\u8F93\u5165\u7528 `prepare` 写出来的真东西：
+    /// 用户自己的供应商留下，我们写的拿走。
+    #[cfg(unix)]
+    #[test]
+    fn zcode_and_cursorpp_legacy_clean_take_what_prepare_wrote_and_keep_the_users_providers() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        // 目录里查得到的型号，接入时默认型号才会改成我们的。
+        let mut credential = catalog_credential();
+        credential.model_id = "gpt-6.2-sol".into();
+        credential.models[0].model_id = "gpt-6.2-sol".into();
+        credential.models[1].model_id = "deepseek-v4-flash".into();
+
+        let f = Fixture::new();
+        let home = f.path("home");
+        let config = home.join(".zcode/v2/provider_config.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let users = json!({
+            "schemaVersion": 1,
+            "config": {
+                "providerConfigRules": {"providerRules": [{
+                    "providerId": "mine", "providerName": "Mine",
+                    "config": {"access": {"type": "api-key", "apiKey": "keep"}, "personalModelIds": ["m"]}
+                }]},
+                "modelConfigRules": {
+                    "providerModelRules": [{"providerId": "mine", "modelId": "m", "config": {}}],
+                    "manualProviderModelRules": []
+                },
+                "defaultModelSelection": {"providerId": "mine", "modelId": "m"}
+            }
+        });
+        std::fs::write(&config, serde_json::to_vec(&users).unwrap()).unwrap();
+        let prepared = prepare_catalog(&home, ToolId::Zcode, &credential, None, None).unwrap();
+        let written = prepared.changes()[0].after.clone();
+        assert!(String::from_utf8_lossy(&written).contains("synthetic-test-key-only"));
+        let written_doc = document(&config, Some(&written)).unwrap();
+        assert_eq!(
+            written_doc["config"]["defaultModelSelection"]["providerId"],
+            "yeschoy"
+        );
+        let cleaned = legacy_clean("zcode", &config, Some(&written), &credential, false)
+            .unwrap()
+            .unwrap();
+        // 接入时默认型号改成了我们的，旧接入没有「接入前的样子」可还，只能取消选择。
+        let mut expected = users;
+        expected["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("defaultModelSelection");
+        assert_eq!(
+            essence(document(&config, Some(&cleaned)).unwrap()),
+            essence(expected)
+        );
+
+        let f = Fixture::new();
+        let home = f.path("home");
+        let providers = home.join(".ccursor/providers.json");
+        std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+        let mine = json!({"id": "mine", "name": "Mine", "type": "openai-chat", "baseUrl": "http://127.0.0.1:11434/v1"});
+        std::fs::write(
+            &providers,
+            serde_json::to_vec(&json!({"$schemaVersion": 1, "providers": [mine]})).unwrap(),
+        )
+        .unwrap();
+        let prepared = prepare_catalog(&home, ToolId::Cursorpp, &credential, None, None).unwrap();
+        let written = prepared.changes()[0].after.clone();
+        assert!(String::from_utf8_lossy(&written).contains("synthetic-test-key-only"));
+        let cleaned = legacy_clean("cursorpp", &providers, Some(&written), &credential, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&providers, Some(&cleaned)).unwrap(),
+            json!({"$schemaVersion": 1, "providers": [mine]})
+        );
+    }
+
+    /// 15730 是旧版 Pi 和 DSH 网页版的本地网关端口，已经退役；回执里还写着它，就得重新接入。
+    /// 只认这两个应用：别的应用文件里出现同样的字也不算。
+    #[test]
+    fn the_retired_15730_gateway_marks_only_pi_and_dsh_web_for_reconnecting() {
+        for (tool, expected) in [
+            ("pi", true),
+            ("dsh_web", true),
+            ("dsh_desktop", false),
+            ("opencode", false),
+        ] {
+            let f = Fixture::new();
+            let file = f.change(
+                "models.json",
+                None,
+                br#"{"baseUrl":"http://127.0.0.1:15730/v1"}"#,
+            );
+            let record = f.0.begin(receipt(tool), &[file], None).unwrap();
+            assert_eq!(
+                requires_gateway_migration(tool, &record),
+                expected,
+                "{tool}"
+            );
+        }
+        let f = Fixture::new();
+        let file = f.change(
+            "models.json",
+            None,
+            br#"{"baseUrl":"http://127.0.0.1:15734/v1"}"#,
+        );
+        let record = f.0.begin(receipt("pi"), &[file], None).unwrap();
+        assert!(!requires_gateway_migration("pi", &record));
+    }
+
+    /// 旧接入只写 settings.yaml、没有「接入前的样子」可还。接入前该文件里就带着我们的
+    /// appliedId 的，deploymentMode 是我们打开的，一起去掉；没有 appliedId 的，那是用户
+    /// 自己开的第三方模式，不碰。
+    #[test]
+    fn a_legacy_claude_desktop_connection_takes_the_mode_switch_only_when_the_profile_was_ours() {
+        const PROFILE: &str = "00000000-0000-4000-8000-000000157220";
+        for (applied, mode_stays) in [(Some(PROFILE), false), (None, true)] {
+            let f = Fixture::new();
+            let mut before = json!({"deploymentMode": "3p", "theme": "dark"});
+            if let Some(id) = applied {
+                before["appliedId"] = json!(id);
+            }
+            let file = f.change(
+                "config.json",
+                Some(before.to_string().as_bytes()),
+                br#"{"deploymentMode":"3p"}"#,
+            );
+            let record =
+                f.0.begin(receipt("claude_desktop"), &[file], Some(&credential()))
+                    .unwrap();
+            let baseline =
+                document(&record.files[0].path, record.files[0].before.as_deref()).unwrap();
+            assert_eq!(
+                baseline.get("deploymentMode").is_some(),
+                mode_stays,
+                "{applied:?}"
+            );
+            assert!(baseline.get("appliedId").is_none(), "{applied:?}");
+            assert_eq!(baseline["theme"], "dark");
+        }
+    }
+
+    /// DSH 0.2 把 settings.yaml 导入补丁以后会把它改名拿走：文件没了不算接入被动过，
+    /// 其余文件照常刷新。别的应用少了文件就是被动过，不刷新。
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_dsh_moved_away_does_not_stop_the_dsh_refresh() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        for tool in [ToolId::DshWeb, ToolId::DshDesktop] {
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let f = Fixture::new();
+            let home = f.path("home");
+            let mut credential = catalog_credential();
+            credential.model_id = "gpt-6.2-sol".into();
+            credential.models[0].model_id = "gpt-6.2-sol".into();
+            credential.models[1].model_id = "deepseek-v4-flash".into();
+            let prepared = prepare_catalog(&home, tool, &credential, None, None).unwrap();
+            // 接入时目录里还没有能力项：把磁盘上和记录里都换成这样的旧文件。
+            let mut files = Vec::new();
+            let mut fresh_docs = Vec::new();
+            for file in prepared.changes() {
+                let fresh = document(&file.path, Some(&file.after)).unwrap();
+                let mut stale = fresh.clone();
+                degrade_capabilities(&mut stale);
+                if stale == fresh {
+                    continue;
+                }
+                let stale_bytes = serialize(&file.path, Some(&file.after), &stale).unwrap();
+                std::fs::create_dir_all(file.path.parent().unwrap()).unwrap();
+                std::fs::write(&file.path, &stale_bytes).unwrap();
+                files.push(
+                    common::FileTransaction::stage_with_snapshot(
+                        file.path.clone(),
+                        None,
+                        stale_bytes,
+                    )
+                    .unwrap()
+                    .changes()[0]
+                        .clone(),
+                );
+                fresh_docs.push((file.path.clone(), fresh));
+            }
+            assert!(!files.is_empty(), "{}", tool.slug());
+            let moved = f.change(
+                "home/.dsh/settings.yaml",
+                None,
+                b"a: 1
+",
+            );
+            files.insert(0, moved);
+            let mut record = f.0.begin(receipt(tool.slug()), &files, None).unwrap();
+            f.0.finish(&mut record).unwrap();
+            assert_eq!(
+                refresh_profiles(&f.0, tool.slug()),
+                Ok(true),
+                "{}",
+                tool.slug()
+            );
+            for (path, fresh) in fresh_docs {
+                let now = common::snapshot(&path).unwrap().unwrap();
+                assert_eq!(
+                    document(&path, Some(&now)).unwrap(),
+                    fresh,
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn restores_exact_original_bytes_for_all_six_tools() {
         for tool in [
             "claude_code",
@@ -2943,6 +3297,34 @@ mod tests {
         assert!(covered >= 12, "跳过的应用太多：{covered}");
     }
 
+    /// 把按型号目录填的能力项（输入、思考档位、上下文长度）抹掉，造出一份「接入时目录里还没有」的旧文件。
+    #[cfg(unix)]
+    fn degrade_capabilities(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map.iter_mut() {
+                    if key == "models" {
+                        if let Some(models) = child.as_array_mut() {
+                            for model in models.iter_mut() {
+                                if let Some(id) = model.get("id").cloned() {
+                                    *model = json!({ "id": id });
+                                }
+                            }
+                        }
+                    }
+                    if key == "providerModelRules" {
+                        for rule in child.as_array_mut().into_iter().flatten() {
+                            rule["config"] = json!({});
+                        }
+                    }
+                    degrade_capabilities(child);
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(degrade_capabilities),
+            _ => {}
+        }
+    }
+
     /// DSH 和 ZCode 的型号能力也跟着目录走：把写好的文件里按目录填的项抹掉，引擎问适配器
     /// 要刷新，得到的和刚写好的一样。其余应用的刷新各有现成测试，这两个原来没有。
     #[cfg(unix)]
@@ -2950,31 +3332,6 @@ mod tests {
     fn dsh_and_zcode_refresh_stale_capabilities_through_the_engine() {
         use crate::tool_adapters::prepare_catalog;
         use crate::tool_registry::ToolId;
-        fn degrade(value: &mut Value) {
-            match value {
-                Value::Object(map) => {
-                    for (key, child) in map.iter_mut() {
-                        if key == "models" {
-                            if let Some(models) = child.as_array_mut() {
-                                for model in models.iter_mut() {
-                                    if let Some(id) = model.get("id").cloned() {
-                                        *model = json!({ "id": id });
-                                    }
-                                }
-                            }
-                        }
-                        if key == "providerModelRules" {
-                            for rule in child.as_array_mut().into_iter().flatten() {
-                                rule["config"] = json!({});
-                            }
-                        }
-                        degrade(child);
-                    }
-                }
-                Value::Array(rows) => rows.iter_mut().for_each(degrade),
-                _ => {}
-            }
-        }
         for tool in [ToolId::DshWeb, ToolId::DshDesktop, ToolId::Zcode] {
             if recovery_env_overrides(tool)
                 .iter()
@@ -2995,7 +3352,7 @@ mod tests {
                 let label = format!("{} {}", tool.slug(), file.path.display());
                 let fresh = document(&file.path, Some(&file.after)).unwrap();
                 let mut stale = fresh.clone();
-                degrade(&mut stale);
+                degrade_capabilities(&mut stale);
                 if stale == fresh {
                     continue;
                 }
