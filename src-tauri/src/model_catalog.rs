@@ -23,8 +23,12 @@
 //! the same host and already works. Everything else about the contract is
 //! unchanged and deliberately strict: sha256, schema, and strictly-newer
 //! `verifiedAt` must all pass, and any failure keeps the bundled catalog.
+//! The transport is hardened too (D10): no redirects, the response must still
+//! come from the compile-time catalog host, and route selection follows the
+//! same system-proxy-aware path as station traffic.
+use crate::net_route::{SendWithFallback, StationRoute};
 use crate::tool_model_profile::{self, Catalog};
-use reqwest::Client;
+use reqwest::{redirect::Policy, Client};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -208,22 +212,34 @@ fn bundled_projection(request_id: String, reason_code: &'static str) -> CatalogP
     }
 }
 
-async fn text(client: &Client, url: &str, limit: usize) -> Option<String> {
+async fn text(client: &Client, url: &str, limit: usize, expected_host: &str) -> Option<String> {
     let response = client
         .get(url)
         .header("accept", "application/json, text/plain")
         .header("accept-encoding", "identity")
         .timeout(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS))
-        .send()
+        .send_with_fallback()
         .await
         .ok()?;
+    // 重定向在客户端层面已经禁掉；这里再核对响应确实来自编译期给定的主机，
+    // 便宜的纵深防御。
     if response.status() != reqwest::StatusCode::OK
+        || response.url().host_str() != Some(expected_host)
         || response.content_length().is_some_and(|n| n > limit as u64)
     {
         return None;
     }
     let body = response.text().await.ok()?;
     (!body.is_empty() && body.len() <= limit).then_some(body)
+}
+
+/// 已发布的哈希文件是权威方：它第一列（sha256sum 格式）必须和正文算出来的摘要
+/// 完全一致。等值比较取代原来的 `starts_with` 前缀比较，方向显式、语义更紧。
+fn published_hash_matches(published_file: &str, digest: &str) -> bool {
+    published_file
+        .split_whitespace()
+        .next()
+        .is_some_and(|published| published.eq_ignore_ascii_case(digest))
 }
 
 impl CatalogProjection {
@@ -244,21 +260,33 @@ pub(crate) async fn refresh(request_id: String) -> Result<CatalogProjection, Str
     {
         return Err("invalid_request".into());
     }
-    let Ok(client) = Client::builder().build() else {
+    let Ok(client) = Client::builder()
+        .station_route(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS))
+        .https_only(true)
+        .redirect(Policy::none())
+        .referer(false)
+        .build()
+    else {
         return Ok(bundled_projection(request_id, "fetch_failed"));
     };
     let Some(catalog_url) = CATALOG_URL.filter(|url| url.starts_with("https://")) else {
         return Ok(bundled_projection(request_id, "fetch_failed"));
     };
-    let sha256_url = format!("{catalog_url}.sha256");
-    let Some(body) = text(&client, catalog_url, MAX_CATALOG_BYTES).await else {
+    let Some(expected_host) = reqwest::Url::parse(catalog_url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+    else {
         return Ok(bundled_projection(request_id, "fetch_failed"));
     };
-    let Some(expected) = text(&client, &sha256_url, MAX_SHA_BYTES).await else {
+    let sha256_url = format!("{catalog_url}.sha256");
+    let Some(body) = text(&client, catalog_url, MAX_CATALOG_BYTES, &expected_host).await else {
+        return Ok(bundled_projection(request_id, "fetch_failed"));
+    };
+    let Some(expected) = text(&client, &sha256_url, MAX_SHA_BYTES, &expected_host).await else {
         return Ok(bundled_projection(request_id, "hash_unavailable"));
     };
     let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
-    if !expected.trim().to_ascii_lowercase().starts_with(&digest) {
+    if !published_hash_matches(&expected, &digest) {
         return Ok(bundled_projection(request_id, "hash_mismatch"));
     }
     // Compare against what is active, not against the bundled copy: a cached
@@ -480,5 +508,91 @@ mod tests {
             catalog: None,
         };
         assert!(updated.installed());
+    }
+
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    async fn server(reply: String) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = connection.read(&mut request).await.unwrap();
+            connection.write_all(reply.as_bytes()).await.unwrap();
+        });
+        (url, handle)
+    }
+
+    fn fetch_client() -> Client {
+        // 和生产同款的不跟随重定向；no_proxy 是测试约定，系统代理会让本地桩失败。
+        Client::builder()
+            .redirect(Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn published_hash_must_equal_the_computed_digest() {
+        let digest = "a".repeat(64);
+        assert!(published_hash_matches(&digest, &digest));
+        assert!(published_hash_matches(
+            &format!("{digest}  catalog.json"),
+            &digest
+        ));
+        assert!(published_hash_matches(&digest.to_uppercase(), &digest));
+        // 截断或篡改过的哈希文件绝不能过关。
+        assert!(!published_hash_matches(&digest[..32], &digest));
+        assert!(!published_hash_matches("", &digest));
+        assert!(!published_hash_matches(&"b".repeat(64), &digest));
+    }
+
+    /// 重定向目标是一台能正常应答的服务器：如果客户端重新允许跟随重定向，
+    /// 这里会拿到 200 的响应体，测试就会红。
+    #[tokio::test]
+    async fn fetch_refuses_a_redirect_even_to_a_working_server() {
+        let (target_url, target) = server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(),
+        )
+        .await;
+        let (url, redirector) = server(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+        let host = reqwest::Url::parse(&url)
+            .unwrap()
+            .host_str()
+            .unwrap()
+            .to_owned();
+        assert!(text(&fetch_client(), &url, MAX_CATALOG_BYTES, &host)
+            .await
+            .is_none());
+        redirector.await.unwrap();
+        target.abort();
+        assert!(
+            target.await.unwrap_err().is_cancelled(),
+            "redirect target must stay untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_a_response_from_an_unexpected_host() {
+        let (url, server) = server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(),
+        )
+        .await;
+        assert!(text(
+            &fetch_client(),
+            &url,
+            MAX_CATALOG_BYTES,
+            "catalog.example.com"
+        )
+        .await
+        .is_none());
+        server.await.unwrap();
     }
 }
