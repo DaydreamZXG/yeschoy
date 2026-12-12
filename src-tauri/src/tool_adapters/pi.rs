@@ -112,7 +112,7 @@ fn render_model_catalog(
 }
 
 /// 型号目录更新后，`models.json` 里我们那一家的型号按新目录补一遍，跟重新接一样。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut root = parse_document(Some(bytes)).ok()?;
     let provider = root.get_mut("providers")?.get_mut("yeschoy")?;
     let ids: Vec<String> = provider
@@ -260,6 +260,40 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 Pi 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
+    }
+
+    /// 每家供应商的 `apiKey` 写成 `!<命令>`。
+    fn followed(
+        &self,
+        _path: &Path,
+        bytes: &[u8],
+        current: &Path,
+        quote: fn(&str) -> String,
+    ) -> Option<Vec<u8>> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let root: Value = serde_json::from_str(text).ok()?;
+        let commands: Vec<&str> = root["providers"]
+            .as_object()
+            .into_iter()
+            .flat_map(|providers| providers.values())
+            .filter_map(|provider| provider["apiKey"].as_str()?.strip_prefix('!'))
+            .collect();
+        super::recovery::follow_commands_in_json(
+            text,
+            &commands,
+            crate::tool_registry::ToolId::Pi,
+            current,
+            quote,
+        )
     }
 }
 

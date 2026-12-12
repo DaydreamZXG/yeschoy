@@ -110,7 +110,7 @@ fn apply_profile(model: &mut Map<String, Value>, id: &str) {
 }
 
 /// 型号目录更新后，我们写的那些型号（厂商是我们）按新目录改能力项，别家的不碰。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut root = parse(Some(bytes)).ok()?;
     let models = match &mut root {
         Value::Array(models) => models,
@@ -295,6 +295,15 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 WorkBuddy 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
     }
 }
 

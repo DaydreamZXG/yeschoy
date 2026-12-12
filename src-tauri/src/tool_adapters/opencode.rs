@@ -121,7 +121,7 @@ fn model_entry(id: &str) -> Value {
 }
 
 /// 型号目录更新后，把我们那一家里每个型号按目录填的项改成新的。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut root = parse_document(Some(bytes)).ok()?;
     let provider = root.get_mut("provider")?.get_mut(PROVIDER_ID)?;
     if provider["options"]["baseURL"].as_str() != Some(PROXY_BASE) {
@@ -290,6 +290,15 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 OpenCode 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
     }
 }
 

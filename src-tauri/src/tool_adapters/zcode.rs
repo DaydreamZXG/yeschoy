@@ -384,7 +384,7 @@ fn providers_present(expected: &[Value], root: &Value) -> bool {
 
 /// ZCode 读到合法的文件会重新整理一遍，字节对不上不等于被别人改过：看我们写的
 /// 那几家还在不在。
-pub(crate) fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
     if !is_config_file(path) {
         return None;
     }
@@ -466,7 +466,7 @@ impl Prepared {
 }
 
 /// 型号目录更新后，我们那几家的型号按新目录改能力（看图、思考档位、上下文长度）。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut root: Value = serde_json::from_slice(bytes).ok()?;
     let ids = owned_ids(root["config"]["providerConfigRules"]["providerRules"].as_array()?);
     let mut changed = false;
@@ -555,6 +555,19 @@ pub(crate) fn settle_restored(
     }
     *preserved |= result != original;
     *restored = result;
+}
+
+/// 还原引擎向 ZCode 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+        still_ours(path, ours, now)
+    }
+
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
+    }
 }
 
 #[cfg(test)]

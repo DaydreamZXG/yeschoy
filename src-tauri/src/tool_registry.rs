@@ -64,7 +64,7 @@ pub(crate) struct ToolSpec {
     pub(crate) accepts_new: bool,
     /// `credential-helper` 给不给它发站点密钥。只有把这条命令写进自己配置的
     /// 应用才需要；多开一个，本机任何进程就能多读一把站点密钥（03 · D7）。
-    /// 打开它还要让 `connection_recovery::followed_bytes` 认得这个应用写命令的
+    /// 打开它还要让这个应用的 `ToolRecovery::followed` 认得它写命令的
     /// 位置，不然客户端挪了位置，启动时不会把它配置里的命令跟着改过去。
     pub(crate) helper_served: bool,
 }

@@ -311,7 +311,7 @@ pub(crate) fn points_at_our_bridge(bytes: &[u8]) -> bool {
 /// 接好之后文件和我们写下的不再一字不差，但我们那一项还原样在、选中的也还是
 /// 它：Cline 每次运行都改 `updatedAt`、重排键，用户也可能加了别家。这都不算
 /// 「被改过」。不是 Cline 的文件就是 `None`。
-pub(crate) fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
     if !is_provider_settings(path) {
         return None;
     }
@@ -383,6 +383,15 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 Cline 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+        still_ours(path, ours, now)
     }
 }
 

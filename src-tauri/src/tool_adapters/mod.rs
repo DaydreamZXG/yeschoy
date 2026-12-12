@@ -11,6 +11,7 @@ pub(crate) mod hermes;
 pub(crate) mod openclaw;
 pub(crate) mod opencode;
 pub(crate) mod pi;
+pub(crate) mod recovery;
 pub(crate) mod terminal_launch;
 pub(crate) mod workbuddy;
 pub(crate) mod zcode;

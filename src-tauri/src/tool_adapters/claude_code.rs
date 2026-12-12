@@ -88,7 +88,7 @@ fn context_windows(model_ids: &[String]) -> Map<String, Value> {
 
 /// 型号目录更新后，型号菜单里的名字和能力族、每个型号的上下文长度、自动压缩的
 /// 窗口按新目录改过来。只认现在这种带型号菜单的写法。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut value: Value = serde_json::from_slice(bytes).ok()?;
     if value["modelPicker"]["replaceBuiltInOptions"].as_bool() != Some(true) {
         return None;
@@ -475,6 +475,35 @@ fn configured_credential() -> Option<ToolCredential> {
         })
         .unwrap_or(false);
     active.then_some(credential)
+}
+
+/// 还原引擎向 Claude Code 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
+    }
+
+    /// `apiKeyHelper` 里的命令。
+    fn followed(
+        &self,
+        _path: &Path,
+        bytes: &[u8],
+        current: &Path,
+        quote: fn(&str) -> String,
+    ) -> Option<Vec<u8>> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let root: Value = serde_json::from_str(text).ok()?;
+        let commands: Vec<&str> = root["apiKeyHelper"].as_str().into_iter().collect();
+        super::recovery::follow_commands_in_json(
+            text,
+            &commands,
+            crate::tool_registry::ToolId::ClaudeCode,
+            current,
+            quote,
+        )
+    }
 }
 
 #[cfg(test)]

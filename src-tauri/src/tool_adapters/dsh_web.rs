@@ -490,7 +490,7 @@ fn refresh_providers(providers: &mut Mapping) -> Option<bool> {
 }
 
 /// 型号目录更新后，`settings.yaml` 和 `cordis.patch.yml` 里我们那几家的型号按新目录改。
-pub(crate) fn refreshed(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut changed = false;
     let root = match path.file_name()?.to_str()? {
         "settings.yaml" => {
@@ -1579,6 +1579,24 @@ fn open_browser(url: &str) -> Result<(), AdapterFailure> {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn open_browser(_url: &str) -> Result<(), AdapterFailure> {
     Err(AdapterFailure::UnsupportedProfile)
+}
+
+/// 还原引擎向 DSH 网页版要的东西（见 `recovery`）。
+pub(crate) struct WebRecovery;
+
+/// 还原引擎向 DSH 桌面版要的东西。两个应用的文件和格式一脉相承，差异另见各方法。
+pub(crate) struct DesktopRecovery;
+
+impl super::recovery::ToolRecovery for WebRecovery {
+    fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(path, bytes)
+    }
+}
+
+impl super::recovery::ToolRecovery for DesktopRecovery {
+    fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(path, bytes)
+    }
 }
 
 #[cfg(test)]

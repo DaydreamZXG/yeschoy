@@ -334,7 +334,7 @@ pub(crate) fn points_at_our_bridge(bytes: &[u8]) -> bool {
 
 /// 接好之后用户（或 Hermes）改了别处，`model:` 那一块还是我们写下的样子：
 /// 不算「被改过」。不是 Hermes 的文件就是 `None`。
-pub(crate) fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
     if !is_config(path) || !points_at_our_bridge(ours) {
         return None;
     }
@@ -495,6 +495,15 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 Hermes 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+        still_ours(path, ours, now)
     }
 }
 

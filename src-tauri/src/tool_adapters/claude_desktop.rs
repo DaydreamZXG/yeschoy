@@ -138,7 +138,7 @@ fn meta_config(existing: Option<&[u8]>) -> Result<Vec<u8>, ()> {
 
 /// 接好以后 Claude 桌面版自己也会写这几个文件：往 `claude_desktop_config.json` 里记偏好、
 /// 换键的顺序，启动时我们也会刷新档案里的型号行。只看我们管的那几项，别当成被别的工具改了。
-pub(crate) fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
     let name = path.file_name()?.to_str()?;
     let in_library = path
         .parent()
@@ -588,6 +588,15 @@ fn configured_credential() -> Option<ToolCredential> {
 
 pub(crate) fn launch(path: &Path) -> Result<(), AdapterFailure> {
     super::desktop_launch::launch("claude_desktop", path)
+}
+
+/// 还原引擎向 Claude Desktop 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+        still_ours(path, ours, now)
+    }
 }
 
 #[cfg(test)]

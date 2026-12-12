@@ -220,7 +220,7 @@ fn model_entry(id: &str) -> Value {
 }
 
 /// 型号目录更新后，把我们那一家的型号条目照新目录重写一遍。条目整个是我们写的。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut root = parse_document(Some(bytes)).ok()?;
     let provider = root
         .get_mut("models")?
@@ -591,7 +591,7 @@ fn allows(root: &Value, reference: &str) -> bool {
 /// 接好之后文件和我们写下的不再一字不差，但我们那一家还原样在、主型号还是
 /// 接入时选的那个、白名单也没把它挡住：OpenClaw 自己会重写这份文件，用户也
 /// 会改别处。这都不算「被改过」。不是我们写的文件就是 `None`。
-pub(crate) fn still_ours(ours: &[u8], now: &[u8]) -> Option<bool> {
+fn still_ours(ours: &[u8], now: &[u8]) -> Option<bool> {
     let ours = parse_document(Some(ours)).ok()?;
     let written = ours["models"]["providers"].get(PROVIDER_ID)?;
     if written["baseUrl"].as_str() != Some(PROXY_BASE) {
@@ -668,6 +668,19 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 OpenClaw 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn still_ours(&self, _path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
+        still_ours(ours, now)
+    }
+
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
     }
 }
 

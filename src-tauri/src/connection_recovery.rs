@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::tool_adapters::common::{self, FileChange};
+use crate::tool_adapters::recovery::{self, ToolRecovery};
 use crate::tool_credentials::ToolCredential;
+use crate::tool_registry::ToolId;
 
 const SERVICE: &str = "com.yeschoy.desktop.connection-recovery.v1";
 // Four config files, before/after and one in-flight predecessor, with JSON
@@ -1114,86 +1116,20 @@ pub(crate) fn configuration_matches(record: &Record) -> bool {
         let Some(current) = common::snapshot(&file.path).ok().flatten() else {
             return false;
         };
-        current == file.after || still_ours(&file.path, &file.after, &current)
+        current == file.after
+            || still_ours(&record.receipt.tool_id, &file.path, &file.after, &current)
     })
 }
 
-fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> bool {
-    use crate::tool_adapters::{claude_desktop, cline, hermes, openclaw, zcode};
-    claude_desktop::still_ours(path, ours, now)
-        .or_else(|| zcode::still_ours(path, ours, now))
-        .or_else(|| cline::still_ours(path, ours, now))
-        .or_else(|| hermes::still_ours(path, ours, now))
-        .or_else(|| openclaw::still_ours(ours, now))
-        .unwrap_or(false)
+/// 引擎不认识任何一个应用：谁家的文件、怎么算还是我们的，问适配器（见 `tool_adapters::recovery`）。
+fn recovery_rules(tool: &str) -> Option<&'static dyn ToolRecovery> {
+    ToolId::from_slug(tool).map(recovery::rules)
 }
 
-/// 这份配置里的取密钥命令换成客户端现在的位置之后的样子。不用换、认不出来都是
-/// `None`。除了那条路径，一个字节都不动。
-fn followed_bytes(
-    tool: &str,
-    path: &Path,
-    bytes: &[u8],
-    current: &Path,
-    quote: fn(&str) -> String,
-) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    if path.extension().and_then(|p| p.to_str()) == Some("toml") {
-        let mut document: toml_edit::DocumentMut = text.parse().ok()?;
-        let providers = document.get_mut("model_providers")?.as_table_like_mut()?;
-        let mut changed = false;
-        for (_, provider) in providers.iter_mut() {
-            let Some(auth) = provider.get_mut("auth") else {
-                continue;
-            };
-            let ours = auth
-                .get("args")
-                .and_then(toml_edit::Item::as_array)
-                .is_some_and(|args| {
-                    args.iter().map(|arg| arg.as_str()).collect::<Vec<_>>()
-                        == [Some("credential-helper"), Some(tool)]
-                });
-            let Some(old) = auth.get("command").and_then(toml_edit::Item::as_str) else {
-                continue;
-            };
-            if !ours || !crate::legacy::should_follow(Path::new(old), current) {
-                continue;
-            }
-            auth["command"] = toml_edit::value(current.to_str()?);
-            changed = true;
-        }
-        return changed.then(|| document.to_string().into_bytes());
-    }
-    let value: Value = serde_json::from_str(text).ok()?;
-    let commands: Vec<&str> = match tool {
-        "claude_code" => value["apiKeyHelper"].as_str().into_iter().collect(),
-        "pi" => value["providers"]
-            .as_object()
-            .into_iter()
-            .flat_map(|providers| providers.values())
-            .filter_map(|provider| provider["apiKey"].as_str()?.strip_prefix('!'))
-            .collect(),
-        _ => return None,
-    };
-    // 按 JSON 里实际写的样子（转义后）整段替换，文件的缩进和别的字段原样不动。
-    let written = |command: &str| {
-        let encoded = serde_json::to_string(command).ok()?;
-        Some(encoded[1..encoded.len() - 1].to_owned())
-    };
-    let mut next = text.to_owned();
-    let mut changed = false;
-    for command in commands {
-        let Some(followed) = crate::legacy::followed_command(command, tool, current, quote) else {
-            continue;
-        };
-        let (old, new) = (written(command)?, written(&followed)?);
-        if !next.contains(&old) {
-            return None;
-        }
-        next = next.replace(&old, &new);
-        changed = true;
-    }
-    changed.then(|| next.into_bytes())
+fn still_ours(tool: &str, path: &Path, ours: &[u8], now: &[u8]) -> bool {
+    recovery_rules(tool)
+        .and_then(|rules| rules.still_ours(path, ours, now))
+        .unwrap_or(false)
 }
 
 /// 客户端改了名或挪了位置之后，把已接入应用里的取密钥命令改成现在的位置。
@@ -1213,8 +1149,11 @@ fn follow_helper(
     if record.pending || record.previous.is_some() || record.rollback_checkpoint.is_some() {
         return Ok(false);
     }
+    let rules = recovery_rules(tool).ok_or(Failure::Invalid)?;
     let settle = |path: &Path, bytes: &[u8]| {
-        followed_bytes(tool, path, bytes, current, quote).unwrap_or_else(|| bytes.to_vec())
+        rules
+            .followed(path, bytes, current, quote)
+            .unwrap_or_else(|| bytes.to_vec())
     };
     let mut writes = Vec::new();
     let mut recorded = false;
@@ -1261,24 +1200,8 @@ fn follow_helper(
     Ok(true)
 }
 
-/// 这份文件按现在的型号目录重写后的样子：能不能看图、思考档位、上下文长度这些
-/// 按目录填的项。不用改、认不出来都是 `None`。
 fn refreshed_bytes(tool: &str, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
-    use crate::tool_adapters::{
-        claude_code, codex_desktop, cursorpp, dsh_web, openclaw, opencode, pi, workbuddy, zcode,
-    };
-    match tool {
-        "codex_desktop" => codex_desktop::refreshed_catalog(path, bytes),
-        "claude_code" => claude_code::refreshed(bytes),
-        "opencode" => opencode::refreshed(bytes),
-        "openclaw" => openclaw::refreshed(bytes),
-        "pi" => pi::refreshed(bytes),
-        "workbuddy" => workbuddy::refreshed(bytes),
-        "cursorpp" => cursorpp::refreshed(bytes),
-        "zcode" => zcode::refreshed(bytes),
-        "dsh_web" | "dsh_desktop" => dsh_web::refreshed(path, bytes),
-        _ => None,
-    }
+    recovery_rules(tool)?.refreshed(path, bytes)
 }
 
 /// 型号目录更新以后（新版本带的、或者启动时拉到的），已经接好的应用里按目录写的
@@ -1317,7 +1240,7 @@ fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
             }
             return Ok(false);
         };
-        let ours = |after: &[u8]| live == after || still_ours(&file.path, after, &live);
+        let ours = |after: &[u8]| live == after || still_ours(tool, &file.path, after, &live);
         if !ours(&file.after) && !ours(&fresh.after) {
             return Ok(false);
         }
@@ -1358,18 +1281,7 @@ pub(crate) fn refresh_model_profiles() {
     let Ok(Some(store)) = Store::open(false) else {
         return;
     };
-    for tool in [
-        "codex_desktop",
-        "claude_code",
-        "opencode",
-        "openclaw",
-        "pi",
-        "workbuddy",
-        "cursorpp",
-        "zcode",
-        "dsh_web",
-        "dsh_desktop",
-    ] {
+    for tool in crate::tool_registry::TOOLS.iter().map(|spec| spec.slug) {
         let outcome = match refresh_profiles(&store, tool) {
             Ok(true) => "refreshed",
             Ok(false) => "unchanged",
@@ -2442,11 +2354,11 @@ mod tests {
         use crate::tool_adapters::{cline, hermes, openclaw};
         let f = Fixture::new();
         let token = format!("ycg-{}", "a".repeat(64));
-        let matches = |file: &FileChange, current: &[u8]| {
+        let matches = |tool: &str, file: &FileChange, current: &[u8]| {
             common::atomic_write(&file.path, current).unwrap();
             configuration_matches(&Record {
                 version: 1,
-                receipt: receipt("cline"),
+                receipt: receipt(tool),
                 original_known: true,
                 files: vec![file.clone()],
                 pending: false,
@@ -2457,13 +2369,21 @@ mod tests {
 
         let after = cline::render(None, "glm-5.3", &token, "2026-01-02T03:04:05.678Z").unwrap();
         let file = f.change(".cline/data/settings/providers.json", None, &after);
-        assert!(matches(&file, &after));
+        assert!(matches("cline", &file, &after));
         let mut value: Value = serde_json::from_slice(&after).unwrap();
         value["providers"][cline::PROVIDER_ID]["updatedAt"] = "2030-01-01T00:00:00.000Z".into();
         value["providers"]["anthropic"] = json!({"settings": {"apiKey": "sk-user"}});
-        assert!(matches(&file, &serde_json::to_vec(&value).unwrap()));
+        assert!(matches(
+            "cline",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
         value["lastUsedProvider"] = "anthropic".into();
-        assert!(!matches(&file, &serde_json::to_vec(&value).unwrap()));
+        assert!(!matches(
+            "cline",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
         value["lastUsedProvider"] = cline::PROVIDER_ID.into();
         // `updatedAt`、`tokenSource` 少一个，Cline 就把这一项整个丢掉。
         for field in ["updatedAt", "tokenSource"] {
@@ -2472,24 +2392,34 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .remove(field);
-            assert!(!matches(&file, &serde_json::to_vec(&broken).unwrap()));
+            assert!(!matches(
+                "cline",
+                &file,
+                &serde_json::to_vec(&broken).unwrap()
+            ));
         }
         value["providers"][cline::PROVIDER_ID]["settings"]["model"] = "other".into();
-        assert!(!matches(&file, &serde_json::to_vec(&value).unwrap()));
+        assert!(!matches(
+            "cline",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
 
         let original = "# 我的设置\nmodel:\n  provider: openrouter\n  default: x\n\nterminal:\n  backend: local\n";
         let after = hermes::render(Some(original.as_bytes()), "glm-5.3", &token).unwrap();
         let file = f.change(".hermes/config.yaml", Some(original.as_bytes()), &after);
         let text = String::from_utf8(after.clone()).unwrap();
         assert!(matches(
+            "hermes",
             &file,
             text.replace("backend: local", "backend: docker").as_bytes()
         ));
         assert!(!matches(
+            "hermes",
             &file,
             text.replace("glm-5.3", "something-else").as_bytes()
         ));
-        assert!(!matches(&file, original.as_bytes()));
+        assert!(!matches("hermes", &file, original.as_bytes()));
 
         let models = ["glm-5.3".to_owned(), "kimi-k3".to_owned()];
         let after = openclaw::render(None, "glm-5.3", &models, &token).unwrap();
@@ -2497,24 +2427,44 @@ mod tests {
         let mut value: Value = serde_json::from_slice(&after).unwrap();
         value["meta"] = json!({"lastTouchedAt": "2030-01-01T00:00:00.000Z"});
         value["channels"] = json!({"telegram": {"enabled": true}});
-        assert!(matches(&file, &serde_json::to_vec(&value).unwrap()));
+        assert!(matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
         let mut switched = value.clone();
         switched["agents"]["defaults"]["model"] = json!({"primary": "yeschoy/kimi-k3"});
-        assert!(!matches(&file, &serde_json::to_vec(&switched).unwrap()));
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&switched).unwrap()
+        ));
         let mut blocked = value.clone();
         blocked["agents"]["defaults"]["modelPolicy"] = json!({"allow": ["openai/*"]});
-        assert!(!matches(&file, &serde_json::to_vec(&blocked).unwrap()));
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&blocked).unwrap()
+        ));
         // 白名单改成从别的文件拼进来：看不到里面，不说还接着。
         blocked["agents"]["defaults"]["modelPolicy"] = json!({"$include": "./policy.json5"});
-        assert!(!matches(&file, &serde_json::to_vec(&blocked).unwrap()));
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&blocked).unwrap()
+        ));
         value["models"]["providers"][openclaw::PROVIDER_ID]["baseUrl"] =
             "https://elsewhere.example/v1".into();
-        assert!(!matches(&file, &serde_json::to_vec(&value).unwrap()));
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
 
         // 别的应用还是一字不差才算。
         let file = f.change("desktop.json", None, br#"{"model":"a"}"#);
-        assert!(matches(&file, br#"{"model":"a"}"#));
-        assert!(!matches(&file, br#"{"model":"a","x":1}"#));
+        assert!(matches("openclaw", &file, br#"{"model":"a"}"#));
+        assert!(!matches("openclaw", &file, br#"{"model":"a","x":1}"#));
     }
 
     /// OpenClaw：没人动过就一字不差还回去（注释也在）；之后动过的，只把我们
@@ -3462,7 +3412,7 @@ mod tests {
         let f = Fixture::new();
         let settings = br#"{"provider":{"yeschoy":{"options":{"baseURL":"http://127.0.0.1:15732/opencode/v1"},"models":{"gpt-6.2-sol":{"name":"gpt-6.2-sol"}}}}}"#;
         let file = connected(&f, "opencode", "opencode.json", settings);
-        let done = crate::tool_adapters::opencode::refreshed(settings).unwrap();
+        let done = refreshed_bytes("opencode", &file.path, settings).unwrap();
         let value: Value = serde_json::from_slice(&done).unwrap();
         let model = &value["provider"]["yeschoy"]["models"]["gpt-6.2-sol"];
         assert_eq!(model["attachment"], true);
@@ -3481,9 +3431,11 @@ mod tests {
 
     #[test]
     fn every_catalog_driven_app_refreshes_its_model_capabilities() {
-        use crate::tool_adapters::{claude_code, cursorpp, openclaw, pi, workbuddy};
+        // 走引擎的分派（工具名 → 适配器），不直接调适配器的函数：接线漏了也要红。
+        let refreshed =
+            |tool: &str, bytes: &[u8]| refreshed_bytes(tool, Path::new("/h/config-file"), bytes);
         let pi_models = br#"{"providers":{"yeschoy":{"models":[{"id":"gpt-6.2-sol","name":"gpt-6.2-sol","input":["text"],"contextWindow":8192,"maxTokens":4096},{"id":"deepseek-v4-flash","name":"x","thinkingLevelMap":{"stale":"x"}}]}}}"#;
-        let value: Value = serde_json::from_slice(&pi::refreshed(pi_models).unwrap()).unwrap();
+        let value: Value = serde_json::from_slice(&refreshed("pi", pi_models).unwrap()).unwrap();
         let sol = &value["providers"]["yeschoy"]["models"][0];
         assert_eq!(sol["input"], json!(["text", "image"]));
         assert_eq!(sol["contextWindow"], 1_050_000);
@@ -3495,19 +3447,19 @@ mod tests {
         );
 
         let wb = br#"[{"id":"gpt-6.2-sol","vendor":"\u91ce\u83dcAPI","supportsImages":false},{"id":"x","vendor":"other","supportsImages":false}]"#;
-        let value: Value = serde_json::from_slice(&workbuddy::refreshed(wb).unwrap()).unwrap();
+        let value: Value = serde_json::from_slice(&refreshed("workbuddy", wb).unwrap()).unwrap();
         assert_eq!(value[0]["supportsImages"], true);
         assert_eq!(value[1]["supportsImages"], false);
 
         let cpp = br#"{"providers":[{"id":"yeschoy","name":"\u91ce\u83dcAPI","models":[{"id":"gpt-6.2-sol","displayName":"gpt-6.2-sol"}]}]}"#;
-        let value: Value = serde_json::from_slice(&cursorpp::refreshed(cpp).unwrap()).unwrap();
+        let value: Value = serde_json::from_slice(&refreshed("cursorpp", cpp).unwrap()).unwrap();
         assert_eq!(
             value["providers"][0]["models"][0]["contextTokenLimit"],
             1_050_000
         );
 
         let cc = br#"{"model":"gpt-6.2-sol","availableModels":["gpt-6.2-sol"],"modelPicker":{"replaceBuiltInOptions":true,"options":[{"model":"gpt-6.2-sol","label":"gpt-6.2-sol","description":"gpt-6.2-sol"}]}}"#;
-        let value: Value = serde_json::from_slice(&claude_code::refreshed(cc).unwrap()).unwrap();
+        let value: Value = serde_json::from_slice(&refreshed("claude_code", cc).unwrap()).unwrap();
         assert_eq!(value["contextWindowByModel"]["gpt-6.2-sol"], 1_050_000);
         assert_eq!(value["autoCompactWindow"], 1_000_000);
 
@@ -3516,13 +3468,13 @@ mod tests {
             crate::openclaw_bridge::PROXY_BASE
         );
         let value: Value =
-            serde_json::from_slice(&openclaw::refreshed(oc.as_bytes()).unwrap()).unwrap();
+            serde_json::from_slice(&refreshed("openclaw", oc.as_bytes()).unwrap()).unwrap();
         let model = &value["models"]["providers"]["yeschoy"]["models"][0];
         assert_eq!(model["input"], json!(["text", "image"]));
         assert_eq!(model["reasoning"], true);
         // 已经是新的：不改。
-        let fresh = openclaw::refreshed(oc.as_bytes()).unwrap();
-        assert!(openclaw::refreshed(&fresh).is_none());
+        let fresh = refreshed("openclaw", oc.as_bytes()).unwrap();
+        assert!(refreshed("openclaw", &fresh).is_none());
     }
 
     /// 用户自己动一笔：对象加一个键，数组加一行，TOML 往根上加键，YAML 文本末尾加一行。
@@ -3555,6 +3507,40 @@ mod tests {
             }
         }
         serialize(path, bytes, &value).unwrap()
+    }
+
+    /// 这些应用的目录取自环境变量。开发机上设了的，对应应用跳过，免得写到真目录里。
+    #[cfg(unix)]
+    fn recovery_env_overrides(tool: crate::tool_registry::ToolId) -> &'static [&'static str] {
+        use crate::tool_registry::ToolId;
+        match tool {
+            ToolId::CodexDesktop => &["CODEX_HOME"],
+            ToolId::Hermes => &["HERMES_HOME"],
+            ToolId::Openclaw => &[
+                "OPENCLAW_CONFIG_PATH",
+                "OPENCLAW_STATE_DIR",
+                "OPENCLAW_HOME",
+                "OPENCLAW_PROFILE",
+            ],
+            ToolId::DshWeb | ToolId::DshDesktop => &["DSH_HOME"],
+            _ => &[],
+        }
+    }
+
+    /// 只有 Claude Code 和 Codex 要按默认型号的格式写。
+    #[cfg(unix)]
+    fn recovery_transport(
+        tool: crate::tool_registry::ToolId,
+    ) -> Option<crate::tool_adapters::ModelTransport> {
+        use crate::claude_bridge::ClaudeTransport;
+        use crate::tool_adapters::ModelTransport;
+        use crate::tool_credentials::CodexTransport;
+        use crate::tool_registry::ToolId;
+        match tool {
+            ToolId::ClaudeCode => Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+            ToolId::CodexDesktop => Some(ModelTransport::Codex(CodexTransport::DirectResponses)),
+            _ => None,
+        }
     }
 
     /// 两条模型、一个本地令牌：什么工具都能照着它走一遍 `prepare_catalog`。
@@ -3613,47 +3599,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added() {
-        use crate::claude_bridge::ClaudeTransport;
-        use crate::tool_adapters::{prepare_catalog, ModelTransport};
-        use crate::tool_credentials::CodexTransport;
+        use crate::tool_adapters::prepare_catalog;
         use crate::tool_registry::{ToolId, TOOLS};
 
         let credential = catalog_credential();
-        let env_overrides = |tool: ToolId| -> &'static [&'static str] {
-            match tool {
-                ToolId::CodexDesktop => &["CODEX_HOME"],
-                ToolId::Hermes => &["HERMES_HOME"],
-                ToolId::Openclaw => &[
-                    "OPENCLAW_CONFIG_PATH",
-                    "OPENCLAW_STATE_DIR",
-                    "OPENCLAW_HOME",
-                    "OPENCLAW_PROFILE",
-                ],
-                ToolId::DshWeb | ToolId::DshDesktop => &["DSH_HOME"],
-                _ => &[],
-            }
-        };
         let mut covered = Vec::new();
         for spec in TOOLS {
             let tool = spec.id;
             if tool == ToolId::ClaudeDesktop && !cfg!(target_os = "macos") {
                 continue;
             }
-            if env_overrides(tool)
+            if recovery_env_overrides(tool)
                 .iter()
                 .any(|name| std::env::var_os(name).is_some())
             {
                 continue;
             }
-            let transport = match tool {
-                ToolId::ClaudeCode => {
-                    Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
-                }
-                ToolId::CodexDesktop => {
-                    Some(ModelTransport::Codex(CodexTransport::DirectResponses))
-                }
-                _ => None,
-            };
+            let transport = recovery_transport(tool);
             for edited in [false, true] {
                 let f = Fixture::new();
                 let home = f.path("home");
@@ -3761,5 +3723,152 @@ mod tests {
         let mut expected = users;
         expected["config"]["providerOrder"] = json!(["mine", "later"]);
         assert_eq!(restored, expected);
+    }
+
+    /// 每个应用写下的文件，引擎问到适配器时得认：原样当然是我们的；换了我们写的值
+    /// 就不是；用户顺手加一笔，只有「自己也会改这份文件」的几个应用还认。
+    /// 问的是 `configuration_matches` 和刷新，所以工具名到适配器的接线漏了会红。
+    #[cfg(unix)]
+    #[test]
+    fn every_tool_tells_its_own_files_from_changed_ones() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::{ToolId, TOOLS};
+        let credential = catalog_credential();
+        let tolerates_a_users_edit = |tool: ToolId| {
+            matches!(
+                tool,
+                ToolId::ClaudeDesktop
+                    | ToolId::Cline
+                    | ToolId::Hermes
+                    | ToolId::Openclaw
+                    | ToolId::Zcode
+            )
+        };
+        let mut covered = 0;
+        for spec in TOOLS {
+            let tool = spec.id;
+            if tool == ToolId::ClaudeDesktop && !cfg!(target_os = "macos") {
+                continue;
+            }
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let f = Fixture::new();
+            let home = f.path("home");
+            std::fs::create_dir_all(home.join(".ccursor")).unwrap();
+            let prepared =
+                prepare_catalog(&home, tool, &credential, recovery_transport(tool), None).unwrap();
+            let changes = prepared.changes().to_vec();
+            let matches_now = |file: &FileChange, now: &[u8]| {
+                common::atomic_write(&file.path, now).unwrap();
+                configuration_matches(&Record {
+                    version: 1,
+                    receipt: receipt(spec.slug),
+                    original_known: true,
+                    files: vec![file.clone()],
+                    pending: false,
+                    previous: None,
+                    rollback_checkpoint: None,
+                })
+            };
+            for file in &changes {
+                let label = format!("{} {}", spec.slug, file.path.display());
+                assert!(matches_now(file, &file.after), "{label}: 原样");
+                // 刚写好的就是按现在的型号目录写的：不该再有要刷新的。
+                assert_eq!(
+                    refreshed_bytes(spec.slug, &file.path, &file.after),
+                    None,
+                    "{label}: 刚写好的不该还要刷新"
+                );
+                let array_root = document(&file.path, Some(&file.after)).unwrap().is_array();
+                let edited = with_user_edit(&file.path, Some(&file.after), array_root);
+                assert_eq!(
+                    matches_now(file, &edited),
+                    tolerates_a_users_edit(tool),
+                    "{label}: 用户加了一笔"
+                );
+                let text = String::from_utf8(file.after.clone()).unwrap();
+                let swapped = text
+                    .replace(&"a".repeat(64), &"b".repeat(64))
+                    .replace("synthetic-test-key-only", "someone-elses-key");
+                if swapped != text {
+                    assert!(
+                        !matches_now(file, swapped.as_bytes()),
+                        "{label}: 换了我们写的值"
+                    );
+                }
+            }
+            covered += 1;
+        }
+        assert!(covered >= 12, "跳过的应用太多：{covered}");
+    }
+
+    /// DSH 和 ZCode 的型号能力也跟着目录走：把写好的文件里按目录填的项抹掉，引擎问适配器
+    /// 要刷新，得到的和刚写好的一样。其余应用的刷新各有现成测试，这两个原来没有。
+    #[cfg(unix)]
+    #[test]
+    fn dsh_and_zcode_refresh_stale_capabilities_through_the_engine() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        fn degrade(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    for (key, child) in map.iter_mut() {
+                        if key == "models" {
+                            if let Some(models) = child.as_array_mut() {
+                                for model in models.iter_mut() {
+                                    if let Some(id) = model.get("id").cloned() {
+                                        *model = json!({ "id": id });
+                                    }
+                                }
+                            }
+                        }
+                        if key == "providerModelRules" {
+                            for rule in child.as_array_mut().into_iter().flatten() {
+                                rule["config"] = json!({});
+                            }
+                        }
+                        degrade(child);
+                    }
+                }
+                Value::Array(rows) => rows.iter_mut().for_each(degrade),
+                _ => {}
+            }
+        }
+        for tool in [ToolId::DshWeb, ToolId::DshDesktop, ToolId::Zcode] {
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let f = Fixture::new();
+            let home = f.path("home");
+            // 目录里查得到的型号才有能力项可填。
+            let mut credential = catalog_credential();
+            credential.model_id = "gpt-6.2-sol".into();
+            credential.models[0].model_id = "gpt-6.2-sol".into();
+            credential.models[1].model_id = "deepseek-v4-flash".into();
+            let prepared = prepare_catalog(&home, tool, &credential, None, None).unwrap();
+            let mut refreshed_any = false;
+            for file in prepared.changes() {
+                let label = format!("{} {}", tool.slug(), file.path.display());
+                let fresh = document(&file.path, Some(&file.after)).unwrap();
+                let mut stale = fresh.clone();
+                degrade(&mut stale);
+                if stale == fresh {
+                    continue;
+                }
+                let stale_bytes = serialize(&file.path, Some(&file.after), &stale).unwrap();
+                let done = refreshed_bytes(tool.slug(), &file.path, &stale_bytes)
+                    .unwrap_or_else(|| panic!("{label}: 没刷新"));
+                assert_eq!(document(&file.path, Some(&done)).unwrap(), fresh, "{label}");
+                refreshed_any = true;
+            }
+            assert!(refreshed_any, "{}: 没有可刷新的文件", tool.slug());
+        }
     }
 }

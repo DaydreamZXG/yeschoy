@@ -342,7 +342,7 @@ const PROFILE_FIELDS: [&str; 7] = [
 
 /// 型号目录更新后，已经写好的目录里按目录填的那几项（能不能看图、思考档位、
 /// 上下文长度）改成新的，别的不动。不是我们那份目录、或者没什么可改的，就是 `None`。
-pub(crate) fn refreshed_catalog(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed_catalog(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
     if path.file_name()?.to_str()? != OWNED_CATALOG {
         return None;
     }
@@ -789,6 +789,56 @@ fn path_looks_like_cli(path: &Path) -> bool {
                 .to_ascii_lowercase()
                 .ends_with(".app")
         })
+}
+
+/// 还原引擎向 Codex 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed_catalog(path, bytes)
+    }
+
+    /// `config.toml` 里每家供应商的 `auth.command`，只改参数是我们的那几条。
+    fn followed(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        current: &Path,
+        _quote: fn(&str) -> String,
+    ) -> Option<Vec<u8>> {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+            return None;
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        let mut document: DocumentMut = text.parse().ok()?;
+        let providers = document.get_mut("model_providers")?.as_table_like_mut()?;
+        let mut changed = false;
+        for (_, provider) in providers.iter_mut() {
+            let Some(auth) = provider.get_mut("auth") else {
+                continue;
+            };
+            let ours = auth
+                .get("args")
+                .and_then(Item::as_array)
+                .is_some_and(|args| {
+                    args.iter().map(|arg| arg.as_str()).collect::<Vec<_>>()
+                        == [
+                            Some("credential-helper"),
+                            Some(crate::tool_registry::ToolId::CodexDesktop.slug()),
+                        ]
+                });
+            let Some(old) = auth.get("command").and_then(Item::as_str) else {
+                continue;
+            };
+            if !ours || !crate::legacy::should_follow(Path::new(old), current) {
+                continue;
+            }
+            auth["command"] = value(current.to_str()?);
+            changed = true;
+        }
+        changed.then(|| document.to_string().into_bytes())
+    }
 }
 
 #[cfg(test)]

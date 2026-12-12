@@ -88,7 +88,7 @@ fn model_entry(id: &str) -> Value {
 }
 
 /// 型号目录更新后，我们那几家里的型号按新目录改显示名和长度上限。
-pub(crate) fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
+fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut root: Value = serde_json::from_slice(bytes).ok()?;
     let mut changed = false;
     for provider in root.get_mut("providers")?.as_array_mut()? {
@@ -271,6 +271,15 @@ impl Prepared {
 
     pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.rollback().map_err(config_error)
+    }
+}
+
+/// 还原引擎向 Cursor++ 要的东西（见 `recovery`）。
+pub(crate) struct Recovery;
+
+impl super::recovery::ToolRecovery for Recovery {
+    fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+        refreshed(bytes)
     }
 }
 
