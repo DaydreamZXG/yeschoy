@@ -328,6 +328,24 @@ pub(crate) fn cli_tool_for(executable: &str) -> Option<ToolId> {
         .find(|id| id.executable() == Some(executable))
 }
 
+/// 客户端在站点上铸的密钥都以它开头。站点上已有的密钥靠它认领，改了就认不出。
+pub(crate) const TOKEN_NAME_PREFIX: &str = "野菜API ";
+
+/// 服务端用量日志里的密钥名反查应用（`token_code` / `token_label` 的反查）。
+/// 客户端为每个应用铸独立的密钥，名字形如 `野菜API Codex-<分组哈希>`，旧的是
+/// `野菜API cx-<哈希>`，所以按名字前缀归因。
+pub(crate) fn tool_for_token_name(name: &str) -> Option<&'static str> {
+    TOOLS
+        .iter()
+        // 新名字写应用名，旧名字写两字母代码。两种都要认：用量日志里它们会长期
+        // 并存，认不出就归不了因。
+        .find(|spec| {
+            name.starts_with(&format!("{TOKEN_NAME_PREFIX}{}-", spec.token_label))
+                || name.starts_with(&format!("{TOKEN_NAME_PREFIX}{}-", spec.token_code))
+        })
+        .map(|spec| spec.slug)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

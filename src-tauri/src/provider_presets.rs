@@ -329,14 +329,13 @@ pub fn provider_open_key_page_v1(id: String) -> Result<(), String> {
         .iter()
         .find(|preset| preset.id == id)
         .ok_or("unknown_provider")?;
-    crate::account_v2::open_system_browser(preset.key_page)
-        .map_err(|()| "browser_unavailable".into())
+    crate::platform::open_system_browser(preset.key_page).map_err(|()| "browser_unavailable".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::station_connect::connect_origin_is_acceptable;
+    use crate::station_origin::connect_origin_is_acceptable;
 
     #[test]
     fn the_table_sent_to_the_ui_carries_what_it_needs_to_show_full_addresses() {

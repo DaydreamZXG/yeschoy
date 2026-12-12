@@ -16,9 +16,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::account_v2::{shared_http_client, StationConnectAuthBundle};
-use crate::station_connect::{
-    connect_origin_is_acceptable, CONNECT_CODE_MAX_LEN, CONNECT_CODE_MIN_LEN,
-};
+use crate::station_connect::{CONNECT_CODE_MAX_LEN, CONNECT_CODE_MIN_LEN};
+use crate::station_origin::connect_origin_is_acceptable;
 
 #[allow(dead_code)] // Issue API reserved for server rollout; exchange path is live today.
 pub(crate) const CONNECT_CODES_ISSUE_PATH: &str = "/api/desktop/v2/connect-codes";

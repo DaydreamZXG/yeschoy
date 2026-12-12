@@ -50,7 +50,7 @@
 
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
-| PR-2.1 | 挪错位函数：`user_home` → platform、`open_system_browser` → platform、`shared_http_client` → net、`connect_origin_is_acceptable` → 独立纯逻辑模块、`tool_for_token_name` → registry、`activation_line_id_is_valid` → 纯逻辑模块 | 每挪一个，环缩小；`module_graph.py` 输出贴进 PR | 未开始 |
+| PR-2.1 | 挪错位函数：`user_home` → platform、`open_system_browser` → platform、`shared_http_client` → net、`connect_origin_is_acceptable` → 独立纯逻辑模块、`tool_for_token_name` → registry、`activation_line_id_is_valid` → 纯逻辑模块 | 每挪一个，环缩小；`module_graph.py` 输出贴进 PR | 已完成。违规 12 → 2（剩下的归 PR-2.2、PR-2.3），最大模块环 31 → 14，`station_probe`、`windows_cli_locations` 退出层内环。挪到哪见 06 · 6.2 的表；`activation_line_id_is_valid` 进了 `account_v2`（和线路 id 编解码在一起），`shared_http_client` 没挪（调用方全在 station 层，挪了也拆不掉那条边）。顺带收掉了另外 4 条违规：`CodexTransport`、`AdapterFailure`、`ModelBinding`、自装命令行工具的目录 |
 | PR-2.2 | 反转 `model_catalog → connection_recovery`：目录刷新的编排进 activation 用例，recovery 只暴露 `apply_model_profiles` | 调用方向单一；刷新行为回归测试 | 未开始 |
 | PR-2.3 | `open_connection` 并入 activation；`native_shell`（→app）与 `ui_language`（→platform）分层，消掉 2 模块环 | 2 模块环消失 | 未开始 |
 | PR-2.4 | `src-tauri` workspace + `crates/yeschoy-proxy`；sha256 清单随迁；`ci.yml`/`wsl2-nightly.yml` clippy/build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用；`build-local.mjs` dry-run 冒烟 | `--locked --offline` 可构建；发布脚本路径未变；CI 分钟不显著上涨 | 未开始 |

@@ -54,7 +54,7 @@ fn issue_url(kind: FeedbackKind, zh: bool) -> String {
 #[tauri::command]
 pub fn open_feedback_v1(kind: FeedbackKind) -> Result<(), String> {
     let zh = ui_language::current() == ui_language::Language::Zh;
-    crate::account_v2::open_system_browser(&issue_url(kind, zh))
+    crate::platform::open_system_browser(&issue_url(kind, zh))
         .map_err(|()| "browser_unavailable".into())
 }
 

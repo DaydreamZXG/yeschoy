@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::*;
 use crate::account_finance::key_money;
-use crate::station_connect::connect_origin_is_acceptable;
+use crate::station_origin::connect_origin_is_acceptable;
 use crate::station_probe::{classify_status, model_ids, token_is_plausible};
 
 const LINE_PREFIX: &str = "station_key:";

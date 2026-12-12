@@ -167,6 +167,8 @@ ZCode 是最近新增的应用，它的合并提交是 `eb89bfe`（PR #29）。`
 | `connection_recovery::refresh_model_profiles` | 还原 | `model_catalog.rs:287` | 目录刷新用例（应用层） |
 | `tool_activation` ↔ `open_connection` | 接入 | 互相调用 | 合并为同一模块 |
 
+这张表是研究时的快照。P2 实际挪到了哪里、哪些没挪，见 [06 · 6.2](06-target-architecture.md#62-目标模块布局与依赖规则)。
+
 ### 前端依赖
 
 - 领域文件夹不依赖 `kaifan/`，方向正确。

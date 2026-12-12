@@ -200,7 +200,7 @@ pub(crate) fn usage_log_report(
             let tool_id = row
                 .get("token_name")
                 .and_then(Value::as_str)
-                .and_then(crate::tool_activation::tool_for_token_name)
+                .and_then(crate::tool_registry::tool_for_token_name)
                 .unwrap_or("");
             let prompt_tokens = row
                 .get("prompt_tokens")
@@ -527,7 +527,7 @@ pub(crate) fn recent_requests_from_pages(
             let Some(tool) = row
                 .get("token_name")
                 .and_then(Value::as_str)
-                .and_then(crate::tool_activation::tool_for_token_name)
+                .and_then(crate::tool_registry::tool_for_token_name)
             else {
                 continue;
             };

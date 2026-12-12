@@ -363,7 +363,7 @@ pub(crate) fn common_binary_directories() -> Vec<PathBuf> {
             directories.push(local_app_data.join("Volta").join("bin"));
             directories.push(local_app_data.join("Yarn").join("bin"));
         }
-        if let Some(profile) = crate::tool_adapters::user_home() {
+        if let Some(profile) = crate::platform::user_home() {
             directories.push(profile.join(".bun").join("bin"));
             directories.push(profile.join("scoop").join("shims"));
         }
@@ -419,7 +419,7 @@ pub(crate) fn common_binary_directories() -> Vec<PathBuf> {
     }
 
     // 客户端自己装的命令行工具放在自己的目录里，不在 PATH 上。
-    directories.extend(crate::app_installation::owned_cli_directories());
+    directories.extend(crate::storage::own_cli_directories());
 
     directories
 }

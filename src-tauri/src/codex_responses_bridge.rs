@@ -221,8 +221,7 @@ pub(crate) fn needs_chat_conversion(credential: &ToolCredential, model: &str) ->
     // 拿枚举问，不写字面量：这个字符串是接入流程写进凭据的
     // （`CodexTransport::credential_value`），两边各写一份迟早对不上，
     // 而对不上的症状是「探测明明判了走桥，桥却一直直连」—— 静默的。
-    transport
-        == Some(crate::tool_adapters::codex_desktop::CodexTransport::ChatBridge.credential_value())
+    transport == Some(crate::tool_credentials::CodexTransport::ChatBridge.credential_value())
 }
 
 /// 这座桥的门禁：本地令牌，**或**我们写进 Codex 配置的那把受限中转 key。
@@ -1380,7 +1379,7 @@ mod tests {
             &home,
             &origin,
             model,
-            codex_desktop::CodexTransport::DirectResponses,
+            crate::tool_credentials::CodexTransport::DirectResponses,
             Some(&key),
             &[model.to_owned()],
             None,

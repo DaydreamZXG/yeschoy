@@ -1,6 +1,6 @@
 # YesChoy 架构研究与重构设计
 
-> 状态：**提案（Proposed）**，P0、P1 已实施并提交到本地 `main`（未推送）；P2 起未开始。进度见 [07](07-migration-roadmap.md) 的状态列。
+> 状态：**提案（Proposed）**，P0、P1 已实施并提交到本地 `main`（未推送）；P2 进行中。进度见 [07](07-migration-roadmap.md) 的状态列。
 > 研究基线：`main@cb453d2`，外加作者工作区里当时未提交的改动（`storage.rs`、`data_purge.rs`、`feedback.rs` 等，后来提交为 `581f7fa`）。
 > 本目录只有文档和一个只读度量脚本。P0 的代码改动在目录之外，逐条列在 07 · 7.1。
 

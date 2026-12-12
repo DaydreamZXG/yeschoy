@@ -16,22 +16,21 @@ use tauri::Emitter;
 
 use crate::{
     account_v2::{
-        ensure_session_epoch, line_id_for_station_connect_origin, native_account_json,
-        native_session_access, native_session_epoch, station_connect_origin_from_line_id,
-        AccountV2State, NativeSessionFailure,
+        activation_line_id_is_valid, ensure_session_epoch, line_id_for_station_connect_origin,
+        native_account_json, native_session_access, native_session_epoch, AccountV2State,
+        ModelBinding, NativeSessionFailure,
     },
     claude_bridge::ClaudeTransport,
     connection_recovery::{self, Receipt, Store},
     connectivity_core::request_id_is_valid,
     shutdown_coordinator,
-    station_connect::connect_origin_is_acceptable,
     tool_adapters::{
         self, claude_code, claude_desktop, cline, codex_desktop, cursorpp, desktop_lifecycle,
         dsh_web, hermes, openclaw, opencode, pi, workbuddy, zcode, AdapterFailure,
         ResolvedInstallation,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential, ToolModelRoute},
-    tool_registry::{ToolId, SLUGS, TOOLS},
+    tool_registry::{ToolId, SLUGS, TOKEN_NAME_PREFIX},
 };
 
 /// 中转列表接口一页最多给 100 条（`common.GetPageQuery` 封顶），要多也没用。
@@ -202,13 +201,6 @@ pub struct ToolActivationRequest {
     displace_claude_login: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ModelBinding {
-    pub(crate) model_id: String,
-    pub(crate) billing_group: String,
-}
-
 impl ToolActivationRequest {
     fn bindings(&self) -> Vec<ModelBinding> {
         self.models.clone().unwrap_or_else(|| {
@@ -367,7 +359,7 @@ struct TokenLease {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelTransport {
     Claude(ClaudeTransport),
-    Codex(codex_desktop::CodexTransport),
+    Codex(tool_credentials::CodexTransport),
 }
 
 fn now_epoch_ms() -> u64 {
@@ -385,13 +377,6 @@ fn bounded_plain_text(value: &str, maximum: usize) -> bool {
             character.is_control()
                 || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
-}
-
-pub(crate) fn activation_line_id_is_valid(line_id: &str) -> bool {
-    matches!(line_id, "mainland_optimized" | "global_accelerated")
-        || station_connect_origin_from_line_id(line_id)
-            .is_some_and(|origin| connect_origin_is_acceptable(origin).is_some())
-        || crate::account_v2::key_session::origin_from_line_id(line_id).is_some()
 }
 
 #[path = "tool_activation_key.rs"]
@@ -563,11 +548,11 @@ fn claude_transport(pricing: &Value, model_id: &str) -> Option<ClaudeTransport> 
     Some(ClaudeTransport::DirectAnthropic)
 }
 
-fn codex_transport(pricing: &Value, model_id: &str) -> Option<codex_desktop::CodexTransport> {
+fn codex_transport(pricing: &Value, model_id: &str) -> Option<tool_credentials::CodexTransport> {
     // 接入时真探一次才知道（见 `probe_codex_transport`）。这里给的是保守
     // 起点：直连，也就是今天的行为。探测拿不到结论时就停在这个值上。
     let _ = (pricing, model_id);
-    Some(codex_desktop::CodexTransport::DirectResponses)
+    Some(tool_credentials::CodexTransport::DirectResponses)
 }
 
 /// 一次探测请求的结论。
@@ -621,11 +606,11 @@ fn probe_outcome_for(status: reqwest::StatusCode) -> ProbeOutcome {
 fn transport_from_probes(
     responses: ProbeOutcome,
     chat: Option<ProbeOutcome>,
-) -> codex_desktop::CodexTransport {
+) -> tool_credentials::CodexTransport {
     if responses == ProbeOutcome::Rejected && chat == Some(ProbeOutcome::Accepted) {
-        codex_desktop::CodexTransport::ChatBridge
+        tool_credentials::CodexTransport::ChatBridge
     } else {
-        codex_desktop::CodexTransport::DirectResponses
+        tool_credentials::CodexTransport::DirectResponses
     }
 }
 
@@ -793,7 +778,7 @@ async fn apply_codex_probes_with(
             matches!(
                 transports.get(*index),
                 Some(Some(ModelTransport::Codex(
-                    codex_desktop::CodexTransport::DirectResponses
+                    tool_credentials::CodexTransport::DirectResponses
                 )))
             )
         })
@@ -836,7 +821,7 @@ async fn probe_codex_transport(
     origin: &str,
     key: &str,
     model: &str,
-) -> codex_desktop::CodexTransport {
+) -> tool_credentials::CodexTransport {
     let (responses, responses_tries) =
         probe_until_conclusive(client, origin, key, model, true).await;
     let chat = if responses == ProbeOutcome::Rejected {
@@ -894,20 +879,6 @@ fn token_name(tool_id: &str) -> &'static str {
         "zcode" => "野菜API ZCode",
         _ => "野菜API Desktop",
     }
-}
-
-/// 服务端用量日志里的 token 名称反查工具。客户端为每个工具创建独立 token，
-/// 名称形如 `野菜API cx-<分组哈希>-<随机后缀>`，因此按工具代码前缀归因。
-pub(crate) fn tool_for_token_name(name: &str) -> Option<&'static str> {
-    TOOLS
-        .iter()
-        // 新名字写应用名，旧名字写两字母代码。两种都要认：用量日志里它们会长期
-        // 并存，认不出就归不了因。
-        .find(|spec| {
-            name.starts_with(&format!("野菜API {}-", spec.token_label))
-                || name.starts_with(&format!("野菜API {}-", spec.token_code))
-        })
-        .map(|spec| spec.slug)
 }
 
 fn token_list_url(origin: &str, page: usize) -> Result<String, ActivationFailure> {
@@ -1068,7 +1039,7 @@ fn legacy_token_prefix(tool_id: &str, group: &str) -> String {
     let hash = group.bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
     });
-    format!("野菜API {}-{hash:016x}", token_code(tool_id))
+    format!("{TOKEN_NAME_PREFIX}{}-{hash:016x}", token_code(tool_id))
 }
 
 /// 密钥名的前半截。后半截恒定是 `-<设备8位><随机8位>`，那是身份，不能动。
@@ -1078,7 +1049,11 @@ fn legacy_token_prefix(tool_id: &str, group: &str) -> String {
 ///
 ///     野菜API Codex-e8039bc0-1a2b3c4d5e6f7a8b
 fn token_prefix(tool_id: &str, group: &str) -> String {
-    format!("野菜API {}-{:08x}", token_label(tool_id), group_hash(group))
+    format!(
+        "{TOKEN_NAME_PREFIX}{}-{:08x}",
+        token_label(tool_id),
+        group_hash(group)
+    )
 }
 
 const DEVICE_SCOPE_LEN: usize = 8;
@@ -1106,7 +1081,7 @@ fn device_scope() -> &'static str {
         if cfg!(test) {
             return "f1e2d3c4".to_owned();
         }
-        crate::tool_adapters::user_home()
+        crate::platform::user_home()
             .and_then(|home| device_scope_at(&crate::legacy::data_root(&home)))
             .or_else(hostname_scope)
             .unwrap_or_else(|| UNIDENTIFIED_DEVICE.to_owned())
@@ -1806,7 +1781,7 @@ fn prepare_adapter(
     model_transport: Option<ModelTransport>,
     codex_provider_hint: Option<&str>,
 ) -> Result<PreparedAdapter, AdapterFailure> {
-    let home = tool_adapters::user_home()
+    let home = crate::platform::user_home()
         .filter(|path| path.is_absolute() && path.is_dir())
         .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
     let models = credential.model_ids();
@@ -1901,19 +1876,23 @@ async fn start_local_adapter(
         "opencode" => crate::opencode_bridge::global()
             .start(credential.clone())
             .await
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(AdapterFailure::from),
         "cline" => crate::cline_bridge::global()
             .start(credential.clone())
             .await
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(AdapterFailure::from),
         "hermes" => crate::hermes_bridge::global()
             .start(credential.clone())
             .await
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(AdapterFailure::from),
         "openclaw" => crate::openclaw_bridge::global()
             .start(credential.clone())
             .await
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(AdapterFailure::from),
         "pi" | "dsh_web" | "workbuddy" | "dsh_desktop" | "cursorpp" | "zcode" => Ok(()),
         _ => Err(AdapterFailure::ConfigurationFailed("invalid_request")),
     }
@@ -1946,7 +1925,7 @@ async fn open_configured_adapter(
     match request.tool_id.as_str() {
         "claude_desktop" => claude_desktop::launch(&installation.path),
         "codex_desktop" if codex_desktop::is_cli_installation(&installation.path) => {
-            let home = tool_adapters::user_home()
+            let home = crate::platform::user_home()
                 .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
             tool_adapters::terminal_launch::launch_async(installation, "codex_cli", &home).await
         }
@@ -1962,7 +1941,7 @@ async fn open_configured_adapter(
         // 它活在 Cursor 里，自己会重读配置；接好就行，不替用户开 Cursor。
         "cursorpp" => Ok(()),
         "claude_code" | "pi" | "opencode" | "cline" | "hermes" | "openclaw" => {
-            let home = tool_adapters::user_home()
+            let home = crate::platform::user_home()
                 .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
             tool_adapters::terminal_launch::launch_async(installation, &request.tool_id, &home)
                 .await
@@ -2511,7 +2490,7 @@ pub async fn configure_desktop_tool_v2(
             }) {
                 Ok(true) => {
                     if request.tool_id == "codex_desktop" {
-                        let Some(home) = tool_adapters::user_home() else {
+                        let Some(home) = crate::platform::user_home() else {
                             return Ok(ActivationFailure::ConfigurationFailed(
                                 "codex_history_takeover_recovery_failed",
                             )
@@ -2992,7 +2971,7 @@ pub async fn configure_desktop_tool_v2(
         }
     }
     let mut codex_history = if request.tool_id == "codex_desktop" {
-        let Some(home) = tool_adapters::user_home() else {
+        let Some(home) = crate::platform::user_home() else {
             let _ = recovery.abandon(&recovery_record);
             delete_created_tokens(&origin, &access_token, &leases).await;
             return Ok(
@@ -3280,7 +3259,7 @@ pub(crate) async fn restore_connection_for_exit(tool: &'static str) -> Result<()
                 store.save(&record).map_err(|_| ())?;
                 connection_recovery::restore_files(&record).map_err(|_| ())?;
                 if tool == "codex_desktop" {
-                    let home = tool_adapters::user_home().ok_or(())?;
+                    let home = crate::platform::user_home().ok_or(())?;
                     crate::codex_history_takeover::restore(&home).map_err(|_| ())?;
                 }
                 // 和 `manage_tool_connections_v1` 的 restore 分支同款：接入时挪走
@@ -3439,7 +3418,7 @@ fn inspect_connection(
         }
         if projection.state == "changed"
             && credential.has_model_set()
-            && tool_adapters::user_home().is_some_and(|home| {
+            && crate::platform::user_home().is_some_and(|home| {
                 crate::open_connection::validate_settings(&home, tool, credential).is_ok()
             })
         {
@@ -3515,7 +3494,7 @@ pub(crate) fn needs_background(tool: &str, credential: &ToolCredential) -> bool 
 }
 
 fn legacy_paths(tool: &str) -> Result<Vec<std::path::PathBuf>, AdapterFailure> {
-    let home = tool_adapters::user_home()
+    let home = crate::platform::user_home()
         .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
     Ok(match tool {
         "claude_code" => vec![home.join(".claude/settings.json")],
@@ -3691,7 +3670,7 @@ pub async fn manage_tool_connections_v1(
                     );
                 })?;
                 if request.tool_id == "codex_desktop" {
-                    let home = tool_adapters::user_home().ok_or(())?;
+                    let home = crate::platform::user_home().ok_or(())?;
                     crate::codex_history_takeover::restore(&home).map_err(|_| ())?;
                 }
                 // 接入时挪走的 claude.ai 登录态搬回来。没接管过就什么都不做。
@@ -3809,6 +3788,7 @@ pub async fn manage_tool_connections_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_registry::tool_for_token_name;
 
     #[tokio::test]
     async fn no_key_is_picked_while_the_last_plans_keys_are_still_being_removed() {
@@ -4008,7 +3988,7 @@ mod tests {
     /// 两种错不对称。
     #[test]
     fn only_a_refused_responses_with_a_working_chat_moves_a_model_onto_the_bridge() {
-        use codex_desktop::CodexTransport::{ChatBridge, DirectResponses};
+        use tool_credentials::CodexTransport::{ChatBridge, DirectResponses};
         use ProbeOutcome::{Accepted, Inconclusive, Rejected};
         for responses in [Accepted, Rejected, Inconclusive] {
             for chat in [None, Some(Accepted), Some(Rejected), Some(Inconclusive)] {
@@ -4089,7 +4069,7 @@ mod tests {
         let transport = probe_codex_transport(&client, &origin, "sk-x", "m").await;
         assert_eq!(
             transport,
-            codex_desktop::CodexTransport::DirectResponses,
+            tool_credentials::CodexTransport::DirectResponses,
             "429 不是拒绝，不能因此上桥"
         );
         // 没有明确拒绝，就不该去问 Chat：那一探只在 Responses 被拒时才发。
@@ -4426,7 +4406,7 @@ mod tests {
     #[test]
     fn a_probe_verdict_reaches_the_bridge() {
         use crate::codex_responses_bridge::needs_chat_conversion;
-        use codex_desktop::CodexTransport::{ChatBridge, DirectResponses};
+        use tool_credentials::CodexTransport::{ChatBridge, DirectResponses};
 
         let request: ToolActivationRequest = serde_json::from_value(json!({
             "requestId": "fixture",
@@ -4470,7 +4450,7 @@ mod tests {
         assert!(!needs_chat_conversion(&credential, "gpt-5.6-sol"));
     }
 
-    use crate::tool_adapters::codex_desktop::CodexTransport::{ChatBridge, DirectResponses};
+    use crate::tool_credentials::CodexTransport::{ChatBridge, DirectResponses};
 
     fn binding(model: &str, group: &str) -> ModelBinding {
         ModelBinding {
@@ -5597,7 +5577,7 @@ mod tests {
         );
         assert_eq!(
             codex_transport(&pricing, "messages"),
-            Some(codex_desktop::CodexTransport::DirectResponses)
+            Some(tool_credentials::CodexTransport::DirectResponses)
         );
     }
 

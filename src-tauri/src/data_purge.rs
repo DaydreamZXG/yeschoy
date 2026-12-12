@@ -148,7 +148,7 @@ pub fn purge_helper_exit_code() -> Option<i32> {
     if !wait_for_exit(pid, std::time::Duration::from_secs(WAIT_FOR_EXIT_SECS)) {
         return Some(75);
     }
-    let Some(home) = crate::tool_adapters::user_home() else {
+    let Some(home) = crate::platform::user_home() else {
         return Some(69);
     };
     let root = crate::legacy::data_root(&home);

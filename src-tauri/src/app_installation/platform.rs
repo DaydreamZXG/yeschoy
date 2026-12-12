@@ -1,6 +1,4 @@
 use super::{cache, catalog::Source, Result, Worker};
-#[cfg(target_os = "macos")]
-use crate::tool_adapters;
 use crate::{desktop_app_discovery, tool_adapters::common::run_bounded};
 use std::{
     path::{Path, PathBuf},
@@ -33,7 +31,7 @@ pub(super) async fn present(source: Source) -> Result<bool> {
     let identity_found = !desktop_app_discovery::activation_candidates(source.tool).is_empty();
     #[cfg(target_os = "macos")]
     {
-        let home = tool_adapters::user_home().ok_or("home_unavailable")?;
+        let home = crate::platform::user_home().ok_or("home_unavailable")?;
         mac_destination_presence(source, &home.join("Applications"), identity_found)
     }
     #[cfg(target_os = "windows")]
@@ -296,7 +294,7 @@ async fn install_mac_app(worker: &Worker, source: Source, app: &Path) -> Result<
     if present(source).await? {
         return Err("already_installed");
     }
-    let root = tool_adapters::user_home()
+    let root = crate::platform::user_home()
         .ok_or("home_unavailable")?
         .join("Applications");
     cache::directory(&root)?;

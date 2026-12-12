@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use futures::{stream, StreamExt};
 use serde::Serialize;
 
+use crate::local_bridge::BridgeFailure;
+use crate::platform::user_home;
 use crate::tool_registry::{Install, ToolId, TOOLS};
 use crate::{desktop_app_discovery, tool_discovery};
 
@@ -34,6 +36,23 @@ pub(crate) enum AdapterFailure {
     ConfigurationFailed(&'static str),
     LaunchFailed,
     LaunchError(&'static str),
+}
+
+impl AdapterFailure {
+    /// 本地桥的端口被占着（`local_bridge::retry_while_port_busy` 会在后台重试）。
+    pub(crate) fn is_port_busy(&self) -> bool {
+        matches!(self, Self::LaunchError("local_port_busy"))
+    }
+}
+
+impl From<BridgeFailure> for AdapterFailure {
+    fn from(failure: BridgeFailure) -> Self {
+        match failure {
+            BridgeFailure::NoLocalToken => Self::SecureStorageUnavailable,
+            BridgeFailure::PortBusy => Self::LaunchError("local_port_busy"),
+            BridgeFailure::Failed => Self::LaunchFailed,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -74,25 +93,6 @@ struct ObservedInstallation {
     path: PathBuf,
     version: String,
     location: &'static str,
-}
-
-pub(crate) fn user_home() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .or_else(|| {
-                let drive = std::env::var_os("HOMEDRIVE")?;
-                let path = std::env::var_os("HOMEPATH")?;
-                let mut home = PathBuf::from(drive);
-                home.push(path);
-                Some(home)
-            })
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
 }
 
 /// Whether picking an installation is a question worth asking the user.

@@ -80,7 +80,7 @@ fn adopt_home(old: &Path, current: &Path) -> bool {
 
 /// 启动最早的一步：任何模块读写数据目录、拿锁、建窗口之前。
 pub(crate) fn move_in() {
-    if let Some(home) = crate::tool_adapters::user_home() {
+    if let Some(home) = crate::platform::user_home() {
         let moved = adopt_home(&home.join(OLD_HOME), &home.join(HOME));
         log::info!("legacy stage=home moved={moved}");
         #[cfg(target_os = "macos")]
@@ -140,7 +140,7 @@ impl Keys for OsKeys {
     fn hold(&self) -> Option<Box<dyn std::any::Any>> {
         // 只用已经有的数据目录，不新建：取密钥的进程比搬目录那一步还早，它要是
         // 先建了新目录，旧目录就再也搬不过来。
-        let root = data_root(&crate::tool_adapters::user_home()?);
+        let root = data_root(&crate::platform::user_home()?);
         if !is_plain_directory(&root) {
             return None;
         }
@@ -258,7 +258,7 @@ pub(crate) fn should_follow(old: &Path, current: &Path) -> bool {
 /// `old` 是不是 `current` 这同一个文件、只是写成了带 `\\?\` 前缀的样子。
 fn is_long_path_spelling_of(old: &Path, current: &Path) -> bool {
     old.to_str()
-        .and_then(crate::tool_credentials::without_long_path_prefix)
+        .and_then(crate::platform::without_long_path_prefix)
         .is_some_and(|plain| Path::new(plain) == current)
 }
 

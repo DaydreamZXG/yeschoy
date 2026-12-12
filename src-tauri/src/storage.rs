@@ -30,7 +30,7 @@ const MOVED_STATE_FILES: [&str; 3] = [
 const OLD_INSTALLER_CACHE: &str = "installers-v2";
 
 pub(crate) fn root() -> Option<PathBuf> {
-    crate::tool_adapters::user_home().map(|home| crate::legacy::data_root(&home))
+    crate::platform::user_home().map(|home| crate::legacy::data_root(&home))
 }
 
 pub(crate) fn logs_dir() -> Option<PathBuf> {
@@ -43,6 +43,20 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
 
 pub(crate) fn cache_dir() -> Option<PathBuf> {
     root().map(|root| root.join(CACHE))
+}
+
+/// 客户端自己装的命令行工具，各占 `tools/<应用>/` 一个子目录。安装往这里放
+/// （`app_installation`），应用发现也要来这里找：它们不在 PATH 上。
+pub(crate) const OWN_CLI_TOOLS: [&str; 3] = ["claude_code", "opencode", "pi"];
+
+pub(crate) fn cli_tools_dir() -> Option<PathBuf> {
+    root().map(|root| root.join("tools"))
+}
+
+pub(crate) fn own_cli_directories() -> Vec<PathBuf> {
+    cli_tools_dir()
+        .map(|dir| OWN_CLI_TOOLS.iter().map(|tool| dir.join(tool)).collect())
+        .unwrap_or_default()
 }
 
 /// 旧版本写日志的目录。只用来清理，不再往里写。

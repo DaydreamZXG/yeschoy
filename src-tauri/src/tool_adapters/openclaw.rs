@@ -548,7 +548,7 @@ pub(crate) async fn resume_if_configured() {
     let bridge = crate::openclaw_bridge::global();
     match bridge.start(credential).await {
         Ok(_) => {}
-        Err(failure) if crate::local_bridge::is_port_busy(&failure) => {
+        Err(crate::local_bridge::BridgeFailure::PortBusy) => {
             crate::local_bridge::retry_while_port_busy(
                 bridge.clone(),
                 "openclaw_bridge",
@@ -562,7 +562,7 @@ pub(crate) async fn resume_if_configured() {
 /// 存着的凭据，前提是它的设置还指向本机桥。
 fn configured_credential() -> Option<crate::tool_credentials::ToolCredential> {
     let credential = crate::tool_credentials::load("openclaw").ok()?;
-    let home = super::user_home()?;
+    let home = crate::platform::user_home()?;
     let path = config_path(&home).ok()?;
     let bytes = std::fs::read(path).ok()?;
     points_at_our_bridge(&bytes).then_some(credential)

@@ -49,7 +49,7 @@ src-tauri/
 | catalog | registry、platform、net |
 | proxy（vendored） | 无（P2 拆成独立 crate） |
 | station | registry、platform、net、catalog |
-| credentials（`tool_credentials`） | registry、platform；station 只许 `station_connect::connect_origin_is_acceptable` |
+| credentials（`tool_credentials`） | registry、platform；station 只许 `station_origin::connect_origin_is_acceptable` |
 | bridges | registry、platform、net、catalog、proxy、credentials；station 只许 `account_v2::app_token`（唯一例外，见 6.8） |
 | tools | registry、platform、net、catalog、credentials、bridges |
 | recovery | registry、platform、catalog、credentials、bridges、tools |
@@ -65,10 +65,23 @@ src-tauri/
 - **几个模块的归属按实际用途改了**：`shutdown_coordinator` 归 platform（不依赖任何模块，是全进程的退出闸门，station 和 activation 都要问它）；`exit_restore` 归 activation（只依赖注册表，被接入流程调用）；`shell_environment` 归 tools（只有适配器和发现在用，而且它要知道各应用的环境变量名）；`connectivity(+_core)` 归 station（它读账户状态）。
 - **转发和还原可以依赖 catalog**：转发要按型号档案改写请求，还原要认出我们写过的厂商地址。**install 可以依赖 station**：装应用前要校验登录会话。
 
+**PR-2.1 挪了什么、放到哪**（违规 12 → 2，最大模块环 31 → 14）：
+
+| 挪走的东西 | 原来在 | 现在在 | 修掉的违规 |
+|---|---|---|---|
+| `user_home`、`without_long_path_prefix`、`open_system_browser` | `tool_adapters`、`tool_credentials`、`account_v2` | 新的 `platform.rs`（platform 层，不依赖任何模块） | `legacy`、`storage`、`model_catalog` → tools；`legacy` → credentials；`provider_presets` → station |
+| `connect_origin_is_acceptable`、`station_host_is_refused` | `station_connect` | 新的 `station_origin.rs`（station 层，不依赖任何模块）；凭据层的例外改指向它 | 无（原本是例外），但 `station_probe` 因此退出站点环 |
+| `tool_for_token_name`（加 `TOKEN_NAME_PREFIX`，铸密钥名也改用它） | `tool_activation` | `tool_registry`，和 `cli_tool_for` 一样是表的反查 | `account_finance` → activation |
+| `ModelBinding`、`activation_line_id_is_valid` | `tool_activation` | `account_v2`，和线路 id 的编解码放在一起，没有另建模块 | `app_installation` → activation |
+| `CodexTransport` | `tool_adapters::codex_desktop` | `tool_credentials`：它是凭据里 `codex_transport` 字段的取值，凭据校验也改用这个枚举 | `codex_responses_bridge` → tools |
+| `local_bridge` 返回的错误 | `AdapterFailure` | `local_bridge::BridgeFailure`，适配器用 `From` 换成 `AdapterFailure`，界面看到的原因码不变 | `local_bridge` → tools |
+| 客户端自装命令行工具的目录 | `app_installation::cli` | `storage`（数据目录的布局本来就归它管）：`OWN_CLI_TOOLS`、`cli_tools_dir`、`own_cli_directories` | `tool_discovery` → install |
+
+没挪的：`account_v2::shared_http_client`。调用方全在 station 层，不构成违规；挪走也拆不掉 `station_connect_exchange → account_v2` 这条边（它还要 `StationConnectAuthBundle`）。
 说明：
 
 - **唯一例外**：`bridges → station::upstream_auth`（即今天的 `account_v2::app_token`，`opencode_bridge.rs:143`、`claude_bridge.rs:532`、`claude_chat_bridge.rs:101`、`codex_responses_bridge.rs:347` 都在调）。P5 先用窄接口包住，P6 才移除这个例外。
-- **禁边举例**（研究时都存在）：platform → tools（`legacy`、`storage` 借用 `tool_adapters::user_home`）、station → activation（`account_finance` 借用 `tool_for_token_name`）、catalog → recovery（`model_catalog` 直接调还原）、bridges → tools 的适配器内部。
+- **禁边举例**（研究时都存在）：platform → tools（`legacy`、`storage` 借用 `tool_adapters::user_home`）、station → activation（`account_finance` 借用 `tool_for_token_name`）、catalog → recovery（`model_catalog` 直接调还原）、bridges → tools 的适配器内部。除 catalog → recovery 外都已在 PR-2.1 修掉。
 - `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 platform，`native_shell` 归 app。
 - `open_connection` 和 `tool_activation` 同在 activation 层，互相调用是层内环，在脚本里白名单化，不合并文件（合并会让最大的文件更大）。
 
@@ -78,12 +91,12 @@ src-tauri/
 
 | 现模块 | 去处 |
 |---|---|
-| `legacy`、`storage`、`logging`、`ui_language`、`shell_environment`、`window_appearance`、`linux_renderer`、`tool_adapters::common`（FileTransaction/atomic_write/ensure_safe_target 部分） | `platform/` |
+| `platform`（PR-2.1 新建）、`legacy`、`storage`、`logging`、`ui_language`、`shell_environment`、`window_appearance`、`linux_renderer`、`tool_adapters::common`（FileTransaction/atomic_write/ensure_safe_target 部分） | `platform/` |
 | `net_route`、`connectivity(+_core)` | `net/` |
 | `model_catalog`、`tool_model_profile`、`provider_presets`、`provider.rs` | `catalog/` |
 | `tool_adapters/*`、`tool_credentials`、`tool_discovery*`、`tool_selection_core`、`desktop_app_discovery*`、`windows_cli_locations`、`manual_locations`、`config_reveal`、新增 `registry.rs` | `tools/` |
 | `connection_recovery`（引擎与格式部分） | `recovery/` |
-| `account_v2(含 neutral)`、`account_key_session`、`account_finance`、`oauth_pkce`、`station_connect*`、`station_trust`、`station_probe`、`probe_marks`、`service_catalog(+_core)`、`request_diagnostics`（若保留） | `station/` |
+| `account_v2(含 neutral)`、`account_key_session`、`account_finance`、`oauth_pkce`、`station_connect*`、`station_origin`（PR-2.1 新建）、`station_trust`、`station_probe`、`probe_marks`、`service_catalog(+_core)`、`request_diagnostics`（若保留） | `station/` |
 | `local_bridge`、各 `*_bridge`、`token_estimate`、`codex_bridge`（常量时间比较） | `bridges/` |
 | `tool_activation`（拆分）、`tool_activation_key`、`open_connection`、`claude_login_takeover`、`codex_history_takeover` | `activation/` |
 | `app_installation/` | `install/` |

@@ -142,7 +142,7 @@ pub(crate) fn forget_encryption_key() -> std::result::Result<(), ()> {
 }
 
 pub(crate) fn operation_lock() -> Result<std::fs::File> {
-    let home = crate::tool_adapters::user_home().ok_or(Failure::Storage)?;
+    let home = crate::platform::user_home().ok_or(Failure::Storage)?;
     operation_lock_at(&crate::legacy::data_root(&home).join("connection-recovery"))
 }
 
@@ -277,7 +277,7 @@ fn recovery_store_is_uninitialized(root: &Path) -> Result<bool> {
 
 impl Store {
     pub(crate) fn open(create: bool) -> Result<Option<Self>> {
-        let home = crate::tool_adapters::user_home().ok_or(Failure::Storage)?;
+        let home = crate::platform::user_home().ok_or(Failure::Storage)?;
         let root = crate::legacy::data_root(&home).join("connection-recovery");
         // 改名前的恢复记录是用旧名字下那把钥匙封的：读的时候搬过来，记录照样解得开。
         let key = match crate::legacy::read_secret(SERVICE, "encryption-key") {

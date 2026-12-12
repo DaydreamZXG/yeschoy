@@ -34,24 +34,8 @@ const TEXT_LIMIT: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
 
-fn tools_root() -> Option<PathBuf> {
-    Some(crate::legacy::data_root(&crate::tool_adapters::user_home()?).join("tools"))
-}
-
-/// 客户端自己装的命令行工具所在的目录，交给应用发现去找。
-pub(crate) fn owned_directories() -> Vec<PathBuf> {
-    tools_root()
-        .map(|root| {
-            ["claude_code", "opencode", "pi"]
-                .iter()
-                .map(|tool| root.join(tool))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 pub(super) fn owns(tool: &str) -> bool {
-    matches!(tool, "claude_code" | "opencode" | "pi")
+    crate::storage::OWN_CLI_TOOLS.contains(&tool)
 }
 
 fn executable(source: Source) -> String {
@@ -594,7 +578,7 @@ pub(super) fn install_at(root: &Path, source: Source, file: &Path) -> Result<Pat
 }
 
 pub(super) fn install(source: Source, file: &Path) -> Result<PathBuf> {
-    let root = tools_root().ok_or("home_unavailable")?;
+    let root = crate::storage::cli_tools_dir().ok_or("home_unavailable")?;
     let home = root.parent().ok_or("home_unavailable")?;
     cache::directory(home)?;
     cache::directory(&root)?;

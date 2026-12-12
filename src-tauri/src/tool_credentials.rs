@@ -39,6 +39,27 @@ pub(crate) struct ToolModelRoute {
     pub(crate) codex_transport: Option<String>,
 }
 
+/// Codex 这份接入怎么走：直连站点的 Responses 接口，还是过本地桥转成 Chat。
+/// 接入流程把它写进凭据的 `codex_transport`，Codex 的桥读它决定转不转。写的、
+/// 读的、校验凭据的都用这个枚举，不各写一份字符串：对不上的症状是「探测明明判了
+/// 走桥，桥却一直直连」，而且是静默的。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CodexTransport {
+    DirectResponses,
+    ChatBridge,
+}
+
+impl CodexTransport {
+    const ALL: [Self; 2] = [Self::DirectResponses, Self::ChatBridge];
+
+    pub(crate) fn credential_value(self) -> &'static str {
+        match self {
+            Self::DirectResponses => "direct_responses",
+            Self::ChatBridge => "chat_bridge",
+        }
+    }
+}
+
 impl std::fmt::Debug for ToolCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolCredential")
@@ -129,17 +150,16 @@ fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
             .any(|value| value.is_control() || value.is_whitespace())
         // Any station the user connected, not a fixed list: the record only
         // has to name a canonical HTTPS origin (no path, no IP literal).
-        && crate::station_connect::connect_origin_is_acceptable(&record.origin).as_deref()
+        && crate::station_origin::connect_origin_is_acceptable(&record.origin).as_deref()
             == Some(record.origin.as_str())
         && !model.is_empty()
         && model.chars().count() <= 200
         && !model.chars().any(char::is_control)
         && (record.codex_transport.is_none()
             || (tool_id == "codex_desktop"
-                && matches!(
-                    record.codex_transport.as_deref(),
-                    Some("direct_responses" | "chat_bridge")
-                )))
+                && CodexTransport::ALL
+                    .iter()
+                    .any(|t| record.codex_transport.as_deref() == Some(t.credential_value()))))
         && (record.claude_transport.is_none()
             || (matches!(tool_id, "claude_code" | "claude_desktop")
                 && matches!(
@@ -405,22 +425,9 @@ pub(crate) fn executable_path() -> Result<String, CredentialFailure> {
         .to_str()
         .filter(|value| !value.is_empty())
         .ok_or(CredentialFailure::Unavailable)?;
-    Ok(without_long_path_prefix(rendered)
+    Ok(crate::platform::without_long_path_prefix(rendered)
         .unwrap_or(rendered)
         .to_owned())
-}
-
-/// Windows 上 `canonicalize` 给出的路径带 `\\?\` 前缀。应用是用 cmd.exe 跑取密钥
-/// 命令的，cmd.exe 不认这个前缀，报“系统找不到指定的路径”，应用就拿不到密钥。
-/// 这里返回去掉前缀后的写法；本来就没有前缀、或者去掉以后不再是同一个位置的
-/// （不是盘符开头的），返回 `None`。
-pub(crate) fn without_long_path_prefix(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix(r"\\?\")?;
-    let mut letters = rest.chars();
-    let on_a_drive = letters.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && letters.next() == Some(':')
-        && letters.next() == Some('\\');
-    on_a_drive.then_some(rest)
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -555,22 +562,6 @@ pub fn credential_helper_exit_code() -> Option<i32> {
 mod tests {
     use super::*;
     use crate::tool_registry::SLUGS;
-
-    #[test]
-    fn the_helper_path_is_one_cmd_can_run() {
-        assert_eq!(
-            without_long_path_prefix(r"\\?\C:\Users\me\AppData\Local\YesChoy\yeschoy.exe"),
-            Some(r"C:\Users\me\AppData\Local\YesChoy\yeschoy.exe"),
-        );
-        // 已经是普通写法的不动。
-        assert_eq!(without_long_path_prefix(r"C:\YesChoy\yeschoy.exe"), None);
-        assert_eq!(without_long_path_prefix("/opt/yeschoy/yeschoy"), None);
-        // 网络位置去掉前缀就不是原来那个位置了，留着。
-        assert_eq!(
-            without_long_path_prefix(r"\\?\UNC\server\share\yeschoy.exe"),
-            None
-        );
-    }
 
     #[derive(Default)]
     struct FixtureStore {

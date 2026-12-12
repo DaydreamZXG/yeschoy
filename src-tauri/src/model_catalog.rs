@@ -45,7 +45,7 @@ fn cache_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    Some(crate::legacy::data_root(&crate::tool_adapters::user_home()?).join("model-catalog.json"))
+    Some(crate::legacy::data_root(&crate::platform::user_home()?).join("model-catalog.json"))
 }
 
 /// Validate an untrusted payload against the catalog schema.

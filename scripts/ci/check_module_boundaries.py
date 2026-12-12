@@ -38,6 +38,7 @@ LAYERS = {
         "legacy",
         "linux_renderer",
         "logging",
+        "platform",
         "shutdown_coordinator",
         "storage",
         "ui_language",
@@ -60,6 +61,7 @@ LAYERS = {
         "station_connect",
         "station_connect_exchange",
         "station_connect_loopback",
+        "station_origin",
         "station_probe",
         "station_trust",
     },
@@ -126,23 +128,13 @@ EXCEPTIONS = {
     # 转发给上游请求贴站点令牌；P5 收成 station::upstream_auth 窄接口。
     ("bridges", "station"): ("account_v2::app_token",),
     # 存下来的凭据只认合规的站点地址，和连接时同一条规则。
-    ("credentials", "station"): ("station_connect::connect_origin_is_acceptable",),
+    ("credentials", "station"): ("station_origin::connect_origin_is_acceptable",),
 }
 
 # 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加。
 KNOWN_VIOLATIONS = frozenset(
     {
-        "account_finance -> tool_activation",
-        "app_installation -> tool_activation",
-        "codex_responses_bridge -> tool_adapters",
-        "legacy -> tool_adapters",
-        "legacy -> tool_credentials",
-        "local_bridge -> tool_adapters",
         "model_catalog -> connection_recovery",
-        "model_catalog -> tool_adapters",
-        "provider_presets -> account_v2",
-        "storage -> tool_adapters",
-        "tool_discovery -> app_installation",
         "ui_language -> native_shell",
     }
 )
@@ -150,7 +142,7 @@ KNOWN_VIOLATIONS = frozenset(
 # 允许存在的层内模块环（每项是环里全部模块）。
 INTRA_LAYER_CYCLES = frozenset(
     {
-        frozenset({"account_v2", "station_connect", "station_connect_exchange", "station_probe", "station_trust"}),
+        frozenset({"account_v2", "station_connect", "station_connect_exchange", "station_trust"}),
         frozenset(
             {
                 "desktop_app_discovery",
@@ -158,7 +150,6 @@ INTRA_LAYER_CYCLES = frozenset(
                 "shell_environment",
                 "tool_adapters",
                 "tool_discovery",
-                "windows_cli_locations",
             }
         ),
         frozenset({"model_catalog", "tool_model_profile"}),

@@ -35,7 +35,7 @@ pub(super) fn leases(bindings: &[ModelBinding], key: &str) -> Vec<(String, Token
 fn starting_transport(tool_id: &str) -> Option<ModelTransport> {
     match tool_id {
         "codex_desktop" => Some(ModelTransport::Codex(
-            codex_desktop::CodexTransport::DirectResponses,
+            tool_credentials::CodexTransport::DirectResponses,
         )),
         "claude_code" | "claude_desktop" => {
             Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
@@ -98,9 +98,9 @@ pub(super) fn preset_transport(origin: &str, tool_id: &str) -> Option<ModelTrans
     let preset = crate::provider_presets::for_origin(origin)?;
     match tool_id {
         "codex_desktop" => Some(ModelTransport::Codex(if preset.responses {
-            codex_desktop::CodexTransport::DirectResponses
+            tool_credentials::CodexTransport::DirectResponses
         } else {
-            codex_desktop::CodexTransport::ChatBridge
+            tool_credentials::CodexTransport::ChatBridge
         })),
         "claude_code" | "claude_desktop" => Some(ModelTransport::Claude(
             if crate::provider_presets::anthropic_base(origin).is_some() {
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_vendor_is_wired_from_the_table_and_never_probed_with_a_conversation() {
-        use codex_desktop::CodexTransport;
+        use tool_credentials::CodexTransport;
         for (origin, tool, expected) in [
             (
                 "https://open.bigmodel.cn",
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(
             transports_from_catalogue(200, &catalogue, &wanted, "codex_desktop").unwrap(),
             vec![Some(ModelTransport::Codex(
-                codex_desktop::CodexTransport::DirectResponses
+                tool_credentials::CodexTransport::DirectResponses
             ))]
         );
         assert_eq!(

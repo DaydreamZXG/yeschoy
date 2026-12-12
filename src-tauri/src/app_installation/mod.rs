@@ -10,9 +10,11 @@ mod tests;
 mod zip_package;
 
 use crate::{
-    account_v2::{ensure_session_epoch, native_session_epoch, AccountV2State, NativeSessionEpoch},
+    account_v2::{
+        ensure_session_epoch, native_session_epoch, AccountV2State, ModelBinding,
+        NativeSessionEpoch,
+    },
     shutdown_coordinator::{self, OperationPermit},
-    tool_activation::ModelBinding,
     tool_adapters,
 };
 use serde::{Deserialize, Serialize};
@@ -24,8 +26,6 @@ use std::{
 use tokio::sync::watch;
 
 type Result<T> = std::result::Result<T, &'static str>;
-
-pub(crate) use cli::owned_directories as owned_cli_directories;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,7 +46,7 @@ impl Intent {
         };
         let mut ids = std::collections::HashSet::new();
         // 和接入认同一批线路：官方两条、授权登录的站、粘贴密钥的站。
-        crate::tool_activation::activation_line_id_is_valid(&self.line_id)
+        crate::account_v2::activation_line_id_is_valid(&self.line_id)
             && text(&self.model_id, 200)
             && text(&self.billing_group, 128)
             && self.billing_group != "auto"

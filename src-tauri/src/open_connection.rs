@@ -77,9 +77,9 @@ pub(crate) fn validate_settings(
             ClaudeTransport::DirectAnthropic
         };
         let xt = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-            codex_desktop::CodexTransport::ChatBridge
+            tool_credentials::CodexTransport::ChatBridge
         } else {
-            codex_desktop::CodexTransport::DirectResponses
+            tool_credentials::CodexTransport::DirectResponses
         };
         return match tool {
             "claude_code" => claude_code::prepare_catalog(
@@ -193,9 +193,9 @@ pub(crate) fn validate_settings(
         }
         "codex_desktop" => {
             let transport = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-                codex_desktop::CodexTransport::ChatBridge
+                tool_credentials::CodexTransport::ChatBridge
             } else {
-                codex_desktop::CodexTransport::DirectResponses
+                tool_credentials::CodexTransport::DirectResponses
             };
             codex_desktop::prepare(home, &credential.origin, &credential.model_id, transport)?
                 .validate_existing()
@@ -257,7 +257,7 @@ pub async fn open_tool_connection_v1(
         let _guard = ACTIVATION_LOCK.try_lock().map_err(|_| st("busy"))?;
         let _process_guard = connection_recovery::operation_lock().map_err(|_| st("busy"))?;
         let credential = existing_credential(&request.tool_id).map_err(st)?;
-        let home = tool_adapters::user_home().ok_or(st("settings_changed"))?;
+        let home = crate::platform::user_home().ok_or(st("settings_changed"))?;
         let installation = permit
             .cancel_safe(tool_adapters::resolve_preferred_installation(
                 &request.tool_id,
@@ -324,7 +324,7 @@ pub async fn open_tool_connection_v1(
                         crate::cline_bridge::global()
                             .start(credential)
                             .await
-                            .map_err(launch_failure)?;
+                            .map_err(|failure| launch_failure(failure.into()))?;
                         if permit.is_cancelled() {
                             return Err(st("busy"));
                         }
@@ -337,7 +337,7 @@ pub async fn open_tool_connection_v1(
                         crate::openclaw_bridge::global()
                             .start(credential)
                             .await
-                            .map_err(launch_failure)?;
+                            .map_err(|failure| launch_failure(failure.into()))?;
                         if permit.is_cancelled() {
                             return Err(st("busy"));
                         }
@@ -350,7 +350,7 @@ pub async fn open_tool_connection_v1(
                         crate::hermes_bridge::global()
                             .start(credential)
                             .await
-                            .map_err(launch_failure)?;
+                            .map_err(|failure| launch_failure(failure.into()))?;
                         if permit.is_cancelled() {
                             return Err(st("busy"));
                         }
@@ -363,7 +363,7 @@ pub async fn open_tool_connection_v1(
                         crate::opencode_bridge::global()
                             .start(credential)
                             .await
-                            .map_err(launch_failure)?;
+                            .map_err(|failure| launch_failure(failure.into()))?;
                         if permit.is_cancelled() {
                             return Err(st("busy"));
                         }

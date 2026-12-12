@@ -14,15 +14,15 @@ use tauri::{AppHandle, Manager, Runtime};
 
 use crate::account_v2::{
     account_project_line_after_connect, fetch_desktop_bootstrap, install_station_connect_session,
-    line_id_for_station_connect_origin, loopback_oauth_enabled_for_bootstrap, open_system_browser,
+    line_id_for_station_connect_origin, loopback_oauth_enabled_for_bootstrap,
     station_connect_origin_from_line_id, station_connect_projection_failure_reason, AccountV2State,
 };
 use crate::oauth_pkce::{
     CallbackOutcome, DeviceMetadata, PkceFailure, PreparedAuthorization, SensitiveFormRequest,
 };
-use crate::station_connect::{
-    connect_origin_is_acceptable, emit_station_connect_progress, station_connect_progress_event,
-};
+use crate::platform::open_system_browser;
+use crate::station_connect::{emit_station_connect_progress, station_connect_progress_event};
+use crate::station_origin::connect_origin_is_acceptable;
 const CALLBACK_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]

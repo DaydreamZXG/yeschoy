@@ -427,7 +427,11 @@ impl Prepared {
 
 impl ClaudeCodeRuntimeState {
     pub(crate) async fn start(&self, credential: ToolCredential) -> Result<(), AdapterFailure> {
-        self.runtime.start(credential).await.map(|_| ())
+        self.runtime
+            .start(credential)
+            .await
+            .map(|_| ())
+            .map_err(AdapterFailure::from)
     }
 
     pub(crate) async fn stop(&self) {
@@ -440,7 +444,7 @@ pub(crate) async fn resume_if_configured(state: ClaudeCodeRuntimeState) {
         return;
     };
     if let Err(failure) = state.start(credential).await {
-        if crate::local_bridge::is_port_busy(&failure) {
+        if failure.is_port_busy() {
             crate::local_bridge::retry_while_port_busy(
                 state.runtime.clone(),
                 "claude_code_bridge",
@@ -458,7 +462,7 @@ fn configured_credential() -> Option<ToolCredential> {
     if !credential.has_model_set() {
         return None;
     }
-    let home = super::user_home()?;
+    let home = crate::platform::user_home()?;
     let path = home.join(".claude").join("settings.json");
     let active = common::snapshot(&path)
         .ok()

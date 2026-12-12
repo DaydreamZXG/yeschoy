@@ -77,9 +77,7 @@ struct Store {
 }
 
 fn store_path() -> Option<PathBuf> {
-    Some(
-        crate::legacy::data_root(&crate::tool_adapters::user_home()?).join("manual-locations.json"),
-    )
+    Some(crate::legacy::data_root(&crate::platform::user_home()?).join("manual-locations.json"))
 }
 
 fn read_store_at(path: &Path) -> Store {

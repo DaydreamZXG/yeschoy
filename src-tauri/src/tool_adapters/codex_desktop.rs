@@ -15,7 +15,7 @@ use crate::{
         common::{self, ConfigFailure, FileTransaction},
         AdapterFailure,
     },
-    tool_credentials,
+    tool_credentials::{self, CodexTransport},
 };
 
 const OWNED_CATALOG: &str = "yeschoy-model-catalog.json";
@@ -44,26 +44,15 @@ impl CodexRuntimeState {
         &self,
         credential: tool_credentials::ToolCredential,
     ) -> Result<(), AdapterFailure> {
-        self.runtime.start(credential).await.map(|_| ())
+        self.runtime
+            .start(credential)
+            .await
+            .map(|_| ())
+            .map_err(AdapterFailure::from)
     }
 
     pub(crate) async fn stop(&self) {
         self.runtime.stop().await;
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CodexTransport {
-    DirectResponses,
-    ChatBridge,
-}
-
-impl CodexTransport {
-    pub(crate) fn credential_value(self) -> &'static str {
-        match self {
-            Self::DirectResponses => "direct_responses",
-            Self::ChatBridge => "chat_bridge",
-        }
     }
 }
 
@@ -563,7 +552,7 @@ pub(crate) async fn resume_if_configured(state: CodexRuntimeState) {
     // 静默吞掉就只剩一个没人监听的端口，日志里连一行线索都没有。
     match state.start(credential).await {
         Ok(()) => {}
-        Err(failure) if crate::local_bridge::is_port_busy(&failure) => {
+        Err(failure) if failure.is_port_busy() => {
             crate::local_bridge::retry_while_port_busy(
                 state.runtime.clone(),
                 "codex_bridge",
@@ -577,7 +566,7 @@ pub(crate) async fn resume_if_configured(state: CodexRuntimeState) {
 /// 存着的凭据，前提是 Codex 的 `config.toml` 还指向本机桥。
 fn configured_credential() -> Option<tool_credentials::ToolCredential> {
     let credential = tool_credentials::load("codex_desktop").ok()?;
-    let home = super::user_home()?;
+    let home = crate::platform::user_home()?;
     let dir = config_dir(&home).ok()?;
     let text = std::fs::read_to_string(dir.join("config.toml")).ok()?;
     config_points_at_our_bridge(&text).then_some(credential)

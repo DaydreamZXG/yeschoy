@@ -5,7 +5,7 @@ use std::process::Command;
 
 use tauri::AppHandle;
 
-use crate::tool_adapters::{self, claude_desktop};
+use crate::tool_adapters::claude_desktop;
 
 fn config_dir_for(app: &str, home: &Path) -> Option<PathBuf> {
     match app {
@@ -39,7 +39,7 @@ fn reveal_command(path: &Path) -> Command {
 
 #[tauri::command]
 pub async fn open_config_folder(_handle: AppHandle, app: String) -> Result<bool, String> {
-    let home = tool_adapters::user_home().ok_or_else(|| "user home unavailable".to_string())?;
+    let home = crate::platform::user_home().ok_or_else(|| "user home unavailable".to_string())?;
     let config_dir =
         config_dir_for(&app, &home).ok_or_else(|| format!("unsupported app: {app}"))?;
     std::fs::create_dir_all(&config_dir)

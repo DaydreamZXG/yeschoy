@@ -443,7 +443,10 @@ impl ClaudeDesktopRuntimeState {
         tokio::sync::broadcast::Receiver<crate::claude_bridge::VerificationEvent>,
         AdapterFailure,
     > {
-        self.runtime.start(credential).await
+        self.runtime
+            .start(credential)
+            .await
+            .map_err(AdapterFailure::from)
     }
 
     pub(crate) async fn stop(&self) {
@@ -527,7 +530,7 @@ pub(crate) async fn resume_if_configured(state: ClaudeDesktopRuntimeState) {
     let Some(local_token) = credential.local_gateway_token.as_deref() else {
         return;
     };
-    let Some(home) = super::user_home() else {
+    let Some(home) = crate::platform::user_home() else {
         return;
     };
     let Ok((_, _, profile_path, _)) = current_paths(&home) else {
@@ -559,7 +562,7 @@ pub(crate) async fn resume_if_configured(state: ClaudeDesktopRuntimeState) {
             }
         }
         if let Err(failure) = state.start(credential).await {
-            if crate::local_bridge::is_port_busy(&failure) {
+            if failure.is_port_busy() {
                 crate::local_bridge::retry_while_port_busy(
                     state.runtime.clone(),
                     "claude_desktop_bridge",
@@ -574,7 +577,7 @@ pub(crate) async fn resume_if_configured(state: ClaudeDesktopRuntimeState) {
 fn configured_credential() -> Option<ToolCredential> {
     let credential = tool_credentials::load("claude_desktop").ok()?;
     let local_token = credential.local_gateway_token.as_deref()?;
-    let home = super::user_home()?;
+    let home = crate::platform::user_home()?;
     let (_, _, profile_path, _) = current_paths(&home).ok()?;
     let bytes = common::snapshot(&profile_path).ok()??;
     let value = serde_json::from_slice::<Value>(&bytes).ok()?;

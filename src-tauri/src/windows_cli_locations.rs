@@ -269,7 +269,7 @@ pub(crate) fn registry_path_directories() -> Vec<std::path::PathBuf> {
 #[cfg(target_os = "windows")]
 pub(crate) fn npm_prefix_directories() -> Vec<PathBuf> {
     let mut files = Vec::new();
-    if let Some(home) = crate::tool_adapters::user_home() {
+    if let Some(home) = crate::platform::user_home() {
         files.push(home.join(".npmrc"));
     }
     if let Some(app_data) = std::env::var_os("APPDATA") {

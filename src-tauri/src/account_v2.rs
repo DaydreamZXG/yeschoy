@@ -20,6 +20,7 @@ use crate::account_finance::{
     RecentSavings, UsageLogReport, RECENT_LOGS_PATH, USAGE_LOG_PAGE_SIZE, USAGE_WINDOW_MS,
 };
 use crate::connectivity_core::{request_id_is_valid, CONNECTIVITY_LINES};
+use crate::platform::open_system_browser;
 
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -155,6 +156,15 @@ pub struct ModelBilling {
     #[serde(skip_serializing_if = "Option::is_none")]
     request_usd: Option<f64>,
     expression: String,
+}
+
+/// 用户选的一个模型和它走的计费分组。接入请求和安装许可里都是这个形状（前端
+/// 发来的 JSON 也一样），所以只定义这一处。
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModelBinding {
+    pub(crate) model_id: String,
+    pub(crate) billing_group: String,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -840,7 +850,7 @@ fn authorization_url_is_allowed_for(raw: &str, user_code: &str, page_origin: &st
 fn authorization_page_origin_for_line(line_id: &str) -> Option<String> {
     match station_connect_origin_from_line_id(line_id) {
         Some(origin) if crate::station_trust::is_trusted(origin) => {
-            crate::station_connect::connect_origin_is_acceptable(origin)
+            crate::station_origin::connect_origin_is_acceptable(origin)
         }
         Some(_) => None,
         None => Some(COMPILED_AUTHORIZATION_PAGE_ORIGIN.to_owned()),
@@ -901,59 +911,6 @@ fn user_code_is_valid(value: &str) -> bool {
             .bytes()
             .enumerate()
             .all(|(index, byte)| index == 4 || byte.is_ascii_uppercase() || byte.is_ascii_digit())
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
-    Command::new("/usr/bin/open")
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|_| ())
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
-    use windows::{
-        core::PCWSTR,
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    };
-
-    let operation = "open\0".encode_utf16().collect::<Vec<_>>();
-    let target = url
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    // ShellExecuteW delegates the URL to the user's registered HTTPS handler.
-    // Unlike rundll32, its return value tells us whether Windows accepted the
-    // launch request, and it works for packaged as well as unpackaged builds.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(operation.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result.0 as isize > 32 {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
-/// Linux 等：交给桌面环境打开。只装了 xdg-utils 或只有 GLib 的发行版都要能开，
-/// 所以先试 `xdg-open`，再试 `gio open`。URL 作为单个参数传，不经过 shell。
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
-    for (program, args) in [("xdg-open", vec![url]), ("gio", vec!["open", url])] {
-        if Command::new(program).args(args).spawn().is_ok() {
-            return Ok(());
-        }
-    }
-    Err(())
 }
 
 pub(crate) async fn fetch_desktop_bootstrap(
@@ -1329,6 +1286,15 @@ pub(crate) fn station_connect_origin_from_line_id(line_id: &str) -> Option<&str>
         .filter(|_| !line_is_refused_station(line_id))
 }
 
+/// 接入和安装都认的线路：官方两条、授权登录的站、粘贴密钥的站。
+pub(crate) fn activation_line_id_is_valid(line_id: &str) -> bool {
+    matches!(line_id, "mainland_optimized" | "global_accelerated")
+        || station_connect_origin_from_line_id(line_id).is_some_and(|origin| {
+            crate::station_origin::connect_origin_is_acceptable(origin).is_some()
+        })
+        || key_session::origin_from_line_id(line_id).is_some()
+}
+
 /// 这条线路指向名单上不给连的站点：浏览器授权连的、粘贴密钥连的都算。
 fn line_is_refused_station(line_id: &str) -> bool {
     line_id
@@ -1337,7 +1303,7 @@ fn line_is_refused_station(line_id: &str) -> bool {
         .and_then(|origin| reqwest::Url::parse(origin).ok())
         .is_some_and(|url| {
             url.host_str()
-                .is_some_and(crate::station_connect::station_host_is_refused)
+                .is_some_and(crate::station_origin::station_host_is_refused)
         })
 }
 

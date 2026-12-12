@@ -1504,7 +1504,7 @@ pub(crate) async fn open_existing(
     credential: &crate::tool_credentials::ToolCredential,
 ) -> Result<(), AdapterFailure> {
     let keys = key_environment(credential)?;
-    let home = super::user_home().ok_or(AdapterFailure::LaunchFailed)?;
+    let home = crate::platform::user_home().ok_or(AdapterFailure::LaunchFailed)?;
     // Only the location: whether the settings in it are right was decided by
     // validation before Open was offered. Requiring `settings.yaml` here is
     // what made every Open fail once DSH 0.2 had imported and renamed it.

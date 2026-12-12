@@ -23,14 +23,23 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{
-    codex_bridge::secure_equal, tool_adapters::AdapterFailure, tool_credentials::ToolCredential,
-};
+use crate::{codex_bridge::secure_equal, tool_credentials::ToolCredential};
 
 /// 桥起来了、并且真的收到过一次成功请求。接入流程用它把「配置写好了」
 /// 和「首次使用验证过了」分成两级。
 #[derive(Clone, Debug)]
 pub(crate) struct VerificationEvent;
+
+/// 桥为什么没起来。桥在适配器下面一层，不认识适配器的错误类型；适配器那边用
+/// `From` 换成 `AdapterFailure`（见 `tool_adapters`）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BridgeFailure {
+    /// 凭据里没有合规的本地令牌。
+    NoLocalToken,
+    /// 端口被占着：多半是上次开的终端窗口还留着，界面要能说清楚。
+    PortBusy,
+    Failed,
+}
 
 /// 转发到中转站用的 HTTP 客户端。
 ///
@@ -92,7 +101,7 @@ impl LocalBridgeRuntime {
     pub(crate) async fn start(
         &self,
         credential: ToolCredential,
-    ) -> Result<broadcast::Receiver<VerificationEvent>, AdapterFailure> {
+    ) -> Result<broadcast::Receiver<VerificationEvent>, BridgeFailure> {
         self.start_with(credential, true).await
     }
 
@@ -101,7 +110,7 @@ impl LocalBridgeRuntime {
     pub(crate) async fn start_if_idle(
         &self,
         credential: ToolCredential,
-    ) -> Result<(), AdapterFailure> {
+    ) -> Result<(), BridgeFailure> {
         self.start_with(credential, false).await.map(|_| ())
     }
 
@@ -109,12 +118,12 @@ impl LocalBridgeRuntime {
         &self,
         credential: ToolCredential,
         replace_running: bool,
-    ) -> Result<broadcast::Receiver<VerificationEvent>, AdapterFailure> {
+    ) -> Result<broadcast::Receiver<VerificationEvent>, BridgeFailure> {
         let local_token = credential
             .local_gateway_token
             .clone()
             .filter(|value| value.starts_with("ycg-") && value.len() == 68)
-            .ok_or(AdapterFailure::SecureStorageUnavailable)?;
+            .ok_or(BridgeFailure::NoLocalToken)?;
         // Opening an already configured app must not interrupt its requests:
         // check, update and start all happen under the same lock as stop.
         let mut slot = self.runtime.lock().await;
@@ -150,7 +159,7 @@ impl LocalBridgeRuntime {
             credential: credential.clone(),
             local_token,
             prefix: self.prefix,
-            client: upstream_client().map_err(|_| AdapterFailure::LaunchFailed)?,
+            client: upstream_client().map_err(|_| BridgeFailure::Failed)?,
             events: events.clone(),
         })));
         let router = (self.router)(state.clone());
@@ -193,10 +202,6 @@ impl LocalBridgeRuntime {
     }
 }
 
-pub(crate) fn is_port_busy(failure: &AdapterFailure) -> bool {
-    matches!(failure, AdapterFailure::LaunchError("local_port_busy"))
-}
-
 const PORT_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
 /// 打开应用时桥起不来、原因是端口被占着：多半是旧版接入时开的终端窗口还带着
@@ -220,7 +225,7 @@ where
                     log::info!("{label} stage=resume_retry outcome=started");
                     return;
                 }
-                Err(failure) if is_port_busy(&failure) => {}
+                Err(BridgeFailure::PortBusy) => {}
                 Err(failure) => {
                     log::warn!("{label} stage=resume_retry outcome=failed reason={failure:?}");
                     return;
@@ -231,12 +236,12 @@ where
 }
 
 /// 端口被占着时单独报出来：多半是上次开的终端窗口还留着，界面要能说清楚。
-fn bind_failure(error: std::io::Error) -> AdapterFailure {
+fn bind_failure(error: std::io::Error) -> BridgeFailure {
     match error.kind() {
         std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied => {
-            AdapterFailure::LaunchError("local_port_busy")
+            BridgeFailure::PortBusy
         }
-        _ => AdapterFailure::LaunchFailed,
+        _ => BridgeFailure::Failed,
     }
 }
 
@@ -443,7 +448,7 @@ mod tests {
             .start_if_idle(bridge_credential("sk-old"))
             .await
             .unwrap_err();
-        assert!(is_port_busy(&busy));
+        assert_eq!(busy, BridgeFailure::PortBusy);
         assert!(bridge.serving().await.is_none());
 
         drop(held);
@@ -459,14 +464,14 @@ mod tests {
     #[test]
     fn a_taken_port_is_reported_on_its_own() {
         use std::io::{Error, ErrorKind};
-        assert!(matches!(
+        assert_eq!(
             bind_failure(Error::from(ErrorKind::AddrInUse)),
-            AdapterFailure::LaunchError("local_port_busy")
-        ));
-        assert!(matches!(
+            BridgeFailure::PortBusy
+        );
+        assert_eq!(
             bind_failure(Error::from(ErrorKind::Other)),
-            AdapterFailure::LaunchFailed
-        ));
+            BridgeFailure::Failed
+        );
     }
 
     #[test]
