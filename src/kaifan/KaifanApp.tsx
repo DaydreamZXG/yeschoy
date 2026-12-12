@@ -1,5 +1,12 @@
 import { whyOf } from "./joinOutcome";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   catalogLineFromSnapshot,
@@ -37,6 +44,7 @@ import { Ledger } from "./Ledger";
 import { News } from "./News";
 import { useNotices } from "./useNotices";
 import { Join, type Joined } from "./Join";
+import { CLOSED, coverage, reduce } from "./overlay";
 import { Reveal } from "./Reveal";
 import {
   ROSTER,
@@ -78,7 +86,8 @@ export function KaifanApp() {
   const [frame] = useState(windowFrame);
   const fx = useRef<FxHandle>(null);
   const [phase, setPhase] = useState<"boot" | "home">("boot");
-  const [connectOpen, setConnectOpen] = useState(false);
+  const [overlay, show] = useReducer(reduce, CLOSED);
+  const { connect: connectOpen, panel, join, joined, openFailed } = overlay;
   const [line, setLine] = useState<StageLine | null>(null);
   const [picked, setPicked] = useState<RosterId | null>(readPickedCharacter);
   const [retrying, setRetrying] = useState(false);
@@ -196,7 +205,7 @@ export function KaifanApp() {
   useEffect(() => {
     if (phase !== "home" || greeted.current || state.cond !== "out") return;
     greeted.current = true;
-    setConnectOpen(true);
+    show({ type: "connect" });
   }, [phase, state.cond]);
 
   // 站点连不上：自己隔一会儿再试，通了就说一声。
@@ -292,7 +301,7 @@ export function KaifanApp() {
   const recharge = async () => {
     if (await session.openWallet()) return;
     // 没打开成：收起账本，让她在首页把话说清楚。
-    setPanel(null);
+    show({ type: "home" });
     setLine({
       text: t(
         station
@@ -356,7 +365,7 @@ export function KaifanApp() {
 
   const onConnected = useCallback(
     (result: { host: string | null; viaKey: boolean }) => {
-      setConnectOpen(false);
+      show({ type: "connectClosed" });
       // 重新连上了，之前体检说的「登录失效」不作数了。
       setProbed(null);
       setFlash((n) => n + 1);
@@ -402,7 +411,6 @@ export function KaifanApp() {
     () => (held.scope === scope ? held.picks : readCardPicks(scope)),
     [held, scope],
   );
-  const [cardOpen, setCardOpen] = useState(false);
   const change = (next: CardPicks) => {
     setHeld({ scope, picks: next });
     storeCardPicks(scope, next);
@@ -426,31 +434,20 @@ export function KaifanApp() {
     state.cond !== "out" && state.cond !== "off" && state.cond !== "checking";
   const model = connected ? pickedModel(state.current, mine, picks) : "";
   // 开着名片时站点掉线了：名片没东西可看，收起来，别把首页一直盖着。
-  const card = cardOpen && !!model;
+  const card = overlay.card && !!model;
   useEffect(() => {
-    if (!model) setCardOpen(false);
+    if (!model) show({ type: "card", open: false });
   }, [model]);
 
   // —— 接入：选应用、选人、点一下；接好了她登场 ——
-  const [join, setJoin] = useState<{ app?: ActivationToolId } | null>(null);
-  const [joined, setJoined] = useState<Joined | null>(null);
-  const [openFailed, setOpenFailed] = useState(false);
   const joinedNow = useRef(joined);
   joinedNow.current = joined;
   // 要修的应用也在这一屏里修：接入那一屏会选回它原来的人，说清是哪种情况。
   /** 收起右边开着的面板（名片、账本、公告、设置）。 */
-  const home = () => {
-    setPanel(null);
-    setCardOpen(false);
-  };
-  const setup = (app?: ActivationToolId) => {
-    home();
-    setJoin({ app });
-  };
+  const home = () => show({ type: "home" });
+  const setup = (app?: ActivationToolId) => show({ type: "setup", app });
   const onJoined = (result: Joined) => {
-    setJoin(null);
-    setOpenFailed(false);
-    setJoined(result);
+    show({ type: "joined", joined: result });
     // 以后首页陪着的就是刚派出去的这一位，转校生也一样。
     pick(result.who);
   };
@@ -461,17 +458,17 @@ export function KaifanApp() {
       .catch(() => ({ status: "launch_failed" as const, reasonCode: "" }));
     // 应用还没开起来人就回首页了（或者又接了别的）：不把登场那一屏再拉回来。
     if (joinedNow.current !== joined) return;
-    setJoined({
-      ...joined,
-      opened: result.status === "opened",
-      why: whyOf(result.reasonCode) ?? whyOf(`open_${result.status}`),
+    show({
+      type: "opened",
+      joined: {
+        ...joined,
+        opened: result.status === "opened",
+        why: whyOf(result.reasonCode) ?? whyOf(`open_${result.status}`),
+      },
+      failed: result.status !== "opened",
     });
-    setOpenFailed(result.status !== "opened");
   };
   // —— 账本和公告 ——
-  const [panel, setPanel] = useState<"ledger" | "news" | "settings" | null>(
-    null,
-  );
   // 打开账本先去读一次最新的；读回来之前账本不摆上一次的余额和花费。
   const [ledgerReading, setLedgerReading] = useState(false);
   const ledgerRead = useRef(0);
@@ -550,21 +547,11 @@ export function KaifanApp() {
     });
   }, [herald, phase, t]);
 
-  const covered =
-    phase !== "home" ||
-    connectOpen ||
-    card ||
-    !!panel ||
-    !!join ||
-    !!joined ||
-    !!link.trustOrigin;
-  const drawer =
-    (card || !!panel) &&
-    phase === "home" &&
-    !connectOpen &&
-    !join &&
-    !joined &&
-    !link.trustOrigin;
+  const { covered, drawer } = coverage(overlay, {
+    booting: phase !== "home",
+    card,
+    trusting: !!link.trustOrigin,
+  });
 
   return (
     <ConnectionProvider value={connections}>
@@ -592,12 +579,9 @@ export function KaifanApp() {
           onPick={pick}
           onCard={() => {
             sound.whoosh();
-            setCardOpen(true);
+            show({ type: "card", open: true });
           }}
-          onConnect={() => {
-            home();
-            setConnectOpen(true);
-          }}
+          onConnect={() => show({ type: "connect" })}
           onRetry={() => void retry()}
           onRecharge={() => void recharge()}
           onSetup={setup}
@@ -606,8 +590,7 @@ export function KaifanApp() {
           onHome={home}
           onLedger={() => {
             sound.whoosh();
-            setCardOpen(false);
-            setPanel("ledger");
+            show({ type: "panel", panel: "ledger" });
             // 打开账本就去读一次最新的，不拿旧数给人看。
             if (!signedIn) return;
             const run = ++ledgerRead.current;
@@ -620,13 +603,11 @@ export function KaifanApp() {
           }}
           onNews={() => {
             sound.whoosh();
-            setCardOpen(false);
-            setPanel("news");
+            show({ type: "panel", panel: "news" });
           }}
           onSettings={() => {
             sound.whoosh();
-            setCardOpen(false);
-            setPanel("settings");
+            show({ type: "panel", panel: "settings" });
           }}
         />
         <Connect
@@ -636,7 +617,7 @@ export function KaifanApp() {
           onNotice={notice}
           onLineChange={applyLine}
           onConnected={onConnected}
-          onClose={() => setConnectOpen(false)}
+          onClose={() => show({ type: "connectClosed" })}
         />
         <Join
           open={!!join}
@@ -647,12 +628,9 @@ export function KaifanApp() {
           picks={picks}
           preset={presetOfLine(lineId, presets)}
           initialApp={join?.app}
-          onClose={() => setJoin(null)}
+          onClose={() => show({ type: "joinClosed" })}
           onJoined={onJoined}
-          onReconnect={() => {
-            setJoin(null);
-            setConnectOpen(true);
-          }}
+          onReconnect={() => show({ type: "connect" })}
           onUndo={connections.restore}
           onOpen={connections.open}
           onSettled={() => void connections.refresh()}
@@ -674,11 +652,8 @@ export function KaifanApp() {
           onPlan={(modelId, planId) =>
             change({ ...picks, plan: { ...picks.plan, [modelId]: planId } })
           }
-          onJoin={(app) => {
-            setCardOpen(false);
-            setup(app);
-          }}
-          onClose={() => setCardOpen(false)}
+          onJoin={setup}
+          onClose={() => show({ type: "card", open: false })}
         />
         <Ledger
           open={panel === "ledger"}
@@ -689,22 +664,16 @@ export function KaifanApp() {
           log={signedIn ? projection?.usageLog : undefined}
           appName={appName}
           onRecharge={() => void recharge()}
-          onConnect={() => {
-            setPanel(null);
-            setConnectOpen(true);
-          }}
-          onClose={() => setPanel(null)}
+          onConnect={() => show({ type: "connect" })}
+          onClose={home}
         />
         <News
           open={panel === "news"}
           who={state.current}
           reach={reach}
           notices={notices}
-          onConnect={() => {
-            setPanel(null);
-            setConnectOpen(true);
-          }}
-          onClose={() => setPanel(null)}
+          onConnect={() => show({ type: "connect" })}
+          onClose={home}
         />
         <Settings
           open={panel === "settings"}
@@ -720,10 +689,7 @@ export function KaifanApp() {
             report,
             run: () => void runCheckup(),
           }}
-          onConnect={() => {
-            setPanel(null);
-            setConnectOpen(true);
-          }}
+          onConnect={() => show({ type: "connect" })}
           onLogout={async () => {
             // 自己点的退出不迎新：设置里那句「已经退出」要让人看得到，
             // 想连别的站，设置里就有「连接站点」。
@@ -740,22 +706,16 @@ export function KaifanApp() {
             return done;
           }}
           onRestore={(toolId) => connections.restore(toolId)}
-          onRepair={(toolId) => {
-            setPanel(null);
-            setup(toolId);
-          }}
-          onJoin={() => {
-            setPanel(null);
-            setup();
-          }}
-          onClose={() => setPanel(null)}
+          onRepair={setup}
+          onJoin={() => setup()}
+          onClose={home}
         />
         <Reveal
           joined={joined}
           opening={connections.opening === joined?.toolId}
           openFailed={openFailed}
           onOpen={() => void openJoined()}
-          onHome={() => setJoined(null)}
+          onHome={() => show({ type: "revealLeft" })}
         />
         <TrustAsk origin={link.trustOrigin} onAnswer={answerTrust} />
         {phase === "boot" ? (
