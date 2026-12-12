@@ -36,37 +36,42 @@ sequenceDiagram
 
 ## 2.3 接入一个应用（`configure_desktop_tool_v2`）
 
-函数位于 `tool_activation.rs:2368-3298`，共 929 行。
+命令本体是 `tool_activation.rs` 里约 35 行的包装器（校验请求、登记取消句柄、组装 `Runtimes`）；事务本体在 `tool_activation/configure.rs`，`run → attempt` 一条主线从上往下读就是接入顺序，每段是一个具名阶段函数。
 
 ```mermaid
 sequenceDiagram
   participant FE as 前端 Join
-  participant ACT as tool_activation
+  participant ACT as tool_activation::configure
   participant ST as 站点 TokenApi
   participant AD as 适配器 prepare
   participant REC as connection_recovery
   participant CR as tool_credentials
   participant BR as 本地转发
   FE->>ACT: configure_desktop_tool_v2(request)
-  ACT->>ACT: 校验；同一时间只允许一个接入
-  ACT->>ST: 按计费分组签发限定范围的令牌
+  ACT->>ACT: 准入：拿锁；先把上一次没做完的接入还原掉（finish_interrupted）
+  ACT->>ACT: authenticate：站点会话、检查型号、快照钥匙串里的旧凭据
+  ACT->>ST: stage：按计费分组签发限定范围的令牌（mint_tokens）
   ACT->>ACT: 桌面应用在运行就先让它优雅退出
-  ACT->>AD: prepare_adapter，得到 Prepared{FileTransaction}
-  ACT->>REC: begin，加密日志状态为 pending
-  ACT->>ACT: 可选：接管 Claude 登录、Codex 历史
-  ACT->>ACT: 最后一个取消检查点
-  ACT->>CR: store 凭据
+  ACT->>AD: prepare_adapter → tool_adapters::prepare_catalog
+  ACT->>REC: begin_journal，加密日志状态为 pending
+  ACT->>ACT: take_over_existing：可选接管 Claude 登录、Codex 历史；最后的取消检查点
+  ACT->>CR: publish：store 凭据（同步，无取消点）
   ACT->>AD: prepared.commit()，提交后读回校验
-  ACT->>BR: 启动本地转发
+  ACT->>BR: start_local_adapter 启动本地转发
   ACT->>REC: finish
-  Note over ACT: 任何一步失败都要显式回滚：文件、凭据、登录、转发；<br/>删除本次签发的令牌；recovery.abandon
+  Note over ACT: 提交前停下：Footprint::discard 一处收回。<br/>提交后失败：roll_back 还原文件、Codex 历史、凭据、登录态、转发，<br/>再汇到同一个 Footprint::release（删本次签发的令牌，最后撤日志）
 ```
 
-已核实的结构特征：
+已核实的结构特征（P3 重构之后）：
 
-- 函数里有 63 个 `return`，22 处 `delete_created_tokens`，7 处 `abandon`。回滚逻辑在各个出错分支里分别手写。
-- `prepare` 的分派写了三遍：`tool_activation.rs:1889` 附近一遍，`open_connection.rs` 第 98 行和第 151 行附近各一遍。转发的启动和应用的拉起各写了两遍。
-- 没有任何测试直接调用这个函数。它的正确性只能靠各个子函数的单元测试，加上 `exit_restore.rs` 的源码文本守卫。
+- 收回逻辑只有一个实现：`Footprint` 边做边记这次接入留下的痕迹（铸出的令牌、pending 日志、挪走的登录态、接管的 Codex 历史、关掉的桌面应用），提交前的 `discard` 和提交后的 `roll_back` 共用 `Footprint::release` 收尾。`delete_created_tokens` 全仓库只剩这一个调用点。
+- 「先记日志再写文件」由签名保证：`publish` 是同步函数，必须传入 pending 日志的 `Record`；凭据发布到文件提交之间没有 `await`，也就没有取消点。
+- 提交后的还原**不是逆序撤销**，是 fail-closed 的固定顺序：文件（按 `requires_reload` 分 `connection_recovery::restore_attempt` / `prepared.rollback`）→ Codex 历史 → 凭据 → 登录态 → 本机转发；任何一步还原不了就停在那一步，令牌和 pending 日志都留着，用户还能点「还原」重试，下一次接入的 `finish_interrupted` 也会先处理它。
+- `prepare` 的分派只有一处（`tool_adapters::prepare_catalog`）；打开已接应用的入口只有一处（`open_configured_adapter`）。
+- 这条命令本身仍没有端到端测试（要 Tauri handle、钥匙串和真网络）；可测的部分抽成了可注入的函数：`mint_tokens`（FakeTokens 覆盖「分组失败跳过」「全局失败整单停」「取消保留已铸 leases」）、`surviving_bindings`、`needs_claude_login_consent`、`Footprint::discard/release`（临时目录 `Store::at` + FakeTokens）。
+- `exit_restore.rs` 的源码守卫守的是**退出接线**（`drain_desktop_runtimes` 不调 restore、更新器只走 drain 不走 `begin_user_shutdown`、关窗传 `true`、exit restore 只用 normal quit），不是这条命令的顺序；守卫只锚定单个函数体（`function_body` 按括号配对截取），另有退出路径文件的逐字节清单防止旧测试二进制冒充新代码。
+
+调研时（`cb453d2`）它还是一个 929 行的单函数：67 个 `return`、22 处 `delete_created_tokens`、7 处 `abandon`、11 个取消检查点，回滚在各出错分支手写，`prepare` 分派写了三遍。那段历史见 [03](03-problems-and-tech-debt.md) S2 和 [ADR-0006](adr/0006-activation-plan-and-compensation.md)。
 
 ## 2.4 本地转发处理一个请求
 

@@ -10,13 +10,13 @@
 | M2 | 完整 13 项工具列表的手写副本 | 6 | 0 | P1 | `rg '&str; 13]' src-tauri/src` 无结果；列表全部派生 |
 | M3 | 前端工具知识散布点 | ≥ 8 处（activation、appCatalog、joinOutcome、cardInfo、undo、Join、Reveal、mockIpc） | golden 对齐测试 1 处强制，其余只做展示 | P1 | vitest golden 对齐测试绿；`rg` 抽查 |
 | M4 | 跨层的依赖环（P2 起按检查脚本的 `LAYERS` 归层，不按目录） | 30 个模块一个大环 | 0（层内环白名单 ≤ 2） | P2 | `python3 scripts/ci/check_module_boundaries.py`（`layer_cycles`、`intra_layer_cycles`）；`module_graph.py` 同样输出 |
-| M5 | `configure_desktop_tool_v2` 生产行数 | 929 | < 150 | P3 | `awk '/^pub async fn configure_desktop_tool_v2/,/^}$/' src-tauri/src/activation/*.rs \| wc -l` |
+| M5 | `configure_desktop_tool_v2` 生产行数 | 929 | < 150 | P3 | `awk '/^pub async fn configure_desktop_tool_v2/,/^}$/' src-tauri/src/tool_activation.rs \| wc -l`（P3 后函数只剩包装器；编排主线另测 `awk '/^async fn attempt\(/,/^}$/' src-tauri/src/tool_activation/configure.rs \| wc -l`） |
 | M6 | 最大单文件生产行数 | `tool_activation.rs` 3894 | 单文件 < 1500 | P3/P4 | `module_graph.py` 的 `largest_files` |
-| M7 | `delete_created_tokens` 调用点 | 22 | 1（mint 步骤的 undo） | P3 | `rg -c 'delete_created_tokens' src-tauri/src` |
+| M7 | `delete_created_tokens` 调用点 | 22 | 1（`Footprint::release`） | P3 | `rg -n 'delete_created_tokens' src-tauri/src`：定义 1 行 + 调用点 1 行 |
 | M8 | `connection_recovery` 里的工具专属规则 | 约 50 条 / 21 处 | 0（全在 `tools/adapters/*/restore.rs`） | P4 | `rg` + PR 清单逐工具核销 |
 | M9 | 转发请求管线实现份数 | 3 | 1 | P5 | 代码评审 + 同请求 fixture 三路由一致性测试 |
 | M10 | IPC 漂移：未调用命令数 / mockIpc 缺 stub 数 | 12 / 8 | 0 / 0（豁免显式记录在 golden） | P0 | golden 对齐测试（Rust 侧 + 前端扫描 + mockIpc 三件） |
-| M11 | 以源码文本为对象的守卫 | G1–G6（含 8 文件逐字节相等） | 0（sha256 清单与契约 fixtures 除外） | P3/P4 | 守卫清单对照（06 · 6.11 表格逐项核销） |
+| M11 | 依赖相邻关系或整文件匹配的文本守卫 | G1–G6 全部依赖相邻/整文件 | 0。保留的文本守卫必须锚定单个函数体并登记在 06 · 6.11；sha256 清单、退出路径逐字节清单、契约 fixtures 显式保留 | P3/P4 | 守卫清单对照（06 · 6.11 表格逐项核销） |
 | M12 | 测试写真实 HOME 的已知点 | 1（`device_scope`） | 0 | P0 | D4 修复 + 隔离棘轮测试 |
 | M13 | [03](03-problems-and-tech-debt.md) 已核实缺陷 | D1–D12 | 全部关闭或显式归属阶段 | 按 03 · 3.3 矩阵 | 逐条 |
 | M14 | 已知文档过期项 | > 15（`AGENTS.md` §13） | 0 已知 | P0 起持续 | 季度巡检清单 |
@@ -27,7 +27,7 @@
 - **P0**：M10 = 0/0；M12 = 0；D1–D8、D11、D12 关闭；基线列全部有实测值。
 - **P1**：M2 = 0；M3 对齐测试绿；M1 的清单类子项（六列表、bundle id、token_code）清零。
 - **P2**：M4 达标（跨层环 0）；`--locked --offline` 冒烟通过；M15 达标。
-- **P3**：M5、M6、M7、M11（G1–G6 部分）达标；`cargo test --lib exit_restore` 全绿。
+- **P3**：M5、M7、M11 达标；M6 的 activation 部分达标（`tool_activation.rs` 与 `configure.rs` 各 < 1500 生产行，全仓库最大文件归 P4）；`cargo test --lib exit_restore` 全绿。
 - **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal fixture 仍可还原。
 - **P5**：M9 = 1；D9 关闭（含真实 Claude Desktop 手工验证记录）；T8 脚本绿。
 - **P7**：`rg '@tauri-apps/api/core' src/kaifan` 为 0；`Join.tsx` < 500 行；短类名棘轮生效。
@@ -37,7 +37,7 @@
 
 - **M1 配 M2/M7**：必改文件变少不允许靠把工具逻辑塞进注册表达成。
 - **M5/M6 配行为测试数**：行数下降必须伴随特征测试数量不降。
-- **M11 配不变量清单**：删一个文本守卫必须先在 06 · 6.11 表格里登记它的行为替身，表格本身是核销依据。
+- **M11 配不变量清单**：删或改写一个文本守卫，必须先在 06 · 6.11 表格里登记它的行为替身或新锚点，表格本身是核销依据。
 - 任何指标达成但对应行为测试缺失的，视为未达成。
 
 ## 9.4 复现命令
@@ -112,3 +112,17 @@ pnpm exec vitest run src/configuration/toolRegistry.test.ts src/model-profiles/l
 P2 退出条件里的 `--locked --offline` 冒烟：`cargo check --locked --offline --all-targets` 通过。crate 拆分推迟，所以没有 workspace 可测。
 
 同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1000 个测试通过、4 个声明过的忽略（P2 新增 `only_an_updated_projection_counts_as_installed`）；`scripts/ci` 26 个 Python 单测通过。P2 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、`deploy/yeschoy-app` 单测没有重跑。Windows 分支（例如 `platform.rs` 里 Windows 版的 `open_system_browser`）本机编译不了，要靠 CI 的 Windows 任务。
+
+<a id="p3-measurements"></a>
+
+### P3 之后（本机 macOS arm64）
+
+| # | 基线 | P3 后实测 | 怎么测的 |
+|---|---|---|---|
+| M5 | 929 | 达标。`configure_desktop_tool_v2` 剩 35 行包装器；编排主线 `attempt` 58 行；事务文件 `tool_activation/configure.rs` 1493 生产行 | 9.1 的两条 `awk` |
+| M6 | `tool_activation.rs` 3894 | activation 部分达标：`tool_activation.rs` 881 生产行（测试约 2100 行）、`configure.rs` 1493。全仓库最大生产文件是 vendored 的 `proxy/providers/transform_codex_chat.rs`（2118），其次是 `account_v2.rs`（3180）与 `connection_recovery.rs`（1753），归 P4 | `module_graph.py` 的 `largest_files` |
+| M7 | 22 | 达标。`rg -n` 计 2 行：定义 1 行（`tool_activation/tokens.rs`）+ 唯一调用点（`configure.rs` 的 `Footprint::release`） | `rg -n 'delete_created_tokens' src-tauri/src` |
+| M11 | G1–G6 全部依赖相邻/整文件 | 达标（按修订目标）。G6 已删（换成 `handoff` 整表行为测试）；G1–G5 的接线断言改用 `function_body` 括号配对截取单个函数体，不再依赖函数相邻关系；逐字节清单扩到 12 个退出路径文件（含 `tool_activation/configure.rs`）。保留的文本守卫全部登记在 06 · 6.11：proxy sha256 清单、`only_the_bridges_reach_into_the_vendored_code`、`contracts/` fixtures、逐字节清单、锚定单函数的接线断言 | `cargo test --lib exit_restore`、06 · 6.11 对照 |
+| M4 | 30 个模块一个大环 | 持平：63 个模块、211 条边、最大环 5，分层违规 0、层间环 0、层内环 2 个（白名单内） | `check_module_boundaries.py`、`module_graph.py` |
+
+同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1007 个测试通过、4 个声明过的忽略（P3 新增：`mint_tokens` 三个、`Footprint::discard/release` 两个，以及 S2/S3 的 `prepare_catalog` 与 `handoff` 测试）。P3 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、Python 单测没有重跑。Windows 分支本机编译不了，要靠 CI 的 Windows 任务。

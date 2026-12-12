@@ -203,28 +203,20 @@ pub(crate) fn adapter(id: ToolId) -> &'static dyn ToolAdapter;  // 常量表分�
 - **纪律**：出现第 4 个必需项（常量或方法）之前必须先写 ADR。LiteLLM 的 36 钩子基类就是这样长出来的。
 - `ToolSpec` 同理：新增字段必须对应一个已经存在的重复点，否则不加。
 
-## 6.5 接入编排：计划与补偿
+## 6.5 接入编排：具名阶段与统一收回
 
-```rust
-// activation/plan.rs
-pub(crate) struct ActivationPlan { pub(crate) tool: ToolId, pub(crate) steps: Vec<PlanStep> }
+> 本节最初写的是「纯函数 `build_plan` + 执行器逆序 undo」。P3 落地前改定为下面这套更轻的结构，理由见 [ADR-0006](adr/0006-activation-plan-and-compensation.md) 的补记：步骤之间要传的东西（leases、日志、凭据、安装、取消信号）很杂，闭包步骤对象得为此发明一整套上下文类型，换来的只是「顺序能打印出来」——而顺序在一条从上往下的主线函数里同样读得出来。下面的内容是已落地的现状（P3，07 · 7.4）。
 
-pub(crate) struct PlanStep {
-    pub(crate) name: &'static str,      // 进度事件与日志里的阶段名
-    pub(crate) checkpoint: bool,        // 此步之前允许取消
-    run: StepFn,                        // 执行
-    undo: Option<StepFn>,              // 补偿，失败时逆序执行
-}
-```
+`configure_desktop_tool_v2` 只剩约 35 行包装器（校验请求、登记取消句柄、组装 `Runtimes`）；事务本体在 `tool_activation/configure.rs`：
 
-- `build_plan(request, snapshot)` 是**纯函数**：只读输入，产出步骤序列。chezmoi 的启示是「预览与应用走同一条路」：计划在执行前可以被完整测试（步骤顺序、每步的 undo、checkpoint 位置）。
-- 执行器 `run(plan)` 顺序执行；失败时对已完成步骤**逆序**执行 undo。今天 22 处 `delete_created_tokens` 变成「铸令牌」这一步的 undo，只写一次。
-- **不变量从文本守卫变成计划结构断言**（测试直接检查 plan）：
-  1. `recovery.begin` 步骤排在任何 commit 步骤之前（先记日志再写文件）。
-  2. `store_credentials` 与 `commit` 之间没有任何 `checkpoint: true` 的步骤边界（发布凭据到提交文件之间不可取消）。
-  3. 每个写第三方文件的步骤都带 undo；不带 undo 的步骤必须在构造处写明理由。
-- IPC 名称与语义不变：命令仍叫 `configure_desktop_tool_v2`，前端无感。
-- 与 `FileTransaction` 的分工：FileTransaction 保单文件原子性（快照、CAS、原子写、读回、回滚）；Plan 保跨步骤的顺序、取消点和补偿。执行器在跑每步前重新校验前置（FileTransaction 的 CAS 已提供一半）。
+- `run → attempt` 一条主线：准入（拿锁、`finish_interrupted` 先处理上次没做完的接入）→ `authenticate`（会话、型号、旧凭据快照）→ `stage`（`mint_tokens` 铸令牌、prepare、`begin_journal` 记 pending 日志、`take_over_existing` 接管登录态与 Codex 历史）→ `apply`（`publish` 提交、`start_local_adapter` 起转发、重开应用、finish 日志）→ `deliver`（打开应用、后台退旧令牌）。
+- 收回只有一个实现：`Footprint` 边做边记，提交前停下走 `Footprint::discard`，提交后失败走 `roll_back`（先还原文件、Codex 历史、凭据、登录态、转发）再汇到同一个 `Footprint::release`——删本次铸的令牌，**最后**撤日志。`delete_created_tokens` 只有这一个调用点。
+- 三条不变量由类型和签名保证，不靠文本守卫：
+  1. `publish` 必须传入 pending 日志的 `Record`：拿不到日志就调不了它（先记日志再写文件）。
+  2. `publish` 是同步函数：发布凭据到提交文件之间没有 `await`，不存在取消点。
+  3. 提交后还原失败是 fail-closed：停在那一步，令牌与 pending 日志保留，`finish_interrupted` 会在下一次接入先处理它，用户也能点「还原」重试。
+- 可测性：需要 Tauri handle、钥匙串、真网络的部分留在阶段函数里；判定与收回抽成可注入的函数——`mint_tokens`、`surviving_bindings`、`needs_claude_login_consent`、`Footprint::discard/release`——用 `FakeTokens` 和临时目录 `Store::at` 直接测。
+- IPC 名称与语义不变，前端无感；`FileTransaction` 继续保单文件原子性（快照、CAS、原子写、读回、回滚），编排保跨步骤的顺序、取消点和收回。
 
 ## 6.6 还原：所有权即数据
 
@@ -304,8 +296,8 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 | 现守卫 | 替代 | 时机 |
 |---|---|---|
 | `run-rust-tests.py` 按完整模块路径点名测试 | 改按**唯一测试函数名**点名（脚本断言名单内无重名）；模块怎么搬都不红 CI | P0（PR-0.5） |
-| `exit_restore.rs` G1–G5（含 8 文件逐字节相等的源码断言） | 计划结构断言（6.5 的三条）+ FakeAdapter 端到端：假适配器记录调用序列，断言退出路径调了 `restore`、更新路径只调 `drain` 不调 `restore` | P3（PR-3.4） |
-| `terminal_launch.rs` G6（函数相邻性断言） | 行为测试：`Script` 假 CLI 跑真实启动路径，断言命令行内容 | P3 |
+| `exit_restore.rs` G1–G5（退出接线断言 + 退出路径文件的逐字节清单） | **保留，但去邻接**（P3 落地时实测修正：这组守卫守的是退出接线，不是接入顺序）。接线断言只锚定单个函数体：`function_body` 按括号配对截取 `drain_desktop_runtimes`（不调 `restore_connection`）和 `quit_for_exit_restore`（只走 `blocking_normal_quit`），加上两条整文件存在性断言（更新器不碰 `begin_user_shutdown`、关窗路径传 `true`）。逐字节清单扩到 12 个文件，继续让「旧测试二进制冒充新代码」失败 | 已完成（P3） |
+| `terminal_launch.rs` G6（函数相邻性断言） | 已删，换成 `handoff` 整表的行为测试：逐个工具断言打开入口走 `open_configured_adapter` 的统一分派 | 已完成（P3） |
 | `proxy::tests::vendored_files_are_unmodified`（sha256 清单） | **保留**原样，留在 `src/proxy/mod.rs`（crate 拆分推迟） | — |
 | `only_the_bridges_reach_into_the_vendored_code` | **保留**原样。即使将来拆 crate，编译器也只管得到 crate 级的依赖，「只许两个文件」仍要靠它 | — |
 | `contracts/desktop-bootstrap/*.json` 的 `include_str!` fixtures | 保留原样（路径不动） | — |
@@ -358,7 +350,7 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 
 1. **注册表可能长成上帝对象。** `ToolSpec` 现在规划了 8 个字段，每个「顺手」字段都在朝 LiteLLM 的 36 钩子基类滑。对策：字段必须对应一个已存在的重复点（6.4 的纪律）；到第 12 个字段或第 4 个必需 trait 项时强制 ADR 复审，宁可让 spec 保持贫血。
 2. **所有权声明可能说谎。** `prepare ⊆ ownership` 守卫只能证明「没写没声明的键」，证明不了「声明都是真的」。声明过宽的实际影响是 `still_ours` 误判和 residue 误清理。对策：每个工具一组 still_ours fixture（覆盖「我们写的」「用户改过的」「别人的」三种输入）；声明清单在 PR 评审里逐键过。
-3. **计划/补偿重构是全案风险最高的一步。** 把 22 个回滚分支统一成逆序 undo，「等价」只能被测试逼近，不能被证明。对策：P3 切成三个 PR，每段先加特征测试（`FakeTokens` + `Script` 假 CLI 走完整接入/失败路径）再动代码；G1–G5 的文本守卫**最后**删（PR-3.4），删之前新旧断言并存。
+3. **接入编排重构是全案风险最高的一步。** 把 22 个回滚分支归一到 `Footprint::release`，「等价」只能被测试逼近，不能被证明。P3 的实际对策：切成五个小段提交，每段先验证（fmt/clippy/全量测试 + `exit_restore` 守卫）再合；收回的两条新路径（`discard`、`release`）和铸令牌循环各配了行为测试；G1–G5 实测后发现守的是退出接线，保留并去邻接，没有删。整条命令的端到端演练（FakeTokens + Script 假 CLI 走完整接入/失败路径）仍未做，是残留风险。
 4. **导入扫描是君子协定。** 绕过它只要一行 `use`，编译器不拦。对策：棘轮 + 评审；真挡不住就触发 6.13 升级到编译器边界。这是这个方案已知最弱的一环。
 5. **目录大挪移的收益可能被高估。** 注册表、计划、管线三笔大收益都不依赖挪目录。挪目录的价值是让 6.2 的矩阵可表达、让边界测试可写。对策：P2 只拆环 + 建目录骨架，物理搬运分散在 P3–P7 顺手做，**不做一次性大 PR**。
 6. **P6 可能永远不做。** 第二类站点不出现，那两个 trait 就是纯成本。对策：P6 标可选，P5 的窄接口已经把最疼的依赖（桥接直捅 account_v2）收住。

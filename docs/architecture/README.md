@@ -41,7 +41,7 @@
 | [08-risks.md](08-risks.md) | 兼容性、安全、性能、迁移风险及对策 | 评审者 |
 | [09-acceptance-criteria.md](09-acceptance-criteria.md) | 可量化的验收指标、基线和测量方法 | 评审者 |
 | [10-open-questions.md](10-open-questions.md) | 待决问题和本设计依赖的假设 | 维护者 |
-| [adr/](adr/) | 架构决策记录（MADR 格式），目前都是「提议」状态 | 所有人 |
+| [adr/](adr/) | 架构决策记录（MADR 格式），状态逐篇见文首 | 所有人 |
 | [tools/module_graph.py](tools/module_graph.py) | 只读度量脚本：模块数、依赖边、依赖环、文件规模 | 验收时 |
 
 ## 证据约定

@@ -168,16 +168,39 @@ mod tests {
         assert!(kept);
         assert_eq!(preserved.unwrap(), user_model);
     }
+    /// 从 `marker` 开始截取整个函数体：按括号配对找到配平的右括号。
+    ///
+    /// 守卫要锚定单个函数，不能靠「下一个函数恰好排在它后面」来划界 —— 函数
+    /// 换个顺序、邻居改个名字，邻接截取就静默截错甚至变绿灯。括号配不上就
+    /// panic：守卫失效必须巨响。
+    fn function_body<'a>(source: &'a str, marker: &str) -> &'a str {
+        let start = source
+            .find(marker)
+            .unwrap_or_else(|| panic!("source guard marker not found: {marker}"));
+        let rest = &source[start..];
+        let open = rest
+            .find('{')
+            .unwrap_or_else(|| panic!("source guard found no body: {marker}"));
+        let mut depth = 0usize;
+        for (offset, byte) in rest.bytes().enumerate().skip(open) {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &rest[..=offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("source guard found unbalanced braces: {marker}");
+    }
+
     #[test]
     fn exit_restore_updater_and_native_windows_entries_remain_distinct() {
         let lib = include_str!("lib.rs");
-        let drain = lib
-            .split("pub(crate) async fn drain_desktop_runtimes")
-            .nth(1)
-            .unwrap()
-            .split("async fn wait_desktop_operations")
-            .next()
-            .unwrap();
+        let drain = function_body(lib, "pub(crate) async fn drain_desktop_runtimes");
         assert!(!drain.contains("restore_connection"));
         assert!(drain.contains("stop_registered"));
         let updater = include_str!("app_update.rs");
@@ -185,13 +208,7 @@ mod tests {
         assert!(!updater.contains("begin_user_shutdown"));
         assert!(lib.contains("begin_user_shutdown(window.app_handle().clone(), true)"));
         let lifecycle = include_str!("tool_adapters/desktop_lifecycle.rs");
-        let normal = lifecycle
-            .split("pub(crate) async fn quit_for_exit_restore")
-            .nth(1)
-            .unwrap()
-            .split("/// Close the exact")
-            .next()
-            .unwrap();
+        let normal = function_body(lifecycle, "pub(crate) async fn quit_for_exit_restore");
         assert!(!normal.contains("blocking_force_quit("));
         assert!(normal.contains("blocking_normal_quit"));
     }

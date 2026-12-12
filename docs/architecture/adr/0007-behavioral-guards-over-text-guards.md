@@ -1,8 +1,8 @@
 # ADR-0007：守卫从源码文本迁移到行为与结构测试
 
-- 状态：提议
-- 日期：2026-12
-- 决策人：维护者（待批准）
+- 状态：已接受（G6 部分落地；G1–G5 按补记改道，P3）
+- 日期：2026-12（补记于 P3 落地时）
+- 决策人：维护者
 
 ## 背景
 
@@ -12,7 +12,7 @@
 
 1. 顺序永远是「先加行为/结构测试进 CI，后删文本守卫」，不允许空窗（[06](../06-target-architecture.md) §6.11）。
 2. `run-rust-tests.py` 改按唯一测试函数名点名（P0，PR-0.5）；名单内重名即失败。
-3. 事务顺序类守卫（G1–G5）→ 计划结构断言 + FakeAdapter 调用序列断言（P3）；启动命令行类（G6）→ `Script` 假 CLI 行为测试（P3）。
+3. 事务顺序类守卫（G1–G5）→ 计划结构断言 + FakeAdapter 调用序列断言（P3）；启动命令行类（G6）→ `Script` 假 CLI 行为测试（P3）。（落地结果见文末补记：G1–G5 没有删。）
 4. **保留**的文本类守卫：vendored proxy 的 sha256 清单（它守的就是字节；PR-2.4 推迟，留在 `src/proxy/mod.rs`）；`contracts/` 的 `include_str!` fixtures。
 5. 新增结构守卫：导入扫描（ADR-0002 的边界矩阵）、`prepare ⊆ ownership`（ADR-0005）、golden 对齐（ADR-0003/0004）。
 
@@ -28,3 +28,12 @@
 ## 合规验证
 
 [09](../09-acceptance-criteria.md) M11 = 0（sha256 与 fixtures 除外）；`cargo test --lib exit_restore` 全绿贯穿 P3；每个被删守卫在 06 · 6.11 表格有登记的行为替身。
+
+## 补记：P3 落地时的实测修正
+
+- **G1–G5 守的不是接入顺序。** 拆开看，它们断言的是退出接线：`drain_desktop_runtimes` 不调 `restore_connection`、更新器只走 drain 不走 `begin_user_shutdown`、关窗路径传 `true`、exit restore 只用 `blocking_normal_quit`。接入顺序的正确性由 ADR-0006 的签名保证 + `mint_tokens`/`Footprint` 行为测试承担，不需要这组守卫。因此 G1–G5 **保留**，但做两处修正：
+  1. 邻接截取（靠「下一个函数恰好排在后面」划界）改为 `function_body` 按括号配对截取单个函数体；整文件断言只保留两条「存在性」断言（它们本来就该是全文件属性）。
+  2. 逐字节清单从 8 个文件扩到 12 个（接入编排搬进 `tool_activation/` 后，退出路径经过的文件全部纳入），继续让「旧测试二进制冒充新代码」失败。
+- **G6 按原计划删除**，替身是 `handoff` 整表的行为测试（逐个工具断言打开入口走 `open_configured_adapter` 的统一分派）。
+- **M11 目标相应修订**：从「文本守卫清零（sha256/fixtures 除外）」改为「依赖相邻关系或整文件匹配的文本守卫清零；保留的文本守卫必须锚定单个函数体并登记在 [06](../06-target-architecture.md) · 6.11」。修订的理由：退出接线这类「两个入口永不许汇合」的属性，行为测试要写就得同时驱动更新器和用户退出两条真路径，成本远高于一个锚定单函数的断言；真正有害的不是「检查文本」，而是「文本一变排版就静默失效」。
+- 合规验证按修订后的目标执行：M11 达标（[09](../09-acceptance-criteria.md) · 9.5 P3 实测）；`cargo test --lib exit_restore` 全绿贯穿 P3。
