@@ -104,6 +104,8 @@ src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_d
   src/tool_adapters/     每个应用一份适配器，外加 common.rs（事务写入）、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs
   src/proxy/             从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
   src/*_bridge.rs        本地转发（claude/codex_responses/opencode/cline/hermes/openclaw，以及 local_bridge 骨架）
+  src/local_bridge/pipeline.rs  Claude/Codex/OpenCode 三座桥共用的转发步骤（读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
+  src/upstream_auth.rs   桥给站点请求贴设备凭据的唯一入口（桥不许直接 import account_v2）
   src/connection_recovery.rs  加密的原配置备份、三方合并还原
   src/tool_activation.rs      「接入一个应用」的完整事务（约 5700 行）
   src/account_v2.rs            站点账户登录、会话、公告、钱包
@@ -270,7 +272,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 4. **先记日志再写文件**：`recovery.begin` 必须在提交配置之前。
 5. **还原只撤我们写的**：用户之后改过的值、自己加的设置、删掉的文件都要尊重。
 6. **渲染进程永远不传路径或进程**：安装位置用不透明 ID（`i{16 hex}`）表示；手动位置只能来自原生文件选择器；runtime 停止靠注册的闭包，不接受 IPC 传来的 PID 或进程名。
-7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发校验本地令牌时用常数时间比较（`codex_bridge::secure_equal`）。
+7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发校验本地令牌时用常数时间比较（`codex_bridge::secure_equal`），所有端点（含 `/v1/models`）都要出示本地令牌。
 8. **上游请求不重试**，因为会重复计费。唯一的例外是 Claude 转发在上下文溢出时重试一次。
 9. **站点信任**：第一次连接某个站点，必须由用户在应用里点「信任并继续」。网页触发的 `yeschoy://connect` 不能静默完成登录。内置可信站点只有 `https://yeschoy.com` 和 `https://ai.yeschoy.io`。站点地址必须是 HTTPS，不能是 IP 字面量（`station_origin::connect_origin_is_acceptable`，`connect/stationConnectPage.ts` 里有一份对应实现）。
 10. **出错就关闭（fail closed）**：社区版没有内置公钥时直接禁用更新器，**不跳过签名校验**；发行渠道只在编译期决定，不从登录态或 IPC 推断。

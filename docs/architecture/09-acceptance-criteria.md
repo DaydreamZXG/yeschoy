@@ -14,7 +14,7 @@
 | M6 | 最大单文件生产行数 | `tool_activation.rs` 3894 | 单文件 < 1500 | P3/P4 | `module_graph.py` 的 `largest_files` |
 | M7 | `delete_created_tokens` 调用点 | 22 | 1（`Footprint::release`） | P3 | `rg -n 'delete_created_tokens' src-tauri/src`：定义 1 行 + 调用点 1 行 |
 | M8 | `connection_recovery` 里的工具专属规则 | 约 50 条 / 21 处 | 0（引擎生产代码里没有应用名、slug、`tool_adapters::<应用>` 引用；规则在各适配器文件的 `impl ToolRecovery`，不另建 `restore.rs`，见 ADR-0005） | P4 | 9.4 的 M8 命令：去掉测试模块和注释行后无命中；再加往返守卫逐应用实测 |
-| M9 | 转发请求管线实现份数 | 3 | 1 | P5 | 代码评审 + 同请求 fixture 三路由一致性测试 |
+| M9 | 转发请求管线样板实现份数 | 3（五个文件里 28 行命中） | 1（桥文件里 0 行命中，实现只在 `local_bridge/pipeline.rs`） | P5 | 9.4 的 M9 命令（去掉测试模块后无命中）+ 三桥一致性契约测试 `local_bridge/tests.rs` |
 | M10 | IPC 漂移：未调用命令数 / mockIpc 缺 stub 数 | 12 / 8 | 0 / 0（豁免显式记录在 golden） | P0 | golden 对齐测试（Rust 侧 + 前端扫描 + mockIpc 三件） |
 | M11 | 依赖相邻关系或整文件匹配的文本守卫 | G1–G6 全部依赖相邻/整文件 | 0。保留的文本守卫必须锚定单个函数体并登记在 06 · 6.11；sha256 清单、退出路径逐字节清单、契约 fixtures 显式保留 | P3/P4 | 守卫清单对照（06 · 6.11 表格逐项核销） |
 | M12 | 测试写真实 HOME 的已知点 | 1（`device_scope`） | 0 | P0 | D4 修复 + 隔离棘轮测试 |
@@ -29,7 +29,7 @@
 - **P2**：M4 达标（跨层环 0）；`--locked --offline` 冒烟通过；M15 达标。
 - **P3**：M5、M7、M11 达标；M6 的 activation 部分达标（`tool_activation.rs` 与 `configure.rs` 各 < 1500 生产行，全仓库最大文件归 P4）；`cargo test --lib exit_restore` 全绿。
 - **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal 格式仍可读（`.sealed` 格式没动，既有的旧格式测试保持绿，没有新建旧版本 fixture：真实旧版本落盘样本取不到，见 07 · PR-4.3）。
-- **P5**：M9 = 1；D9 关闭（含真实 Claude Desktop 手工验证记录）；T8 脚本绿。
+- **P5**：M9 达标；三桥一致性契约测试进 CI；D9 代码已改，**关闭还要真实 Claude Desktop 的手工验证记录（macOS + Windows，08 · R3），这一条没有完成，所以 D9 不算关闭**；T8 脚本绿。
 - **P7**：`rg '@tauri-apps/api/core' src/kaifan` 为 0；`Join.tsx` < 500 行；短类名棘轮生效。
 - **每阶段**：挑 3 条用户路径手工 QA（uxaudit 场景 + 至少一条真机路径：接入、还原、更新）。
 
@@ -60,6 +60,11 @@ for f in src-tauri/src/connection_recovery.rs src-tauri/src/connection_recovery/
   | rg -n -i 'claude_code|claude_desktop|codex_desktop|opencode|cline|hermes|openclaw|dsh_(web|desktop)|workbuddy|cursorpp|zcode|"pi"|tool_adapters::(claude|codex|cline|cursor|dsh|hermes|openclaw|opencode|pi|workbuddy|zcode)|野菜API' \
   | rg -v '^[0-9]+:\s*//'   # 退出码 1 = 没有命中
 
+# M9：转发样板（五个文件的生产代码；退出码 1 = 没有命中。放到 9c024f3 上有 28 行命中，证明它测得出来）
+PAT='MAX_REQUEST_BODY_BYTES|to_bytes\(request|credential\.resolve_model\(|bearer_auth\(|upstream_auth::attach|events\.send\(|fn locally_authorized|fn app_headers|fn with_app_headers|fn session_mark'
+strip() { awk '/^#\[cfg\(test\)\]$/{getline n; if (n ~ /^mod tests/) exit; print; print n; next} {print}'; }
+for f in claude_bridge claude_chat_bridge codex_responses_bridge opencode_bridge local_bridge; do strip < src-tauri/src/$f.rs; done | rg -n "$PAT"
+
 # IPC 对齐（P0 之后由测试承担，不再手工数）
 python3 scripts/ci/run-rust-tests.py                    # 名单与忽略集
 cargo test --lib ipc_contract                            # golden 对齐（P0 落地后）
@@ -82,7 +87,7 @@ pnpm exec vitest run src/configuration/toolRegistry.test.ts src/model-profiles/l
 | M7 | 22 | 22 | `rg -c` 计 24 行：定义 1 行、`configure_desktop_tool_v2` 内 22 处、`restore_after_failure` 内 1 处。基线的 22 指函数内的调用点 |
 | M10 | 12 / 8 | 0 / 0：golden 共 46 条，34 条 active，12 条 exempted 且都写了理由；mockIpc 缺 stub 0 | `cargo test --lib ipc_contract`、`pnpm exec vitest run src/dev/ipcContract.test.ts` |
 | M12 | 1 | 0 | D4 修复和 `device_scope_at` 的测试；真实 `~/.yeschoy/device-id` 未被改动 |
-| M13 | D1–D12 | D1–D8、D11、D12 已修（D1 于 P3 之后关闭，见 03 · D1 的处理行）；D9 归 P5；D10 传输层已修（net_route、拒重定向、主机核对、哈希等值），内容签名待 10 决定 | 07 · 7.1 状态列 |
+| M13 | D1–D12 | D1–D8、D11、D12 已修（D1 于 P3 之后关闭，见 03 · D1 的处理行）；D9 代码已改、待真机验证（P5 之后）；D10 传输层已修（net_route、拒重定向、主机核对、哈希等值），内容签名待 10 决定 | 07 · 7.1 状态列 |
 | M14 | > 15 | `AGENTS.md` §13「文档与代码不一致」原有 8 条，其中 4 条文档类已修。剩下 4 条是代码或仓库卫生问题（`download/yeschoyDownload.ts`、两个疑似废弃的脚本、`tests/work_packages/`、未使用的依赖），改文档解决不了，仍留在 §13 | 逐条对照 |
 | M15 | 记录于 P0 | 基线：`cb453d2` 的 CI 运行共 4 分 42 秒，其中 Windows 原生 4 分 32 秒、macOS 原生 3 分 01 秒、前端 51 秒。同一天 main 上另两次运行：Windows 5 分 03 秒～7 分 47 秒，macOS 2 分 06 秒～3 分 02 秒。P0 之后的时长要推送后才能测 | `gh run view <id> --json jobs` |
 
@@ -148,3 +153,21 @@ P3 之后补了后半段演练（07 · PR-3.5）：`configure.rs` 加 6 个测�
 覆盖补洞：搬完后给 53 处 `ToolRecovery` 实现逐个埋点（每个实现第一行往临时文件追加一行，不改行为），跑全量，看哪些被任何一条测试走到。第一次 42 / 53：5 个应用的 `legacy_clean`（Cursor++、OpenCode、Pi、ZCode、DSH 网页版）、Pi 与 DSH 网页版的 `outdated_gateway`、DSH 两个的 `may_have_been_moved_away`、DSH 桌面版的 `without_imported_copy`、Claude Desktop 的 `legacy_claims_mode` 没人走到，也就是这些规则搬家前后都没有测试守着。补了 7 条经引擎入口的测试（`pi_/opencode_/dsh_legacy_clean_*`、`zcode_and_cursorpp_legacy_clean_*`、`the_retired_15730_gateway_*`、`a_legacy_claude_desktop_connection_*`、`a_settings_file_dsh_moved_away_*`），再埋点跑一次 53 / 53。这 7 条测试**原样放回搬移前的 `ba703ed`（规则还在引擎里的那一版）上跑，全部通过**：断言写的是旧行为，新代码通过说明搬移没有改动这些规则。埋点用的是一次性脚本，没有进仓库。
 
 同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1028 个测试通过、4 个声明过的忽略（P3 之后是 1017；P4 新增 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`、`zcode_restore_takes_ours_out_after_zcode_rewrote_them`、`every_tool_tells_its_own_files_from_changed_ones`、`dsh_and_zcode_refresh_stale_capabilities_through_the_engine` 与上面 7 条）。P4 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、Python 单测没有重跑。**没验证**：Windows 分支本机编译不了，往返守卫只在 unix 上跑，要靠推送后 CI 的 Windows 任务；`ToolRecovery` 对真实旧版本落盘的 journal 没有样本可测。
+
+<a id="p5-measurements"></a>
+
+### P5 之后（本机 macOS arm64）
+
+| # | 基线 | P5 后实测 | 怎么测的 |
+|---|---|---|---|
+| M9 | 28 行命中 | 达标。五个文件（`claude_bridge`、`claude_chat_bridge`、`codex_responses_bridge`、`opencode_bridge`、`local_bridge`）生产代码里 0 行命中，退出码 1；同一条命令在重构前的 `9c024f3` 上命中 28 行，其中 `local_bridge.rs` 里有 4 个函数定义。这些实现现在只在 `local_bridge/pipeline.rs`（309 行）；`local_bridge.rs` 从 422 行（测试已搬到 `tests.rs` 之后的 `9c024f3`）降到 268 行，只剩运行时骨架 | 9.4 的 M9 命令 |
+| M4 | 30 个模块一个大环 | 持平：64 个模块（比 P4 多的一个是 `upstream_auth`）、层间环 0、分层违规 0、层内环 2。`bridges → station` 只许 `upstream_auth`：把桥改回直调 `account_v2` 会得到 violations=1（变异验证） | `check_module_boundaries.py`；`python3 -B -m unittest scripts.ci.test_check_module_boundaries` |
+| D9 | 本机任何进程都能读 Claude 桥的模型清单 | **代码已改，真机未验证。** Claude 桥 `/v1/models` 与 `/v1/messages` 同一道门；契约测试对 Claude 与 OpenCode 各跑：无凭据、错令牌、站点 key、错 `x-api-key` 全部 401 且不泄露型号，Bearer 与 `x-api-key` 两种本地令牌都 200 且响应里没有任何 key；变异（去掉 Claude 的检查）让该测试在 "claude: no credential" 处变红 | `cargo test --lib local_bridge::tests::the_model_list` |
+
+同一次检查里的测试结果：`cargo fmt`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1038 个测试通过、4 个声明过的忽略（P4 之后是 1028；P5 新增 10 个：三桥契约测试 6 个（模型清单那条只对有该端点的两座桥跑）、`credential_for` 与会话标记的管线测试 2 个、`upstream_auth` 2 个，管线搬家时 `local_bridge` 里原有的测试保留）；T8 安全回归脚本通过。
+
+**管线重构的变异验证**（每次改一处、跑契约测试、还原并确认 `git status` 干净）：`relay` 对所有答复都报验证、`credential_for` 越权时回落到默认 key、`post_upstream` 发错 key，三种都被契约测试抓到；先于重构做的三种（OpenCode 用默认 key、Codex 漏贴站点凭据、Claude 越权回落）也各自让对应测试变红。
+
+**D9 的静态证据（不是真机验证）。** 本机装有 Claude Desktop 4.29.0。检索它的 `app.asar`，模型发现函数 `opn(baseUrl, bearer, authScheme, headers)` 对 `GET ${base}/v1/models?limit=1000` 的做法是：auth scheme 是 `x-api-key` 就发 `x-api-key`，否则发 `Authorization: Bearer <key>`，并带 `anthropic-version`；key 是 profile 里写的 `inferenceGatewayApiKey`，也就是我们写进去的本地令牌，scheme 默认 bearer。所以预期两种写法都过得了新的门。这是读代码的结论：**没有**在真机上接入、重启 Claude Desktop、看模型列表是否照常出现。万一 Desktop 发现模型时不带凭据，桥会记一行 `claude_bridge stage=model_discovery_unauthorized surface=desktop`，从 `~/.yeschoy/logs/yeschoy.log` 就能看出来。
+
+**没验证**：Claude Desktop 真机（macOS、Windows）；Windows 分支本机编译不了，要靠推送后 CI 的 Windows 任务；M15（CI 时长）要推送后才能测。P5 没改前端、`connect/` 和 deploy 脚本，前端测试、Python 单测没有重跑。

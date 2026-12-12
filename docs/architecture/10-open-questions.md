@@ -5,7 +5,7 @@
 | # | 问题 | 为什么重要 | 建议与依据 | 谁来定 |
 |---|---|---|---|---|
 | Q1 | 未来 1–2 年还会以什么频率新增/修改工具？ | 决定 P3–P5 的投入是否划算；若明确「不再加工具」，[05](05-candidate-architectures.md) 的方案 A（原地加固）就够 | 近 82 个提交新增了 2 个工具、多轮大改（ZCode、Linux ZCode、目录刷新），暂无减速迹象；先按 B 走，P0–P2 无论如何都值得 | 维护者 |
-| Q2 | 会不会出现第二类站点，或「纯直连、无站点」版本？ | 决定 P6 做不做；没有第二实现，trait 是纯成本 | 不预做；P5 的窄接口先收住桥接对 `account_v2` 的直捅 | 维护者 |
+| Q2 | 会不会出现第二类站点，或「纯直连、无站点」版本？ | 决定 P6 做不做；没有第二实现，trait 是纯成本 | 不预做；P5 的窄接口（`upstream_auth`）已经收住桥接对 `account_v2` 的直捅 | 维护者 |
 | Q3 | 远程模型目录的信任模型（D10） | 拿到目录主机控制权的人仍能推一份「哈希自洽」的目录，触发改写第三方配置 | ~~起步：改走 `net_route`、拒绝重定向、主机白名单~~（已做，见 03 · D10 处理行）；目标：用 minisign 签目录，复用更新器的公钥体系 | 维护者 |
 | Q4 | official/partner 渠道代码删不删？`build.rs` 的授权页来源限制放不放开（S13）？ | 影响 OSS 分叉的可构建性与安全边界 | 维持 fail-closed 原则；若放开，限制改成「编译期显式声明 + 文档警示」而不是任意值 | 维护者 |
 | Q5 | 要不要意图日志与崩溃后向前完成（cc-switch `mode/operation` 的做法）？ | 当前崩溃语义是「下次启动还原」（安全方向）；向前完成能少打扰用户但复杂 | P3/P4 稳定后再议；出现「崩溃后要求用户手动清理」的真实反馈再上 | 维护者 |
@@ -14,6 +14,8 @@
 | Q8 | 治理：`AGENTS.md` 入库？CODEOWNERS 扩充？维护者备份（bus factor 1，R13）？ | 单人项目的连续性 | `AGENTS.md` 已入库（删 `.gitignore` 一行，本地 main 未推送）；CODEOWNERS 扩充与维护者备份仍建议做 | 维护者 |
 | Q9 | 发布门禁（`release.yml` gate）要不要补 clippy 和 Rust 测试？ | 当前 gate 只到 fmt；发布质量靠 PR CI 间接保证 | 建议补：两步脚本各一行，成本极低 | 维护者 |
 | Q10 | 型号查找的两处大小写分歧要不要对齐？（`contracts/model-lookup.vectors.json` 里写了 `rust`/`ts` 两个答案的两条） | `Claude-Sonnet-4-6`：Rust 的 profile 对 `claude-` 开头的 id 只认官方写法（`7ecca46` 起），TS 不分大小写，界面会标注能力，写进 Claude 配置的那侧不认。`Gemini-3.7-Flash-HIGH`：TS 拆档位后缀不分大小写（`profile.test.ts` 有专门用例），Rust 的 `split_effort_suffix` 区分大小写，像是只修了一侧 | 第一条是有意的（写配置的那侧不猜），保持现状。第二条建议让 Rust 也不分大小写，但它影响写进第三方配置的能力族和路由，先确认 `split_effort_suffix` 区分大小写是不是故意的，再改，并同步改向量 | 维护者 |
+| Q11 | 转发运行时的持有方式要不要统一？今天 Claude Code、Claude Desktop、Codex 三座桥放在 Tauri `State`，OpenCode、Cline、Hermes、OpenClaw 四座各放一个 `OnceLock`（`global()`） | 两种写法并存，新增一座桥时要选一种；但统一要改启动恢复、`start_runtime`/`stop_helper_runtime` 和退出时的 `drain`，正是 `exit_restore.rs` 逐字节守着的路径 | P5 评估后**不做**（07 · 7.6）：没有已知缺陷对应它，用户可感知行为零变化，风险却落在最不该动的地方。出现「两种持有方式造成的 bug」或要新增第八座桥时再议 | 维护者 |
+| Q12 | **D9 的真机验证**：真实 Claude Desktop 在 macOS 和 Windows 上接入后，模型列表是否照常出现 | Claude 桥的 `/v1/models` 现在要本地令牌（3847f00）。静态检索 4.29.0 说明它发现模型时会带凭据，但没有真机验证；08 · R3 因此仍开着，D9 不算关闭 | 需要有 Claude Desktop 的人：接入一次，打开模型选择，确认列表有我们铸的路由别名；在 `~/.yeschoy/logs/yeschoy.log` 里搜 `model_discovery_unauthorized`，**没有**这一行才算过。macOS 与 Windows 各一次，结果记进 09 · 9.5 的 D9 行 | 维护者 |
 
 ## 10.2 本设计依赖的假设
 

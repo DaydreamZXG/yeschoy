@@ -90,11 +90,20 @@
 
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
-| PR-5.1 | 抽 `bridges/pipeline.rs`：先 Claude，再 Codex，再 OpenCode 兼容路由；同一请求 fixture 断言三路由输出一致 | 管线 1 份（M9） | 未开始 |
-| PR-5.2 | D9（`/v1/models` 鉴权，**先在真实接入的 Claude Desktop 上手工验证再合**）；验证事件语义统一；运行时归属统一 Tauri State | 手工 QA 记录；事件常量单一来源 | 未开始 |
-| PR-5.3 | `station::upstream_auth` 窄接口：桥接不再 import `account_v2::app_token`（6.2 唯一例外落地） | 导入扫描里例外显式化 | 未开始 |
+| PR-5.0 | **契约先行**：三座桥一致性契约测试（`local_bridge/tests.rs`，`surfaces()` 三桥参数表）。真起桥、真发 HTTP、对着桩站点各跑一遍：无令牌/错令牌 401 且站点收不到、型号越权 400 点名型号、放行请求带该型号自己的 key + 应用 UA/x-app + 站点设备凭据（应用同名头被顶掉）、本机令牌不出本机、成功发一次验证事件、站点答复（含 SSE、429）原样回、站点不可达 502 | 先在旧实现上通过，再动管线；变异验证（OpenCode 用默认 key、Codex 漏贴站点凭据、Claude 越权回落）各让对应测试变红 | 已完成（9c024f3） |
+| PR-5.1 | 转发管线：**放在 `local_bridge/pipeline.rs`**（原计划的 `bridges/pipeline.rs` 不建：P2 决定不搬目录，`local_bridge` 本来就是这几座桥共用的骨架）。共享步骤：`read_body`、`credential_for`（按型号挑 key；越权统一提示与日志）、`add_session_mark`、`post_upstream`（应用头 → `upstream_auth` → key）、`relay`（状态码与 content-type 原样、流式、成功才报验证事件）、`verified`，以及从 `local_bridge.rs` 搬来的 `app_headers`/`with_app_headers`/`session_mark`/`locally_authorized`。顺序按计划：Claude → Codex → OpenCode，Claude 的翻译路径（`claude_chat_bridge`）一并走管线 | 管线 1 份（M9，可复测命令见 09 · 9.4）；PR-5.0 的契约测试不改一个字就通过 | 已完成（0987afe） |
+| PR-5.2 | D9：Claude 桥 `/v1/models` 与 `/v1/messages` 同一道门；验证事件语义统一（只在 `pipeline::verified` 一处发，站点成功回答后才发）；运行时归属统一 Tauri State | 事件发送点 1 处；三桥契约测试里的模型清单鉴权用例；**真机验证记录** | **部分完成（3847f00 与 0987afe）**。D9 的代码和测试已落地；**真实 Claude Desktop 的手工验证没有做**（本次做不了），08 · R3 仍开着。事件语义统一在 PR-5.1 里完成。**运行时归属统一不做**，理由见下 |
+| PR-5.3 | `upstream_auth` 窄接口：桥接不再 import `account_v2::app_token`（6.2 唯一例外落地） | 导入扫描里例外显式化 | 已完成（08b260a）。`upstream_auth.rs` 是 station 层顶层模块，薄转调 `account_v2::app_token`；`check_module_boundaries.py` 的例外收窄为 `("bridges", "station"): ("upstream_auth",)`，变异验证（桥改回直调 `account_v2` → violations=1）通过 |
 
-**阶段退出**：M9 = 1；桥接 golden fixtures 进 CI；T8 安全回归脚本（P0 修好的）通过。
+**没并进管线的东西，以及为什么。** 管线只收**三座桥必须一样**的步骤；下面这些各协议自己的事留在各桥，并进去只会把差异藏起来：协议转换（Claude↔Chat、Codex Responses↔Chat，后者要经 vendored `proxy/`）、各桥自己的错误体形状（Anthropic `error`、OpenAI `error`、Codex 的）、Codex 门禁比别的桥松一格（多认写进它配置的那把受限中转 key，见 `codex_authorized`）、Claude Desktop 的请求头白名单、Claude 的上下文超限重试一次（唯一允许的重试，AGENTS.md §6.8）。
+
+**有一处用户可感知的行为变化，要写明。** Claude 桥的「首次使用已验证」事件原来在转发**之前**就发，现在站点**成功回答之后**才发，与另外两座桥和契约测试一致。站点回 401/429 或不可达时不再算「已验证」。
+
+**运行时归属统一 Tauri State：评估后不做。** 现状是两种持有方式：Claude Code、Claude Desktop、Codex 三个桥的运行时放在 Tauri `State`（`ClaudeCodeRuntimeState` 等，`lib.rs` 的 `manage`），OpenCode、Cline、Hermes、OpenClaw 四个共用 `LocalBridgeRuntime` 类型、各放一个 `OnceLock`（`global()`）。统一要改启动恢复、`start_runtime`/`stop_helper_runtime`、退出时的 `drain`，也就是被 `exit_restore.rs` 逐字节守着的那条路径；换来的只是写法一致，没有任何已知缺陷对应它，用户可感知行为零变化。成本和风险都落在最不该动的地方，收益只是整齐，所以记入 [10](10-open-questions.md) Q11，等真有「两种持有方式造成的 bug」再做。
+
+**阶段退出**：M9 = 1；桥接契约测试进 CI（`local_bridge/tests.rs`，随 `run-rust-tests.py` 跑）；T8 安全回归脚本通过；**D9 的真机验证未完成，所以 P5 不算完全关闭**。
+
+**P5 实际退出状态**：M9 达标（五个文件（四座桥加骨架 `local_bridge.rs`）的生产代码里，十个样板特征的 `rg` 命中 28 → 0；这些实现现在只在 `pipeline.rs` 里有）；`upstream_auth` 例外落地；D9 代码已改；T8 脚本通过；全量 1038 通过、4 个声明过的忽略（P4 退出时 1028）；`check_module_boundaries.py`：64 个模块（多出的是 `upstream_auth`）、违规 0、层间环 0、层内环 2。**未完成**：Claude Desktop 真机验证（macOS + Windows）、运行时归属统一（评估后不做）。实测见 09 · 9.5。
 
 ## 7.7 P6 站点边界（可选，约 2 人周）
 

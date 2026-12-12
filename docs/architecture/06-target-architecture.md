@@ -50,7 +50,7 @@ src-tauri/
 | proxy（vendored，`proxy`、`provider`） | 无；只有两个桥接文件可以引用（测试守着）。拆 crate 推迟，见 6.12 |
 | station | registry、platform、net、catalog |
 | credentials（`tool_credentials`） | registry、platform；station 只许 `station_origin::connect_origin_is_acceptable` |
-| bridges | registry、platform、net、catalog、proxy、credentials；station 只许 `account_v2::app_token`（唯一例外，见 6.8） |
+| bridges | registry、platform、net、catalog、proxy、credentials；station 只许 `upstream_auth`（唯一例外，见 6.8；P5 已落地，`check_module_boundaries.py` 的 `EXCEPTIONS`） |
 | tools | registry、platform、net、catalog、credentials、bridges |
 | recovery | registry、platform、catalog、credentials、bridges、tools |
 | install | registry、platform、net、catalog、station、credentials、tools |
@@ -92,7 +92,7 @@ src-tauri/
 
 说明：
 
-- **唯一例外**：`bridges → station::upstream_auth`（即今天的 `account_v2::app_token`，`opencode_bridge.rs:143`、`claude_bridge.rs:532`、`claude_chat_bridge.rs:101`、`codex_responses_bridge.rs:347` 都在调）。P5 先用窄接口包住，P6 才移除这个例外。
+- **唯一例外**：`bridges → station::upstream_auth`。**P5 已落地（08b260a）**：`upstream_auth.rs` 是 station 层的顶层模块，薄转调 `account_v2::app_token::{attach, is_reserved}`；五座桥（`claude_bridge`、`claude_chat_bridge`、`codex_responses_bridge`、`opencode_bridge`、`local_bridge`）都只经它贴站点设备凭据，不再 import `account_v2`。检查脚本里例外收窄为 `("bridges", "station"): ("upstream_auth",)`；把桥改回直调 `account_v2` 会得到 violations=1。P6 才移除这个例外。
 - **禁边举例**（研究时都存在）：platform → tools（`legacy`、`storage` 借用 `tool_adapters::user_home`）、station → activation（`account_finance` 借用 `tool_for_token_name`）、catalog → recovery（`model_catalog` 直接调还原）、bridges → tools 的适配器内部。catalog → recovery 在 PR-2.2 修掉，其余在 PR-2.1。
 - `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 platform，`native_shell` 归 app，命令挪进 `native_shell`（PR-2.3）。
 - 还剩的两个层内环在脚本里点名：station 层的 `account_v2`/`station_connect`/`station_connect_exchange`/`station_trust`（站点连接和账户会话互相要对方的类型，P6 站点边界再拆），tools 层的 `desktop_app_discovery`/`manual_locations`/`shell_environment`/`tool_adapters`/`tool_discovery`（检测、手动位置和适配器互相借函数，P3 的 PR-3.3 收分派时一起看）。
@@ -259,9 +259,10 @@ pub(crate) fn rules(tool: ToolId) -> &'static dyn ToolRecovery;  // 按 ToolId �
      → 回写响应 + 验证事件
 ```
 
-- 管线实现一份（`bridges/pipeline.rs`）；`claude_bridge`、`codex_responses_bridge`、`opencode_bridge` 三个路由的差异（监听路径、令牌来源、transport 选择、鉴权松紧）全部来自 `ToolSpec.bridge` 与管线参数。今天复制三份的请求样板（取凭据→校验→转发→写回）和三份型号范围检查收敛为一份。
-- `/v1/models` 也过鉴权（D9）。
-- 转发运行时归属统一为 Tauri `State`（去掉 `OnceLock` 全局双轨）；「桥起来了」和「收到过一次成功请求」两级验证事件的语义全桥一致。
+- **P5 实际做法**：共享步骤放在 `local_bridge/pipeline.rs`（`read_body`、`credential_for`、`add_session_mark`、`post_upstream`、`relay`、`verified`，加上 `app_headers`/`with_app_headers`/`session_mark`/`locally_authorized`），三座桥各自的函数只剩协议自己的部分。没有建 `bridges/pipeline.rs`（不搬目录），也没有让 `ToolSpec.bridge` 驱动管线参数：三座桥的差异（监听路径、令牌来源、协议转换、鉴权松紧、错误体形状）是各协议的事，写在各桥里比塞进一张参数表直观。协议转换、各桥的错误体形状、Codex 多认一把受限中转 key、Claude Desktop 的头白名单、Claude 的超限重试一次，都**没有**并进管线。
+- `/v1/models` 也过鉴权（D9）：Claude 桥已改（3847f00），**真机验证没做**，见 03 · D9、08 · R3。
+- 「桥起来了」和「收到过一次成功请求」两级验证事件的语义全桥一致：只在 `pipeline::verified` 一处发，站点成功回答后才发。
+- ~~转发运行时归属统一为 Tauri `State`（去掉 `OnceLock` 全局双轨）~~：评估后**不做**，理由见 07 · 7.6 和 10 · Q11。
 - `bridges → tools` 只允许碰注册表数据（令牌校验要用 `ToolCredential`），不允许调适配器内部（今天的 `local_bridge.rs:26-28` 只取 `AdapterFailure` 类型，照此收敛）。
 
 ## 6.8 站点边界（P6，可选）
@@ -270,7 +271,7 @@ pub(crate) fn rules(tool: ToolId) -> &'static dyn ToolRecovery;  // 按 ToolId �
 
 **P5 做的两步低风险准备**（不做完整解耦）：
 
-1. `app_token` 相关函数收进 `station::upstream_auth` 一个窄模块，桥接只 import 它（对应 6.2 的唯一例外）。
+1. `app_token` 相关函数收进 `upstream_auth` 一个窄模块，桥接只 import 它（对应 6.2 的唯一例外）。**已做（PR-5.3，08b260a）。**
 2. `neutral` 的翻译表加契约测试（输入输出 fixture），把 desktop-connect-v1 契约钉住。
 
 **P6 终态**（仅当 [10](10-open-questions.md) 的 Q2 出现第二类站点或纯直连版时才做）：
