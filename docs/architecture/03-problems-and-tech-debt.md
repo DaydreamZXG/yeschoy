@@ -126,6 +126,7 @@
   - JSONC 和 YAML 写回后注释会丢失。
   - 多个文件的还原不是原子的。
 - **影响。** 新增工具必须修改还原引擎。适配器改了常量，还原侧可能还在认旧值。
+- **处理（P4）。** `tool_adapters/recovery.rs` 的 `ToolRecovery`：14 个方法、53 处实现，都在各适配器文件里，引擎经按 `ToolId` 穷尽匹配的 `rules()` 问它们；`restore_bytes` 带工具 ID，不再嗅探。引擎生产代码里应用名为 0；`connection_recovery.rs` 生产 1753 → 773 行，另拆出 `merge.rs`（355）、`follow.rs`（198）。`"野菜API"` 等常量归适配器的具名常量。**没做**：`Ownership` 数据声明（第三份清单，会说谎）、新版本号的多文件 journal 条目（`Record` 本来就是一条覆盖全部文件，且还原先定计划、重试幂等）。**没解决**：JSONC/YAML 写回丢注释（按计划不在本轮）；多文件还原仍是逐个写、不是瞬间原子，靠记录保留 + 幂等重试收敛。往返守卫 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added` 兜底。见 ADR-0005、07 · 7.5。
 
 ### S5【中】30 个模块处在同一个依赖环里
 

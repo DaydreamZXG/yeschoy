@@ -13,7 +13,7 @@
 | M5 | `configure_desktop_tool_v2` 生产行数 | 929 | < 150 | P3 | `awk '/^pub async fn configure_desktop_tool_v2/,/^}$/' src-tauri/src/tool_activation.rs \| wc -l`（P3 后函数只剩包装器；编排主线另测 `awk '/^async fn attempt\(/,/^}$/' src-tauri/src/tool_activation/configure.rs \| wc -l`） |
 | M6 | 最大单文件生产行数 | `tool_activation.rs` 3894 | 单文件 < 1500 | P3/P4 | `module_graph.py` 的 `largest_files` |
 | M7 | `delete_created_tokens` 调用点 | 22 | 1（`Footprint::release`） | P3 | `rg -n 'delete_created_tokens' src-tauri/src`：定义 1 行 + 调用点 1 行 |
-| M8 | `connection_recovery` 里的工具专属规则 | 约 50 条 / 21 处 | 0（全在 `tools/adapters/*/restore.rs`） | P4 | `rg` + PR 清单逐工具核销 |
+| M8 | `connection_recovery` 里的工具专属规则 | 约 50 条 / 21 处 | 0（引擎生产代码里没有应用名、slug、`tool_adapters::<应用>` 引用；规则在各适配器文件的 `impl ToolRecovery`，不另建 `restore.rs`，见 ADR-0005） | P4 | 9.4 的 M8 命令：去掉测试模块和注释行后无命中；再加往返守卫逐应用实测 |
 | M9 | 转发请求管线实现份数 | 3 | 1 | P5 | 代码评审 + 同请求 fixture 三路由一致性测试 |
 | M10 | IPC 漂移：未调用命令数 / mockIpc 缺 stub 数 | 12 / 8 | 0 / 0（豁免显式记录在 golden） | P0 | golden 对齐测试（Rust 侧 + 前端扫描 + mockIpc 三件） |
 | M11 | 依赖相邻关系或整文件匹配的文本守卫 | G1–G6 全部依赖相邻/整文件 | 0。保留的文本守卫必须锚定单个函数体并登记在 06 · 6.11；sha256 清单、退出路径逐字节清单、契约 fixtures 显式保留 | P3/P4 | 守卫清单对照（06 · 6.11 表格逐项核销） |
@@ -28,7 +28,7 @@
 - **P1**：M2 = 0；M3 对齐测试绿；M1 的清单类子项（六列表、bundle id、token_code）清零。
 - **P2**：M4 达标（跨层环 0）；`--locked --offline` 冒烟通过；M15 达标。
 - **P3**：M5、M7、M11 达标；M6 的 activation 部分达标（`tool_activation.rs` 与 `configure.rs` 各 < 1500 生产行，全仓库最大文件归 P4）；`cargo test --lib exit_restore` 全绿。
-- **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal fixture 仍可还原。
+- **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal 格式仍可读（`.sealed` 格式没动，既有的旧格式测试保持绿，没有新建旧版本 fixture：真实旧版本落盘样本取不到，见 07 · PR-4.3）。
 - **P5**：M9 = 1；D9 关闭（含真实 Claude Desktop 手工验证记录）；T8 脚本绿。
 - **P7**：`rg '@tauri-apps/api/core' src/kaifan` 为 0；`Join.tsx` < 500 行；短类名棘轮生效。
 - **每阶段**：挑 3 条用户路径手工 QA（uxaudit 场景 + 至少一条真机路径：接入、还原、更新）。
@@ -54,6 +54,11 @@ rg -n '"claude_code"|"zcode"' src-tauri/src --glob '!proxy/**' --glob '!tools/**
 rg -n '&str; 13\]' src-tauri/src
 # 只算生产代码的 slug 字面量：看 module_graph.py 输出的 tool_literals；
 # 和别的版本比，先 git archive <rev> src-tauri/src 解到临时目录，再加 --src <目录>/src-tauri/src
+
+# M8：还原引擎生产代码里的应用名（去掉测试模块和注释行；退出码 1 = 无命中）
+for f in src-tauri/src/connection_recovery.rs src-tauri/src/connection_recovery/*.rs; do awk '/^#\[cfg\(test\)\]$/{getline n; if (n ~ /^mod tests/) exit; print; print n; next} {print}' "$f"; done \
+  | rg -n -i 'claude_code|claude_desktop|codex_desktop|opencode|cline|hermes|openclaw|dsh_(web|desktop)|workbuddy|cursorpp|zcode|"pi"|tool_adapters::(claude|codex|cline|cursor|dsh|hermes|openclaw|opencode|pi|workbuddy|zcode)|野菜API' \
+  | rg -v '^[0-9]+:\s*//'   # 退出码 1 = 没有命中
 
 # IPC 对齐（P0 之后由测试承担，不再手工数）
 python3 scripts/ci/run-rust-tests.py                    # 名单与忽略集
@@ -128,3 +133,18 @@ P2 退出条件里的 `--locked --offline` 冒烟：`cargo check --locked --offl
 同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1007 个测试通过、4 个声明过的忽略（P3 新增：`mint_tokens` 三个、`Footprint::discard/release` 两个，以及 S2/S3 的 `prepare_catalog` 与 `handoff` 测试）。P3 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、Python 单测没有重跑。Windows 分支本机编译不了，要靠 CI 的 Windows 任务。
 
 P3 之后补了后半段演练（07 · PR-3.5）：`configure.rs` 加 6 个测试，`python3 scripts/ci/run-rust-tests.py` 1017 个测试通过、4 个声明过的忽略，`fmt --check` 与 `clippy -D warnings` 通过。变异检查：分别跳过 `restore_after_failure` 里的凭据还原、`prepared.rollback()`、`Footprint::release` 里的撤日志，各有 2、1、3 个演练测试变红，改回后全绿。演练用的钥匙串是按线程生效的内存版，只覆盖不跳线程的路径（`spawn_blocking` 里的钥匙串访问会绕过它）。
+
+<a id="p4-measurements"></a>
+
+### P4 之后（本机 macOS arm64）
+
+| # | 基线 | P4 后实测 | 怎么测的 |
+|---|---|---|---|
+| M8 | 约 50 条 / 21 处 | 达标。引擎生产代码（`connection_recovery.rs`、`merge.rs`、`follow.rs`，去掉测试模块和注释行）里应用名、slug、`tool_adapters::<应用>` 引用 0 处，9.4 的命令退出码 1。同一条命令放到搬迁中途的 `ba703ed` 上有 54 行命中，证明它测得出来。剩下的应用名只有 1 处用户可见文案（手动恢复说明）和 10 处注释。规则在 12 个适配器文件的 `impl ToolRecovery`（14 个方法，53 处实现） | 9.4 的 M8 命令 |
+| M6 | `tool_activation.rs` 3894 | recovery 部分达标：`connection_recovery.rs` 生产 1753（P3 之后）→ 773 行，拆出 `connection_recovery/merge.rs` 355、`follow.rs` 198。全仓库生产行最大的几个：vendored `transform_codex_chat.rs` 2118、`account_v2.rs` 3180、`dsh_web.rs` 1714、`tool_activation/configure.rs` 1548、`desktop_app_discovery.rs` 1436。`tool_activation.rs` 881 | `module_graph.py` 的 `largest_files` |
+| M4 | 30 个模块一个大环 | 持平：63 个模块、206 条边，分层违规 0、层间环 0、层内环 2 个（白名单内）。适配器与还原引擎之间没有新增边：引擎依赖 `tool_adapters::recovery` 这一个入口 | `check_module_boundaries.py`、`module_graph.py` |
+| — | slug 字面量（生产代码） | 428（P1 后）→ 309 | `module_graph.py` 的 `tool_literals` |
+
+覆盖补洞：搬完后给 53 处 `ToolRecovery` 实现逐个埋点（每个实现第一行往临时文件追加一行，不改行为），跑全量，看哪些被任何一条测试走到。第一次 42 / 53：5 个应用的 `legacy_clean`（Cursor++、OpenCode、Pi、ZCode、DSH 网页版）、Pi 与 DSH 网页版的 `outdated_gateway`、DSH 两个的 `may_have_been_moved_away`、DSH 桌面版的 `without_imported_copy`、Claude Desktop 的 `legacy_claims_mode` 没人走到，也就是这些规则搬家前后都没有测试守着。补了 7 条经引擎入口的测试（`pi_/opencode_/dsh_legacy_clean_*`、`zcode_and_cursorpp_legacy_clean_*`、`the_retired_15730_gateway_*`、`a_legacy_claude_desktop_connection_*`、`a_settings_file_dsh_moved_away_*`），再埋点跑一次 53 / 53。这 7 条测试**原样放回搬移前的 `ba703ed`（规则还在引擎里的那一版）上跑，全部通过**：断言写的是旧行为，新代码通过说明搬移没有改动这些规则。埋点用的是一次性脚本，没有进仓库。
+
+同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1028 个测试通过、4 个声明过的忽略（P3 之后是 1017；P4 新增 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`、`zcode_restore_takes_ours_out_after_zcode_rewrote_them`、`every_tool_tells_its_own_files_from_changed_ones`、`dsh_and_zcode_refresh_stale_capabilities_through_the_engine` 与上面 7 条）。P4 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、Python 单测没有重跑。**没验证**：Windows 分支本机编译不了，往返守卫只在 unix 上跑，要靠推送后 CI 的 Windows 任务；`ToolRecovery` 对真实旧版本落盘的 journal 没有样本可测。

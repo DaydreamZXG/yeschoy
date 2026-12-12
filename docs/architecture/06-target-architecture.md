@@ -181,6 +181,8 @@ P1 的实际处理：`TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS` 删除；`
 
 ## 6.4 适配器契约
 
+> **P4 落地后的修正**：下面的代码块是研究阶段的设计。`ownership` 必需项和 `Restorable`/`Refreshable` 两个可选 trait 没有照做，换成了 `tool_adapters/recovery.rs` 的 `ToolRecovery`（没有必需方法，14 个方法都有默认实现，按 `ToolId` 穷尽匹配的 `rules()` 分派）。理由见 [ADR-0005](adr/0005-adapter-contract-and-ownership.md) 的补记和 6.6。`prepare` 的统一签名、`Resumable` 合并 7 份 `resume_if_configured` 等其余部分仍是目标，07 里归属各自的 PR。
+
 ```rust
 // tools/adapters/mod.rs —— 小 trait（new-api 的教训：必需面越小越好）
 pub(crate) trait ToolAdapter: Send + Sync {
@@ -218,22 +220,32 @@ pub(crate) fn adapter(id: ToolId) -> &'static dyn ToolAdapter;  // 常量表分�
 - 可测性：需要 Tauri handle、钥匙串、真网络的部分留在阶段函数里；判定与收回抽成可注入的函数——`mint_tokens`、`surviving_bindings`、`needs_claude_login_consent`、`Footprint::discard/release`——用 `FakeTokens` 和临时目录 `Store::at` 直接测。
 - IPC 名称与语义不变，前端无感；`FileTransaction` 继续保单文件原子性（快照、CAS、原子写、读回、回滚），编排保跨步骤的顺序、取消点和收回。
 
-## 6.6 还原：所有权即数据
+## 6.6 还原：引擎问适配器
+
+> 本节最初写的是「所有权即数据」：每个适配器声明 `Ownership { files, keys, residue }`，搬进各自的 `restore.rs`，配一条「`prepare` 写的 ⊆ 声明的键」守卫。P4 动手前改道，理由见 [ADR-0005](adr/0005-adapter-contract-and-ownership.md)：声明和 `prepare` 是两份要同步的清单，声明过宽或过窄测试都不红（本节 6.15 第 2 条自己提过）。下面是已落地的现状（P4，07 · 7.5）。
 
 ```rust
-// tools/adapters/<tool>/ownership.rs（或与适配器同文件）
-pub(crate) struct Ownership {
-    pub(crate) files: &'static [FileOwnership],   // 路径模式 + 格式（json/jsonc/toml/yaml）
-    pub(crate) keys: &'static [KeyOwnership],     // 我们写的键：JSON 路径 / TOML 表 / YAML 键
-    pub(crate) residue: &'static [&'static str],  // 旧版本写过的常量（冻结残留清单）
+// tool_adapters/recovery.rs —— 没有必需方法，默认实现 = 「这个应用没有这回事」
+pub(crate) trait ToolRecovery {
+    fn still_ours(&self, path, ours, now) -> Option<bool>;     // 认文件：还是不是接入时写的样子
+    fn restore_whole(&self, path, before, ours, now) -> …;      // 还原：整份文件应用自己还
+    fn forget_touch(&self, path, ours, now: &mut Value);        //       合并前：抹掉应用自己顺手改的
+    fn settle(&self, merge: &Merge, restored, preserved);       //       合并后：重排、补默认值的收尾
+    fn without_imported_copy(&self, path, bytes) -> …;          //       没有接入前记录时去掉被应用导入的副本
+    fn legacy_clean(&self, legacy: &Legacy, value) -> …;        // 旧接入：只拿走确认是我们写的
+    fn legacy_claims_mode / outdated_gateway / …                //       以及旧端点判断
+    fn refreshed(&self, path, bytes) -> Option<Vec<u8>>;        // 跟着更新：型号目录换了重写
+    fn followed(&self, path, bytes, current, quote) -> …;       //       取密钥命令的位置换了
+    fn keeps_rollback_checkpoint / file_set_may_move / lock_for_restore / may_have_been_moved_away   // 流程开关
 }
+pub(crate) fn rules(tool: ToolId) -> &'static dyn ToolRecovery;  // 按 ToolId 穷尽匹配，没有 `_ =>`
 ```
 
-- 还原钩子**拿到工具 ID**：今天 `restore_bytes` 靠嗅探文件内容判断是哪个工具（S4）；改经注册表分派到 `Restorable`，`RestoreCtx` 里带上 `ToolId`。
-- 约 50 条工具专属规则从 `connection_recovery.rs` 分批搬进各适配器的 `restore.rs`；加密日志、三方合并、格式编解码留在 `recovery/`，保持通用。
-- `residue` 是冻结的残留清单：适配器改名换常量（如 `"野菜API"`，`connection_recovery.rs:1718` 附近）时，旧值进 residue 清单而不是散在引擎里——cc-switch `residue.rs` 的做法。
-- **新守卫测试**：适配器 `prepare` 实际写出的键（`FileTransaction::changes()` 能拿到）必须 ⊆ 自己 `Ownership.keys` 声明的键。声明说谎，测试就红。
-- 多文件还原的原子性：journal 每个工具一条 pending 记录覆盖本次全部文件，finish 时一次了结。**格式兼容**：新条目用新版本号，读取侧保留旧版本路径并用旧 fixture 测试（风险见 [08](08-risks.md)）。
+- 还原钩子**拿到工具 ID**：`restore_bytes(tool, file, current)` 带 `tool`，引擎经 `rules(tool)` 分派，不再嗅探文件内容（S4）。
+- 工具专属规则**就地**放进各适配器文件里的 `impl ToolRecovery`，不另建 `restore.rs`；加密日志（`connection_recovery.rs`，生产 773 行）、三方合并与格式编解码（`connection_recovery/merge.rs`）、跟随更新（`connection_recovery/follow.rs`）留在引擎，生产代码里没有应用名或 slug。
+- 旧版残留常量（`"野菜API"` 等）归适配器的具名常量（`workbuddy::VENDOR`、`cursorpp::VENDOR`、`claude_desktop::PROFILE_NAME`），旧值就在认旧值的 `legacy_clean` 旁边，**不做**集中的 `residue` 清单（第二份清单可漂移）。
+- **守卫**：往返守卫 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added` 让 13 个应用真走 `prepare_catalog → begin → commit → finish → restore_files`，逐字节还原、用户在我们之后加的东西保留；`every_tool_tells_its_own_files_from_changed_ones` 守 `still_ours` 三态（我们写的 / 用户改过的 / 别人的）。它们测真实写入，不依赖任何声明。
+- 多文件还原：journal 每个工具**已经**是一条记录（`Record.files`）覆盖本次全部文件，`finish`/`remove` 时一次了结。还原先给每个文件定好计划再动手（任何一份文档不合法就一个字都不改），然后逐个写，每个都先核对「没被外部改过」再写后读回；写到一半失败，记录还在，重试是幂等的（`pending_switch_recovers_files_written_before_or_after_crash` 连还原两次）。**不做**「新版本号的多文件条目」：没有它要解决的缺口，却要冒旧版本读不了新条目的险（08 · R4）。
 - JSONC/YAML 写回丢注释的问题**不在本轮解决**（现状如此，不回归即可），记入 10 的长期问题。
 
 ## 6.7 本地转发：一条管线
@@ -302,7 +314,7 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 | `only_the_bridges_reach_into_the_vendored_code` | **保留**原样。即使将来拆 crate，编译器也只管得到 crate 级的依赖，「只许两个文件」仍要靠它 | — |
 | `contracts/desktop-bootstrap/*.json` 的 `include_str!` fixtures | 保留原样（路径不动） | — |
 
-- 新增：`check_module_boundaries.py`（6.2）；`prepare 写 ⊆ Ownership` 守卫（6.6）；golden 对齐三件套（工具清单 6.3、IPC 命令 6.9、mockIpc）。
+- 新增：`check_module_boundaries.py`（6.2）；往返守卫（6.6，替代原计划的 `prepare 写 ⊆ Ownership` 守卫）；golden 对齐三件套（工具清单 6.3、IPC 命令 6.9、mockIpc）。
 - 隔离棘轮（D4 之后）：测试代码直呼 `device_scope()` 的地方清零，用 `device_scope_at(root)`。
 - CI 接线：python 守卫随 `run-rust-tests.py` 跑（ubuntu 也跑，原生 job 不加分钟）。
 
@@ -332,10 +344,10 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 
 **新增一个工具**
 
-1. `tools/adapters/<tool>/`：实现 `ToolAdapter`（`prepare` + `ownership`），按需实现 `Resumable`/`Restorable`/`Refreshable`。
+1. 适配器文件：`prepare`，加一份 `impl ToolRecovery`（只填这个应用有的方法）；在 `recovery::rules` 的 `match` 里加一行（漏了编译不过）。
 2. `tools/registry.rs` 的 `TOOLS` 加一行、`ToolId` 加一个变体——编译器立刻指出所有需要穷尽处理的地方（D2/D3 这类漏改从此不存在）。
 3. 前端：`ACTIVATION_TOOL_IDS`/`appCatalog` 加条目（golden 测试会对齐）、i18n 双语、图标、`mockIpc` 场景。
-4. 测试：适配器 fixture、`prepare ⊆ ownership`、still_ours fixture。
+4. 测试：适配器 fixture、往返守卫自动覆盖新工具（它遍历注册表）、still_ours 三态。
 目标：Rust 侧适配器之外必改 1 个文件（registry），前端 4 处（[09](09-acceptance-criteria.md) M1/M3）。
 
 **新增一类站点**：实现 6.8 的两个 trait + `neutral` 加翻译表；不碰 activation/bridges 的任何代码。
