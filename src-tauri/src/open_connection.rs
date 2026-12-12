@@ -3,11 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     connection_recovery::{self, Store},
-    tool_activation::ACTIVATION_LOCK,
-    tool_adapters::{
-        self, claude_code, claude_desktop, codex_desktop, desktop_lifecycle, dsh_web,
-        terminal_launch, AdapterFailure,
-    },
+    tool_activation::{open_configured_adapter, start_runtime, Runtimes, ACTIVATION_LOCK},
+    tool_adapters::{self, claude_code, claude_desktop, codex_desktop, dsh_web, AdapterFailure},
     tool_credentials::{self, CredentialFailure, ToolCredential},
     tool_registry::ToolId,
 };
@@ -108,126 +105,23 @@ pub async fn open_tool_connection_v1(
         if permit.is_cancelled() {
             return Err(st("busy"));
         }
+        let runtimes = Runtimes {
+            claude_code: claude_code.inner(),
+            claude_desktop: claude.inner(),
+            codex: codex.inner(),
+            dsh: dsh.inner(),
+        };
         // Start helper-owned runtimes before launching their clients so a
         // first request cannot race the loopback listener.
         let launched = permit
             .cancel_safe(async {
-                // 穷尽匹配：新增应用不在这里写明怎么打开就编译不过。
-                match tool {
-                    ToolId::ClaudeDesktop => {
-                        claude.start(credential).await.map_err(launch_failure)?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(claude_desktop::launch(&installation.path))
-                    }
-                    ToolId::CodexDesktop => {
-                        // Codex's config.toml points at `127.0.0.1:15731`; the
-                        // bridge must be listening before the app is opened,
-                        // exactly as activation does in `start_local_adapter`.
-                        // Opening used to skip this, so a Codex opened from
-                        // here after an app restart had nothing to talk to.
-                        codex.start(credential).await.map_err(launch_failure)?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        // Codex CLI 和桌面版共用这份配置：CLI 就在终端里打开。
-                        if codex_desktop::is_cli_installation(&installation.path) {
-                            return Ok(terminal_launch::launch_async(
-                                &installation,
-                                "codex_cli",
-                                &home,
-                            )
-                            .await);
-                        }
-                        Ok(codex_desktop::launch(&installation.path))
-                    }
-                    ToolId::DshWeb => {
-                        Ok(dsh_web::open_existing(&dsh, &installation, &credential).await)
-                    }
-                    ToolId::ClaudeCode => {
-                        claude_code
-                            .start(credential)
-                            .await
-                            .map_err(launch_failure)?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(
-                            terminal_launch::launch_async(&installation, &request.tool_id, &home)
-                                .await,
-                        )
-                    }
-                    ToolId::Cline => {
-                        crate::cline_bridge::global()
-                            .start(credential)
-                            .await
-                            .map_err(|failure| launch_failure(failure.into()))?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(
-                            terminal_launch::launch_async(&installation, &request.tool_id, &home)
-                                .await,
-                        )
-                    }
-                    ToolId::Openclaw => {
-                        crate::openclaw_bridge::global()
-                            .start(credential)
-                            .await
-                            .map_err(|failure| launch_failure(failure.into()))?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(
-                            terminal_launch::launch_async(&installation, &request.tool_id, &home)
-                                .await,
-                        )
-                    }
-                    ToolId::Hermes => {
-                        crate::hermes_bridge::global()
-                            .start(credential)
-                            .await
-                            .map_err(|failure| launch_failure(failure.into()))?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(
-                            terminal_launch::launch_async(&installation, &request.tool_id, &home)
-                                .await,
-                        )
-                    }
-                    ToolId::Opencode => {
-                        crate::opencode_bridge::global()
-                            .start(credential)
-                            .await
-                            .map_err(|failure| launch_failure(failure.into()))?;
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(
-                            terminal_launch::launch_async(&installation, &request.tool_id, &home)
-                                .await,
-                        )
-                    }
-                    ToolId::Pi => {
-                        if permit.is_cancelled() {
-                            return Err(st("busy"));
-                        }
-                        Ok(
-                            terminal_launch::launch_async(&installation, &request.tool_id, &home)
-                                .await,
-                        )
-                    }
-                    ToolId::Workbuddy | ToolId::DshDesktop | ToolId::Zcode => {
-                        Ok(desktop_lifecycle::open_unless_running(
-                            &request.tool_id,
-                            &installation.path,
-                        )
-                        .await)
-                    }
-                    ToolId::Cursorpp => Ok(Ok(())),
+                start_runtime(tool, &credential, runtimes)
+                    .await
+                    .map_err(launch_failure)?;
+                if permit.is_cancelled() {
+                    return Err(st("busy"));
                 }
+                Ok(open_configured_adapter(tool, &installation, &credential, &dsh).await)
             })
             .await
             .map_err(|_| st("busy"))??;

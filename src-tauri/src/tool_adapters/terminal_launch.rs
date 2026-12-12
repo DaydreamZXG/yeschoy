@@ -590,21 +590,6 @@ mod tests {
     }
 
     #[test]
-    fn activation_and_open_button_share_terminal_handoff() {
-        let activation = include_str!("../tool_activation.rs");
-        let opener = activation
-            .split("async fn open_configured_adapter(")
-            .nth(1)
-            .unwrap()
-            .split("struct DesktopReloadGuard")
-            .next()
-            .unwrap();
-        assert!(opener.contains("terminal_launch::launch_async("));
-        assert!(!opener.contains("\"claude_code\" | \"pi\" => Ok(())"));
-        assert!(include_str!("../open_connection.rs").contains("terminal_launch::launch_async("));
-    }
-
-    #[test]
     fn terminal_plans_are_closed_and_propagate_injected_launcher_failure() {
         let installation = ResolvedInstallation {
             path: "/native/含 空格 O'Brian;$()&`/pi".into(),

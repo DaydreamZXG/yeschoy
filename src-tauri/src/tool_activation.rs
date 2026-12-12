@@ -549,47 +549,63 @@ fn prepare_adapter(
     )
 }
 
-async fn start_local_adapter(
-    request: &ToolActivationRequest,
+/// 本机转发和桥各自的运行状态。Tauri 分别注入，接入、打开和回滚用的是同一组。
+#[derive(Clone, Copy)]
+pub(crate) struct Runtimes<'a> {
+    pub(crate) claude_code: &'a claude_code::ClaudeCodeRuntimeState,
+    pub(crate) claude_desktop: &'a claude_desktop::ClaudeDesktopRuntimeState,
+    pub(crate) codex: &'a codex_desktop::CodexRuntimeState,
+    pub(crate) dsh: &'a dsh_web::DshRuntimeState,
+}
+
+/// 起这个应用要连的本机转发，没有就什么都不做。接入在配置落盘之后调，
+/// 「打开使用」在拉起应用之前调：应用发出第一个请求时，监听必须已经在了。
+pub(crate) async fn start_runtime(
+    tool: ToolId,
     credential: &ToolCredential,
-    claude_code_runtime: &claude_code::ClaudeCodeRuntimeState,
-    claude_runtime: &claude_desktop::ClaudeDesktopRuntimeState,
-    codex_runtime: &codex_desktop::CodexRuntimeState,
+    runtimes: Runtimes<'_>,
 ) -> Result<(), AdapterFailure> {
-    match request.tool_id.as_str() {
-        "claude_code" => claude_code_runtime.start(credential.clone()).await,
-        "claude_desktop" => claude_runtime.start(credential.clone()).await.map(|_| ()),
-        "codex_desktop" => {
-            // 桥要先在监听，Codex 才有地方可发 —— 它的 config.toml 现在指向
-            // `127.0.0.1:15731/codex/v1`。
-            codex_runtime.start(credential.clone()).await?;
-            codex_desktop::ensure_credential_ready(credential).await
-        }
-        "opencode" => crate::opencode_bridge::global()
+    let bridge = |runtime: &'static crate::local_bridge::LocalBridgeRuntime| async move {
+        runtime
             .start(credential.clone())
             .await
             .map(|_| ())
-            .map_err(AdapterFailure::from),
-        "cline" => crate::cline_bridge::global()
+            .map_err(AdapterFailure::from)
+    };
+    match tool {
+        ToolId::ClaudeCode => runtimes.claude_code.start(credential.clone()).await,
+        ToolId::ClaudeDesktop => runtimes
+            .claude_desktop
             .start(credential.clone())
             .await
-            .map(|_| ())
-            .map_err(AdapterFailure::from),
-        "hermes" => crate::hermes_bridge::global()
-            .start(credential.clone())
-            .await
-            .map(|_| ())
-            .map_err(AdapterFailure::from),
-        "openclaw" => crate::openclaw_bridge::global()
-            .start(credential.clone())
-            .await
-            .map(|_| ())
-            .map_err(AdapterFailure::from),
-        "pi" | "dsh_web" | "workbuddy" | "dsh_desktop" | "cursorpp" | "zcode" => Ok(()),
-        _ => Err(AdapterFailure::ConfigurationFailed("invalid_request")),
+            .map(|_| ()),
+        // 桥要先在监听，Codex 才有地方可发 —— 它的 config.toml 指向
+        // `127.0.0.1:15731/codex/v1`。
+        ToolId::CodexDesktop => runtimes.codex.start(credential.clone()).await.map(|_| ()),
+        ToolId::Opencode => bridge(crate::opencode_bridge::global()).await,
+        ToolId::Cline => bridge(crate::cline_bridge::global()).await,
+        ToolId::Hermes => bridge(crate::hermes_bridge::global()).await,
+        ToolId::Openclaw => bridge(crate::openclaw_bridge::global()).await,
+        ToolId::Pi
+        | ToolId::DshWeb
+        | ToolId::Workbuddy
+        | ToolId::DshDesktop
+        | ToolId::Cursorpp
+        | ToolId::Zcode => Ok(()),
     }
 }
 
+async fn start_local_adapter(
+    tool: ToolId,
+    credential: &ToolCredential,
+    runtimes: Runtimes<'_>,
+) -> Result<(), AdapterFailure> {
+    start_runtime(tool, credential, runtimes).await?;
+    if tool == ToolId::CodexDesktop {
+        codex_desktop::ensure_credential_ready(credential).await?;
+    }
+    Ok(())
+}
 /// 是否要先向用户要一次「挪走 claude.ai 登录态」的同意。
 ///
 /// 抽成函数是因为它曾经被写死在 `if desktop_lifecycle::requires_reload(..)`
@@ -608,40 +624,62 @@ fn needs_claude_login_consent(
     tool_id == "claude_code" && !already_consented && present()
 }
 
-async fn open_configured_adapter(
-    request: &ToolActivationRequest,
+/// 接好的应用怎么交到用户手上。抽成纯函数，才能不真开终端就核对每个应用走哪条路。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handoff {
+    /// 命令行工具在终端里打开，带 `terminal_launch` 认的名字。
+    Terminal(&'static str),
+    ClaudeDesktopApp,
+    CodexApp,
+    DshWeb,
+    /// 没在跑才打开；在跑的自己会重读配置。
+    OpenUnlessRunning,
+    /// Cursor++ 活在 Cursor 里，自己会重读配置；接好就行，不替用户开 Cursor。
+    Nothing,
+}
+
+fn handoff(tool: ToolId, codex_cli: bool) -> Handoff {
+    match tool {
+        ToolId::ClaudeCode
+        | ToolId::Pi
+        | ToolId::Opencode
+        | ToolId::Cline
+        | ToolId::Hermes
+        | ToolId::Openclaw => Handoff::Terminal(tool.slug()),
+        // Codex CLI 和桌面版共用这份配置：CLI 就在终端里打开。
+        ToolId::CodexDesktop if codex_cli => Handoff::Terminal("codex_cli"),
+        ToolId::CodexDesktop => Handoff::CodexApp,
+        ToolId::ClaudeDesktop => Handoff::ClaudeDesktopApp,
+        ToolId::DshWeb => Handoff::DshWeb,
+        ToolId::Workbuddy | ToolId::DshDesktop | ToolId::Zcode => Handoff::OpenUnlessRunning,
+        ToolId::Cursorpp => Handoff::Nothing,
+    }
+}
+
+/// 把接好的应用打开。接入的最后一步和「打开使用」按钮共用这一个入口。
+pub(crate) async fn open_configured_adapter(
+    tool: ToolId,
     installation: &ResolvedInstallation,
     credential: &ToolCredential,
     dsh_runtime: &dsh_web::DshRuntimeState,
 ) -> Result<(), AdapterFailure> {
-    match request.tool_id.as_str() {
-        "claude_desktop" => claude_desktop::launch(&installation.path),
-        "codex_desktop" if codex_desktop::is_cli_installation(&installation.path) => {
+    let codex_cli =
+        tool == ToolId::CodexDesktop && codex_desktop::is_cli_installation(&installation.path);
+    match handoff(tool, codex_cli) {
+        Handoff::Terminal(profile) => {
             let home = crate::platform::user_home()
                 .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
-            tool_adapters::terminal_launch::launch_async(installation, "codex_cli", &home).await
+            tool_adapters::terminal_launch::launch_async(installation, profile, &home).await
         }
-        "codex_desktop" => codex_desktop::launch(&installation.path),
-        "dsh_web" => dsh_web::open_existing(dsh_runtime, installation, credential).await,
-        "workbuddy" => {
-            desktop_lifecycle::open_unless_running("workbuddy", &installation.path).await
+        Handoff::ClaudeDesktopApp => claude_desktop::launch(&installation.path),
+        Handoff::CodexApp => codex_desktop::launch(&installation.path),
+        Handoff::DshWeb => dsh_web::open_existing(dsh_runtime, installation, credential).await,
+        Handoff::OpenUnlessRunning => {
+            desktop_lifecycle::open_unless_running(tool.slug(), &installation.path).await
         }
-        "dsh_desktop" => {
-            desktop_lifecycle::open_unless_running("dsh_desktop", &installation.path).await
-        }
-        "zcode" => desktop_lifecycle::open_unless_running("zcode", &installation.path).await,
-        // 它活在 Cursor 里，自己会重读配置；接好就行，不替用户开 Cursor。
-        "cursorpp" => Ok(()),
-        "claude_code" | "pi" | "opencode" | "cline" | "hermes" | "openclaw" => {
-            let home = crate::platform::user_home()
-                .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
-            tool_adapters::terminal_launch::launch_async(installation, &request.tool_id, &home)
-                .await
-        }
-        _ => Err(AdapterFailure::ConfigurationFailed("invalid_request")),
+        Handoff::Nothing => Ok(()),
     }
 }
-
 struct DesktopReloadGuard {
     tool_id: String,
     path: PathBuf,
@@ -682,18 +720,12 @@ impl Drop for DesktopReloadGuard {
     }
 }
 
-async fn stop_helper_runtime(
-    tool: &str,
-    claude_code_runtime: &claude_code::ClaudeCodeRuntimeState,
-    claude_runtime: &claude_desktop::ClaudeDesktopRuntimeState,
-    codex_runtime: &codex_desktop::CodexRuntimeState,
-    dsh_runtime: &dsh_web::DshRuntimeState,
-) {
+async fn stop_helper_runtime(tool: &str, runtimes: Runtimes<'_>) {
     match tool {
-        "claude_code" => claude_code_runtime.stop().await,
-        "claude_desktop" => claude_runtime.stop().await,
-        "dsh_web" => dsh_runtime.stop().await,
-        "codex_desktop" => codex_runtime.stop().await,
+        "claude_code" => runtimes.claude_code.stop().await,
+        "claude_desktop" => runtimes.claude_desktop.stop().await,
+        "dsh_web" => runtimes.dsh.stop().await,
+        "codex_desktop" => runtimes.codex.stop().await,
         "opencode" => crate::opencode_bridge::global().stop().await,
         "cline" => crate::cline_bridge::global().stop().await,
         "hermes" => crate::hermes_bridge::global().stop().await,
@@ -979,9 +1011,16 @@ pub async fn configure_desktop_tool_v2(
     dsh_runtime: tauri::State<'_, dsh_web::DshRuntimeState>,
     request: ToolActivationRequest,
 ) -> Result<ToolActivationProjection, String> {
-    if !request_is_valid(&request) {
-        return Err("invalid_tool_activation_request".into());
-    }
+    let tool = match ToolId::from_slug(&request.tool_id) {
+        Some(tool) if request_is_valid(&request) => tool,
+        _ => return Err("invalid_tool_activation_request".into()),
+    };
+    let runtimes = Runtimes {
+        claude_code: claude_code_runtime.inner(),
+        claude_desktop: claude_runtime.inner(),
+        codex: codex_runtime.inner(),
+        dsh: dsh_runtime.inner(),
+    };
     let registration = activation_state
         .begin(&request.request_id)
         .map_err(|_| "activation_already_running")?;
@@ -1163,13 +1202,7 @@ pub async fn configure_desktop_tool_v2(
             let reopen_after_recovery = reload_guard.closed;
             reload_guard.disarm();
             if permit
-                .cancel_safe(stop_helper_runtime(
-                    &request.tool_id,
-                    &claude_code_runtime,
-                    &claude_runtime,
-                    &codex_runtime,
-                    &dsh_runtime,
-                ))
+                .cancel_safe(stop_helper_runtime(&request.tool_id, runtimes))
                 .await
                 .is_err()
             {
@@ -1723,13 +1756,7 @@ pub async fn configure_desktop_tool_v2(
     let configured = match local_result {
         Err(e) => Err(e),
         Ok(()) => match permit
-            .cancel_safe(start_local_adapter(
-                &request,
-                &credential,
-                &claude_code_runtime,
-                &claude_runtime,
-                &codex_runtime,
-            ))
+            .cancel_safe(start_local_adapter(tool, &credential, runtimes))
             .await
         {
             Ok(result) => result,
@@ -1851,7 +1878,7 @@ pub async fn configure_desktop_tool_v2(
             Ok(()) // Already opened and observed before the transaction finished.
         } else {
             emit_activation_progress(&app, &request, "opening_application", 7);
-            open_configured_adapter(&request, &installation, &credential, &dsh_runtime).await
+            open_configured_adapter(tool, &installation, &credential, &dsh_runtime).await
         };
     stage!("opened");
     log::info!(
@@ -1971,6 +1998,12 @@ pub async fn manage_tool_connections_v1(
     {
         return Err("invalid_connection_request".into());
     }
+    let runtimes = Runtimes {
+        claude_code: claude_code_runtime.inner(),
+        claude_desktop: claude_runtime.inner(),
+        codex: codex_runtime.inner(),
+        dsh: dsh_runtime.inner(),
+    };
     let permit = shutdown_coordinator::global()
         .admit_operation()
         .map_err(|_| "assistant_shutting_down")?;
@@ -2067,14 +2100,7 @@ pub async fn manage_tool_connections_v1(
             // another provider. A running app may need to reopen its settings.
             let _ = permit
                 .cancel_safe(async {
-                    stop_helper_runtime(
-                        &request.tool_id,
-                        &claude_code_runtime,
-                        &claude_runtime,
-                        &codex_runtime,
-                        &dsh_runtime,
-                    )
-                    .await;
+                    stop_helper_runtime(&request.tool_id, runtimes).await;
                 })
                 .await;
             // Remote key handling comes before the local credential cleanup:
@@ -3906,6 +3932,34 @@ mod tests {
         assert!(request_is_valid(&valid));
         valid.line_id = "station_connect:http://example.com".into();
         assert!(!request_is_valid(&valid));
+    }
+
+    /// 接好之后谁在终端里打开、谁自己起来。接入的最后一步和「打开使用」走的是
+    /// 同一个 `open_configured_adapter`，这张表就是两边共同的答案。曾经有一版
+    /// 接入对 Claude Code 和 Pi 什么都不做，用户点完「接入」看不到任何东西。
+    #[test]
+    fn command_line_tools_open_in_a_terminal_and_apps_open_themselves() {
+        use Handoff::*;
+        let expected = [
+            (ToolId::ClaudeCode, Terminal("claude_code")),
+            (ToolId::Pi, Terminal("pi")),
+            (ToolId::Opencode, Terminal("opencode")),
+            (ToolId::Cline, Terminal("cline")),
+            (ToolId::Hermes, Terminal("hermes")),
+            (ToolId::Openclaw, Terminal("openclaw")),
+            (ToolId::ClaudeDesktop, ClaudeDesktopApp),
+            (ToolId::CodexDesktop, CodexApp),
+            (ToolId::DshWeb, DshWeb),
+            (ToolId::Workbuddy, OpenUnlessRunning),
+            (ToolId::DshDesktop, OpenUnlessRunning),
+            (ToolId::Zcode, OpenUnlessRunning),
+            (ToolId::Cursorpp, Nothing),
+        ];
+        assert_eq!(expected.len(), SLUGS.len());
+        for (tool, handoff_for_app) in expected {
+            assert_eq!(handoff(tool, false), handoff_for_app, "{tool:?}");
+        }
+        assert_eq!(handoff(ToolId::CodexDesktop, true), Terminal("codex_cli"));
     }
 
     #[test]
