@@ -1,0 +1,366 @@
+/* 设置，以及设置里的几块（要修的应用、连接站点的两组、不常用的应用）。 */
+/* ===== 设置：左边一句话，右边一个按钮 ===== */
+.set {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 44px;
+  padding: 8px 0;
+  font-size: 13.5px;
+  color: #fff;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+h4 + .set,
+.nt + .set {
+  border-top: 0;
+}
+.set > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.set small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+.ask {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.sb {
+  flex: none;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 15px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  transition:
+    background 0.2s,
+    border-color 0.2s;
+}
+.sb:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+.sb[aria-pressed="true"],
+.sb.hot {
+  color: var(--deep);
+  background: #fff;
+  border-color: #fff;
+}
+.sb.warn {
+  color: #2a1400;
+  background: #ffd27a;
+  border-color: #ffd27a;
+}
+.tg {
+  flex: none;
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: background 0.2s;
+}
+.tg::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+.tg[aria-checked="true"] {
+  background: var(--acc);
+  border-color: var(--acc);
+}
+.tg[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+.chk {
+  list-style: none;
+  display: grid;
+  gap: 7px;
+  margin: 4px 0 12px;
+  font-size: 13px;
+  color: #fff;
+}
+.chk li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mk {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: 700 11px var(--sans);
+  font-style: normal;
+  color: #04102e;
+  background: #8dffcf;
+}
+.mk.bad {
+  background: #ffd27a;
+}
+.mk.skip {
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.14);
+}
+.pg {
+  width: 100%;
+  height: 4px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 2px;
+  appearance: none;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.pg::-webkit-progress-bar {
+  background: transparent;
+}
+.pg::-webkit-progress-value {
+  background: var(--acc);
+}
+.pg::-moz-progress-bar {
+  background: var(--acc);
+}
+@media (prefers-reduced-motion: reduce) {
+  .tg::after {
+    transition: none;
+  }
+}
+
+/* 接入：这个应用要修时，先说清是哪种情况 */
+.jn .mend {
+  margin-top: 16px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  background: color-mix(in srgb, var(--c) 10%, transparent);
+  font-size: 13px;
+  line-height: 1.6;
+  color: #fff;
+}
+.jn .mend button {
+  margin-left: 10px;
+  font-weight: 700;
+  color: var(--c);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.jn .mend button:disabled {
+  opacity: 0.5;
+}
+.jn .mend [role="alert"] {
+  display: block;
+  margin-top: 6px;
+}
+.jn .mend + .pf {
+  margin-top: 14px;
+}
+
+/* 连接站点：中转站 / 云厂商两组 */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.cnp .grp {
+  display: grid;
+  gap: 10px;
+}
+.cnp .grp + .grp {
+  padding-top: 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.cnp .grp h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+}
+.cnp .grp h3 small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--faint);
+}
+.cnp .row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.cnp .row .inp {
+  flex: 1;
+  min-width: 0;
+}
+.cnp .row .go {
+  flex: none;
+  height: 50px;
+}
+.vds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.vd {
+  display: grid;
+  gap: 3px;
+  padding: 11px 14px;
+  border-radius: 14px;
+  text-align: left;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    transform 0.15s;
+}
+.vd:hover,
+.vd:focus-visible {
+  background: color-mix(in srgb, var(--acc) 16%, transparent);
+  border-color: var(--acc);
+  transform: translateY(-1px);
+}
+.vd b {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.vd small {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.cnp .fold {
+  justify-self: start;
+  padding: 4px 2px;
+  font-size: 12.5px;
+  color: var(--dim);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cnp .fold:hover,
+.cnp .fold:focus-visible {
+  color: #fff;
+}
+.cnp .seg {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.cnp .seg button {
+  height: 30px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+.cnp .seg button[aria-pressed="true"] {
+  color: var(--deep);
+  background: #fff;
+  font-weight: 600;
+}
+.quote.warn {
+  color: #fff;
+  border: 1px solid rgba(255, 196, 92, 0.55);
+  background: rgba(255, 196, 92, 0.1);
+}
+.quote.warn b {
+  color: #ffd48a;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vd {
+    transition: none;
+  }
+  .vd:hover,
+  .vd:focus-visible {
+    transform: none;
+  }
+}
+
+/* 接入：不常用的应用收起、别的应用 */
+.pa.fold {
+  padding: 0 16px;
+  border-style: dashed;
+}
+.pa.fold[aria-pressed="true"] {
+  border-style: solid;
+}
+.oth {
+  display: grid;
+  gap: 12px;
+}
+.oth .hint {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--dim);
+}
+.oth dl {
+  display: grid;
+  gap: 8px;
+}
+.oth dl > div {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+  min-height: 46px;
+  padding: 6px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.oth dt {
+  font-size: 13px;
+  color: var(--faint);
+}
+.oth dd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13.5px;
+  color: #fff;
+}
+.oth dd code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 13px;
+  user-select: all;
+}
+.oth dd small {
+  flex: none;
+  font-size: 12px;
+  color: var(--faint);
+}
+.oth dd .sm {
+  flex: none;
+}

@@ -1,0 +1,364 @@
+/* 连接站点，以及样机里没有、真客户端才需要的几块：全局的禁用和焦点样式、第一次见站点的那一问、退出时的那一问、设置上的小点。 */
+/* 连接站点 */
+.cnp {
+  width: min(700px, 90vw);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 430px;
+  /* 窗口最矮时厂商全展开会比窗口高：在面板里滚，不让上下两头伸到窗口外面。 */
+  max-height: calc(100% - 28px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+  padding: 30px 34px;
+}
+.cnp > *,
+.web {
+  flex: none;
+}
+.cnp .dh img {
+  width: 112px;
+  height: 108px;
+}
+.cnp .dh p {
+  font-size: 15.5px;
+  min-height: 50px;
+}
+.cnp h2 {
+  font-size: 22px;
+}
+.cnp label {
+  display: block;
+  font-size: 12px;
+  color: var(--faint);
+  letter-spacing: 0.12em;
+  margin-bottom: 8px;
+}
+.inp {
+  width: 100%;
+  height: 50px;
+  border-radius: 15px;
+  padding: 0 16px;
+  font: 500 15px var(--mono);
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  outline: none;
+}
+.inp:focus {
+  border-color: var(--acc);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 30%, transparent);
+}
+.inp::placeholder {
+  color: var(--faint);
+  font-family: var(--sans);
+}
+.cnp .hint {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--dim);
+}
+.cnp .hint b {
+  color: #fff;
+  font-weight: 600;
+}
+.cnp .demo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--faint);
+}
+.cnp .ft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: auto;
+}
+.cnp .ft i {
+  flex: 1;
+}
+.cnp .go {
+  height: 46px;
+  padding: 0 26px;
+  border-radius: 23px;
+  font-size: 15px;
+}
+.cl {
+  list-style: none;
+  display: grid;
+  gap: 12px;
+  font-size: 15px;
+  color: var(--faint);
+  padding: 8px 4px;
+}
+.cl li::before {
+  content: "○";
+  margin-right: 10px;
+}
+.cl li.ok {
+  color: #8dffcf;
+}
+.cl li.ok::before {
+  content: "●";
+}
+.cl li small {
+  margin-left: 10px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.cl-note {
+  padding: 0 4px 6px 28px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+.quote {
+  padding: 13px 15px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+}
+.dh {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  padding-right: 38px;
+}
+.dh img {
+  width: 92px;
+  height: 89px;
+  object-fit: contain;
+  margin: -6px 0 -4px -10px;
+  flex: none;
+}
+.dh .who {
+  display: inline-block;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 10px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--deep);
+  background: var(--hc, var(--acc));
+}
+.dh .who small {
+  font: 600 10px var(--mono);
+  margin-left: 6px;
+  opacity: 0.7;
+}
+.dh p {
+  margin-top: 7px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  min-height: 43px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* —— 以下是样机里没有、真客户端需要的 —— */
+#root {
+  height: 100%;
+}
+input,
+textarea {
+  user-select: text;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.go:disabled:hover {
+  transform: none;
+}
+button:focus-visible,
+a:focus-visible,
+.inp:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.panel:focus,
+.reveal:focus {
+  outline: none;
+}
+/* 站点名和应用格子在真客户端里是能点的 */
+button.brand {
+  width: 100%;
+  text-align: left;
+  border-radius: 12px;
+  padding: 6px;
+  margin: -6px 0;
+}
+button.brand:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.brand div {
+  min-width: 0;
+}
+.brand b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.app {
+  transition:
+    transform 0.15s,
+    border-color 0.3s;
+}
+button.app:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+button.app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 10px;
+  min-width: 0;
+}
+.app img {
+  flex: none;
+}
+.app span {
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+  text-align: left;
+}
+.app b,
+.app i {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  font-style: normal;
+}
+.app i {
+  font-size: 10px;
+  opacity: 0.8;
+}
+/* 名字一行写不下就折成两行，不截成“Claud…”——两个 Claude 要分得清。 */
+.app b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  line-height: 1.15;
+}
+/* 还没接的应用：第二行淡一点，和写着干活的人的那几个分得开。 */
+.app:not(.ok) i {
+  opacity: 0.5;
+}
+.chips {
+  flex-wrap: nowrap;
+}
+/* 第一次见的站点要盖在别的面板上面问 */
+.sheet.top {
+  z-index: 8;
+}
+.cnp .quote b {
+  color: #fff;
+  font: 600 15px var(--mono);
+}
+/* 退出时的那一问：逻辑沿用原来的，这里只给它配上同一种玻璃 */
+dialog.restore-dialog {
+  margin: auto;
+  width: min(520px, 90vw);
+  padding: 26px 28px;
+  border-radius: 24px;
+  color: var(--ink);
+  background: linear-gradient(
+    180deg,
+    rgba(40, 60, 140, 0.92),
+    rgba(10, 20, 70, 0.96)
+  );
+  border: 1px solid var(--line);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 30px 80px -20px rgba(0, 6, 40, 0.9);
+  font-size: 14px;
+  line-height: 1.7;
+}
+dialog.restore-dialog::backdrop {
+  background: rgba(2, 6, 26, 0.66);
+  backdrop-filter: blur(8px);
+}
+dialog.restore-dialog h2 {
+  font-size: 20px;
+  font-weight: 600;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+dialog.restore-dialog p,
+dialog.restore-dialog ul,
+dialog.restore-dialog details {
+  margin-top: 10px;
+  color: var(--dim);
+}
+dialog.restore-dialog ul {
+  padding-left: 20px;
+}
+dialog.restore-dialog summary {
+  cursor: pointer;
+  color: var(--faint);
+}
+dialog.restore-dialog label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+dialog.restore-dialog svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+dialog.restore-dialog button {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 19px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+dialog.restore-dialog button.primary-action {
+  background: #fff;
+  color: var(--deep);
+  border-color: #fff;
+}
+dialog.restore-dialog footer,
+dialog.restore-dialog .restore-dialog-actions,
+dialog.restore-dialog menu {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 0;
+}
+/* 设置那一项上「有新版本」的小点 */
+.dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--acc);
+  box-shadow: 0 0 8px var(--acc);
+}

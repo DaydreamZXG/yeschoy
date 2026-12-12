@@ -1,0 +1,260 @@
+/* 变量、重置、舞台，以及首页那九条斜切竖幅（壁纸）。 */
+@property --h {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+@property --sx {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 50%;
+}
+@property --sy {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 40%;
+}
+:root {
+  --ink: #f4f8ff;
+  --dim: rgba(232, 241, 255, 0.78);
+  --faint: rgba(222, 234, 255, 0.5);
+  --deep: #06123a;
+  --acc: #4fb8ff;
+  --line: rgba(255, 255, 255, 0.2);
+  --sans:
+    "Inter", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui,
+    sans-serif;
+  --mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --mx: 0;
+  --my: 0;
+}
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+html,
+body {
+  height: 100%;
+  background: #000;
+  color: var(--ink);
+  font-family: var(--sans);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.stage {
+  position: fixed;
+  inset: 0;
+  overflow: clip;
+  background: #000;
+}
+
+/* 壁纸 */
+/* 首页：九条斜切竖幅。当前看板娘那条展开成全彩，其余收窄、压暗、统一染成她的颜色 */
+.roster {
+  position: absolute;
+  left: 218px;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  overflow: clip;
+  background: #000;
+  transition: right 0.5s cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+[data-dr] .roster {
+  right: 456px;
+}
+.rin {
+  position: absolute;
+  inset: 0 -9vh;
+  display: flex;
+  transform: skewX(-7deg) translate3d(calc(var(--mx) * -8px), 0, 0);
+  /* 视差每帧改这一层的位移：单独成层，交给合成器，不重绘里面的立绘 */
+  will-change: transform;
+}
+.strip {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  outline: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
+  background: #000;
+  transition: flex-grow 0.6s cubic-bezier(0.2, 0.9, 0.2, 1);
+  contain: layout paint;
+}
+.strip:first-child {
+  flex-basis: 9vh;
+  --sh: 4.5vh;
+}
+.strip:last-child {
+  flex-basis: 9vh;
+  --sh: -4.5vh;
+}
+.strip.on {
+  flex-grow: 7;
+}
+.strip:not(.on):hover,
+.strip.ping {
+  flex-grow: 2.3;
+}
+.strip img {
+  position: absolute;
+  left: calc(50% + var(--sh, 0px));
+  top: min(0px, calc(26vh - var(--fy) * 126vh));
+  height: 126%;
+  aspect-ratio: 2/3;
+  max-width: none;
+  transform: skewX(7deg) translateX(calc(var(--fx) * -100%)) scale(1.02);
+  filter: grayscale(1) brightness(0.42) contrast(1.15);
+  transition:
+    filter 0.45s,
+    transform 1.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  /*
+   * 每张立绘单独成层：换人时竖幅宽度在动、滤镜在变，成层后由合成器搬动和上滤镜，
+   * 不用每帧把十张大图重新画一遍（这是以前点竖幅卡顿的主要原因）。
+   */
+  will-change: transform;
+  backface-visibility: hidden;
+}
+.strip.on img {
+  filter: none;
+  transform: skewX(7deg) translateX(calc(var(--fx) * -100% - var(--my) * 3px))
+    scale(1.06);
+}
+.strip:not(.on):hover img,
+.strip.ping img {
+  filter: grayscale(0.15) brightness(0.85);
+}
+.strip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--acc);
+  mix-blend-mode: color;
+  opacity: 0.7;
+  transition:
+    opacity 0.45s,
+    background 0.5s;
+  pointer-events: none;
+}
+.strip.on::after,
+.strip:not(.on):hover::after,
+.strip.ping::after {
+  opacity: 0;
+}
+.strip::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.5),
+    transparent 22%,
+    transparent 55%,
+    rgba(0, 2, 14, 0.9) 92%
+  );
+}
+.sl {
+  position: absolute;
+  z-index: 2;
+  left: calc(50% + var(--sh, 0px));
+  top: 7.5vh;
+  transform: skewX(7deg) translateX(-50%);
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  color: rgba(255, 255, 255, 0.78);
+  text-shadow:
+    0 0 10px #000,
+    0 0 3px #000;
+  /* 不再过渡 font-size：字号逐帧变化要逐帧重排、重新栅格化文字 */
+  transition:
+    color 0.3s,
+    left 0.5s;
+}
+.sl small {
+  font: 600 9.5px var(--mono);
+  letter-spacing: 0.3em;
+  margin-top: 10px;
+  color: var(--c);
+}
+.strip.on .sl {
+  left: calc(34px + var(--sh, 0px) * 2);
+  font-size: 30px;
+  font-weight: 900;
+  font-style: italic;
+  color: #fff;
+  text-shadow:
+    0 0 30px var(--c),
+    0 2px 0 rgba(0, 0, 0, 0.5);
+}
+.strip.on .sl small {
+  font-size: 11px;
+}
+.strip:not(.on):hover .sl,
+.strip.ping .sl {
+  color: #fff;
+}
+[data-cond="off"] .rin {
+  filter: saturate(0.15) brightness(0.6);
+}
+[data-cond="low"] .rin {
+  filter: saturate(0.6) brightness(0.82);
+}
+.rin {
+  transition: filter 0.8s;
+}
+.tag {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  opacity: 0;
+  white-space: nowrap;
+  padding: 8px 13px 9px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #fff;
+  background: rgba(8, 18, 60, 0.92);
+  border: 1px solid color-mix(in srgb, var(--hc, #fff) 70%, transparent);
+  box-shadow:
+    0 10px 30px -10px rgba(0, 8, 50, 0.9),
+    0 0 22px -6px var(--hc, #fff);
+  transform: translate(-50%, -100%) scale(0.86);
+  transform-origin: 50% 100%;
+  transition:
+    opacity 0.2s,
+    transform 0.35s cubic-bezier(0.2, 1.5, 0.3, 1);
+}
+.tag.show {
+  opacity: 1;
+  transform: translate(-50%, -100%) scale(1);
+}
+.tag b {
+  color: var(--hc, #fff);
+  margin-right: 8px;
+}
+.shade {
+  display: none;
+}
+canvas#fx {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 10;
+}
