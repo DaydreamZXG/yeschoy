@@ -4,7 +4,7 @@ import {
   type ActivationToolId,
   type ModelBinding,
 } from "../configuration/activation";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { isReasonCode } from "../ipc/contract";
 import { invoke } from "../ipc/invoke";
 import { nextRequestId } from "../ipc/requestId";

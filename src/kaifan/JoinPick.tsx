@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ActivationToolId } from "../configuration/activation";
 import type { ToolConnection } from "../configuration/connections";
 import type { OpenResult } from "../configuration/launchApi";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { modelDisplayName } from "../model-profiles/profile";
 import { joinModel, type CardPicks } from "./cardInfo";
 import { JoinAlong } from "./JoinAlong";

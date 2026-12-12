@@ -6,7 +6,7 @@ import {
   runAccountCommand,
   type AccountProjection,
 } from "./session";
-import type { ConfigurationLineId } from "../configuration/preview";
+import type { CatalogLineId } from "./lineId";
 vi.mock("./session", async (load) => ({
   ...(await load<typeof import("./session")>()),
   runAccountCommand: vi.fn(),
@@ -304,7 +304,7 @@ describe("resilient account authorization", () => {
   });
   it("keeps authorization on its issuing route while the user changes network route", async () => {
     const { result, rerender } = renderHook(
-      ({ line }: { line: ConfigurationLineId }) => useAccountSession(line),
+      ({ line }: { line: CatalogLineId }) => useAccountSession(line),
       { initialProps: { line: "mainland_optimized" } },
     );
     await flush();

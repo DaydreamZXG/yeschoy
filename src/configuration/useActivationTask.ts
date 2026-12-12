@@ -8,7 +8,7 @@ import {
   type ActivationProgress,
   type ToolActivationProjection,
 } from "./activation";
-import type { AccountLineId } from "./preview";
+import type { AccountLineId } from "../account/lineId";
 
 export interface ActivationContext {
   key: string;

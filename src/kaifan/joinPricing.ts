@@ -10,7 +10,7 @@ import {
   chooseBillingGroup,
 } from "../configuration/billing";
 import type { ToolConnection } from "../configuration/connections";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import {
   isImageGenerationModel,
   modelDisplayName,

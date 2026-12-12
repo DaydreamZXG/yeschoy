@@ -6,7 +6,7 @@ import {
   STATION_TRUST_SYNC_EVENT,
 } from "../account/stationConnect";
 import type { AccountProjection } from "../account/session";
-import { isAccountLineId, type AccountLineId } from "../configuration/preview";
+import { isAccountLineId, type AccountLineId } from "../account/lineId";
 import { answerStationTrust } from "../ipc/desktop";
 
 export type LinkEvent =

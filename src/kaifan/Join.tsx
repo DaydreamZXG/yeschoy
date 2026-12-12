@@ -7,7 +7,7 @@ import type {
   ToolConnection,
 } from "../configuration/connections";
 import type { OpenResult } from "../configuration/launchApi";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { appDisplayName, findApp } from "../workbench/appCatalog";
 import type { CardPicks } from "./cardInfo";
 import { JoinPick } from "./JoinPick";

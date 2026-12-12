@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { modelDisplayName } from "../model-profiles/profile";
 import { originOfLine } from "./checkup";
 import { addressesOf, vendorName, type ProviderPreset } from "./providers";

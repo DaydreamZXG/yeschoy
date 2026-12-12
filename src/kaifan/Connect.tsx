@@ -2,10 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openStationConnectPage } from "../account/openStationConnectPage";
 import { connectWithKey } from "../account/session";
-import {
-  STATION_KEY_LINE_PREFIX,
-  type AccountLineId,
-} from "../configuration/preview";
+import { STATION_KEY_LINE_PREFIX, type AccountLineId } from "../account/lineId";
 import { openProviderKeyPage } from "../ipc/desktop";
 import { BUILTIN_STATION_ORIGINS } from "../station/stationProbe";
 import { appDisplayName, findApp } from "../workbench/appCatalog";

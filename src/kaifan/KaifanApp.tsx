@@ -17,7 +17,7 @@ import {
   isAccountLineId,
   isStationKeyLineId,
   type AccountLineId,
-} from "../configuration/preview";
+} from "../account/lineId";
 import { isImageGenerationModel } from "../model-profiles/profile";
 import { refreshModelCatalog } from "../model-profiles/remoteCatalog";
 import { ShutdownHost } from "./Shutdown";

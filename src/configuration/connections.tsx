@@ -16,7 +16,7 @@ import {
   type ModelBinding,
   type ActivationToolId,
 } from "./activation";
-import { isAccountLineId, type AccountLineId } from "./preview";
+import { isAccountLineId, type AccountLineId } from "../account/lineId";
 import { openConnection, type OpenResult } from "./launchApi";
 import { hasExactKeys, isRecord } from "../ipc/contract";
 import { invoke } from "../ipc/invoke";

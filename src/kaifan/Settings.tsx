@@ -19,7 +19,7 @@ import { useDesktopUpdate } from "../update/UpdateProvider";
 import { reportText, type CheckReport } from "./checkup";
 import { Drawer } from "./Drawer";
 import type { Mood, RosterId } from "./roster";
-import { isStationKeyLineId } from "../configuration/preview";
+import { isStationKeyLineId } from "../account/lineId";
 import { askToQuit } from "./Shutdown";
 import { isMuted, setMuted, sound } from "./sound";
 import { undoKey } from "./undo";

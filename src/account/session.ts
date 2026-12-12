@@ -1,4 +1,4 @@
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "./lineId";
 import {
   isAccountMoney,
   isRecentSavings,

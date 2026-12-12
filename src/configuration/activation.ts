@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import type { AccountLineId } from "./preview";
+import type { AccountLineId } from "../account/lineId";
 import { hasExactKeys, isRecord } from "../ipc/contract";
 import { invoke } from "../ipc/invoke";
 import { nextRequestId } from "../ipc/requestId";

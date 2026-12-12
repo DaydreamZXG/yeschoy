@@ -1,8 +1,5 @@
-import type {
-  AccountLineId,
-  ConfigurationLineId,
-} from "../configuration/preview";
-import { isAccountLineId } from "../configuration/preview";
+import type { AccountLineId, CatalogLineId } from "./lineId";
+import { isAccountLineId } from "./lineId";
 
 const STORAGE_KEY = "kaifan.accountLinePreference";
 
@@ -35,7 +32,7 @@ export function initialAccountLineId(): AccountLineId {
 
 export function catalogLineFromSnapshot(
   storedLineId: string | null | undefined,
-): ConfigurationLineId | null {
+): CatalogLineId | null {
   if (
     storedLineId === "mainland_optimized" ||
     storedLineId === "global_accelerated"

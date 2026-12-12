@@ -3,7 +3,7 @@ import {
   lineIdForStationConnectOrigin,
   stationConnectPageUrl,
 } from "../../connect/stationConnectPage";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "./lineId";
 import {
   isOfficialDistribution,
   REFERENCE_STATION_ORIGIN,

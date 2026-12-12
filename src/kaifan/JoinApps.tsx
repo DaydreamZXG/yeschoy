@@ -1,7 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import type { ToolConnection } from "../configuration/connections";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { RETIRED_APPS, WORKBENCH_APPS } from "../workbench/appCatalog";
 import type { JoinPricing } from "./joinPricing";
 import type { JoinScan } from "./joinScan";

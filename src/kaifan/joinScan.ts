@@ -5,7 +5,7 @@ import {
   type ActivationToolId,
 } from "../configuration/activation";
 import type { ToolConnection } from "../configuration/connections";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { WORKBENCH_APPS, isRetiredApp } from "../workbench/appCatalog";
 import { usesTerminal } from "./joinOutcome";
 import type { ProviderPreset } from "./providers";

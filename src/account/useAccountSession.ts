@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "./lineId";
 import {
   clearCachedSignedInProjection,
   readCachedSignedInProjection,

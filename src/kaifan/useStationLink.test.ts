@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountProjection } from "../account/session";
 import { STATION_CONNECT_PROGRESS_EVENT } from "../account/stationConnect";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { useStationLink } from "./useStationLink";
 
 const bus = vi.hoisted(() => ({

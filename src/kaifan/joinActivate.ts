@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ActivationToolId } from "../configuration/activation";
 import type { ConnectionResponse } from "../configuration/connections";
 import type { OpenResult } from "../configuration/launchApi";
-import type { AccountLineId } from "../configuration/preview";
+import type { AccountLineId } from "../account/lineId";
 import { useActivationTask } from "../configuration/useActivationTask";
 import type { InstallationProgress } from "../installation/api";
 import {
