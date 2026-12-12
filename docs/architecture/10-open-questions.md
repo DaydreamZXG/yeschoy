@@ -11,7 +11,7 @@
 | Q5 | 要不要意图日志与崩溃后向前完成（cc-switch `mode/operation` 的做法）？ | 当前崩溃语义是「下次启动还原」（安全方向）；向前完成能少打扰用户但复杂 | P3/P4 稳定后再议；出现「崩溃后要求用户手动清理」的真实反馈再上 | 维护者 |
 | Q6 | Linux 要不要进 PR CI 原生编译？ | D5 这类 Linux 特有缺陷（浏览器打不开）PR 阶段发现不了；但 CI 分钟紧张 | 折中：nightly/weekly Linux build + 冒烟（代价小，见 [07 · 7.9](07-migration-roadmap.md)） | 维护者 |
 | Q7 | 要不要用 ts-rs/schemars 从 Rust 生成 TS 类型？ | 能消掉一部分手写解码器样板 | 暂不（[ADR-0004](adr/0004-ipc-contract-fixtures.md)）；等 golden 对齐跑了两个版本、漂移痛点仍在时再评估 | 维护者 |
-| Q8 | 治理：`AGENTS.md` 入库？CODEOWNERS 扩充？维护者备份（bus factor 1，R13）？ | 单人项目的连续性 | 三项都建议做；`AGENTS.md` 入库只是删 `.gitignore` 一行 | 维护者 |
+| Q8 | 治理：`AGENTS.md` 入库？CODEOWNERS 扩充？维护者备份（bus factor 1，R13）？ | 单人项目的连续性 | `AGENTS.md` 已入库（删 `.gitignore` 一行，本地 main 未推送）；CODEOWNERS 扩充与维护者备份仍建议做 | 维护者 |
 | Q9 | 发布门禁（`release.yml` gate）要不要补 clippy 和 Rust 测试？ | 当前 gate 只到 fmt；发布质量靠 PR CI 间接保证 | 建议补：两步脚本各一行，成本极低 | 维护者 |
 | Q10 | 型号查找的两处大小写分歧要不要对齐？（`contracts/model-lookup.vectors.json` 里写了 `rust`/`ts` 两个答案的两条） | `Claude-Sonnet-4-6`：Rust 的 profile 对 `claude-` 开头的 id 只认官方写法（`7ecca46` 起），TS 不分大小写，界面会标注能力，写进 Claude 配置的那侧不认。`Gemini-3.7-Flash-HIGH`：TS 拆档位后缀不分大小写（`profile.test.ts` 有专门用例），Rust 的 `split_effort_suffix` 区分大小写，像是只修了一侧 | 第一条是有意的（写配置的那侧不猜），保持现状。第二条建议让 Rust 也不分大小写，但它影响写进第三方配置的能力族和路由，先确认 `split_effort_suffix` 区分大小写是不是故意的，再改，并同步改向量 | 维护者 |
 
