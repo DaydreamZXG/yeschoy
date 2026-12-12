@@ -462,6 +462,181 @@ pub(crate) async fn resolve_preferred_installation(
         .ok_or(AdapterFailure::ToolNotFound)
 }
 
+/// 默认型号走哪种格式。只有 Claude Code 和 Codex 的配置要按它写。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelTransport {
+    Claude(ClaudeTransport),
+    Codex(tool_credentials::CodexTransport),
+}
+
+/// 一个应用拼好、还没落盘的配置改动。
+pub(crate) enum PreparedAdapter {
+    ClaudeCode(claude_code::Prepared),
+    ClaudeDesktop(claude_desktop::Prepared),
+    CodexDesktop(codex_desktop::Prepared),
+    Pi(pi::Prepared),
+    OpenCode(opencode::Prepared),
+    Cline(cline::Prepared),
+    Hermes(hermes::Prepared),
+    OpenClaw(openclaw::Prepared),
+    /// Both DSH profiles: `dsh_web` and `dsh_desktop`.
+    Dsh(dsh_web::Prepared),
+    WorkBuddy(workbuddy::Prepared),
+    CursorPP(cursorpp::Prepared),
+    ZCode(zcode::Prepared),
+}
+
+impl PreparedAdapter {
+    pub(crate) fn changes(&self) -> &[common::FileChange] {
+        match self {
+            Self::ClaudeCode(v) => v.changes(),
+            Self::ClaudeDesktop(v) => v.changes(),
+            Self::CodexDesktop(v) => v.changes(),
+            Self::Pi(v) => v.changes(),
+            Self::OpenCode(v) => v.changes(),
+            Self::Cline(v) => v.changes(),
+            Self::Hermes(v) => v.changes(),
+            Self::OpenClaw(v) => v.changes(),
+            Self::Dsh(v) => v.changes(),
+            Self::WorkBuddy(v) => v.changes(),
+            Self::CursorPP(v) => v.changes(),
+            Self::ZCode(v) => v.changes(),
+        }
+    }
+
+    pub(crate) fn codex_provider_id(&self) -> Option<&str> {
+        match self {
+            Self::CodexDesktop(value) => Some(value.provider_id()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn commit(&mut self) -> Result<(), AdapterFailure> {
+        match self {
+            Self::ClaudeCode(value) => value.commit(),
+            Self::ClaudeDesktop(value) => value.commit(),
+            Self::CodexDesktop(value) => value.commit(),
+            Self::Pi(value) => value.commit(),
+            Self::OpenCode(value) => value.commit(),
+            Self::Cline(value) => value.commit(),
+            Self::Hermes(value) => value.commit(),
+            Self::OpenClaw(value) => value.commit(),
+            Self::Dsh(value) => value.commit(),
+            Self::WorkBuddy(value) => value.commit(),
+            Self::CursorPP(value) => value.commit(),
+            Self::ZCode(value) => value.commit(),
+        }
+    }
+
+    pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        match self {
+            Self::ClaudeCode(value) => value.rollback(),
+            Self::ClaudeDesktop(value) => value.rollback(),
+            Self::CodexDesktop(value) => value.rollback(),
+            Self::Pi(value) => value.rollback(),
+            Self::OpenCode(value) => value.rollback(),
+            Self::Cline(value) => value.rollback(),
+            Self::Hermes(value) => value.rollback(),
+            Self::OpenClaw(value) => value.rollback(),
+            Self::Dsh(value) => value.rollback(),
+            Self::WorkBuddy(value) => value.rollback(),
+            Self::CursorPP(value) => value.rollback(),
+            Self::ZCode(value) => value.rollback(),
+        }
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        match self {
+            Self::ClaudeCode(value) => value.validate_existing(),
+            Self::ClaudeDesktop(value) => value.validate_existing(),
+            Self::CodexDesktop(value) => value.validate_existing(),
+            Self::Pi(value) => value.validate_existing(),
+            Self::OpenCode(value) => value.validate_existing(),
+            Self::Cline(value) => value.validate_existing(),
+            Self::Hermes(value) => value.validate_existing(),
+            Self::OpenClaw(value) => value.validate_existing(),
+            Self::Dsh(value) => value.validate_existing(),
+            Self::WorkBuddy(value) => value.validate_existing(),
+            Self::CursorPP(value) => value.validate_existing(),
+            Self::ZCode(value) => value.validate_existing(),
+        }
+    }
+}
+
+/// 按凭据里的型号名单拼出应用该有的配置，只在内存里，不碰盘。接入写盘前、
+/// 「打开使用」和连接列表检查设置有没有被改过，都走这一处分派。
+///
+/// `transport` 是默认型号的格式，Claude Code 和 Codex 缺了它就拒绝；
+/// `codex_provider_hint` 只有接入时才有（旧版回执里记的供应商名）。
+pub(crate) fn prepare_catalog(
+    home: &Path,
+    tool: ToolId,
+    credential: &ToolCredential,
+    transport: Option<ModelTransport>,
+    codex_provider_hint: Option<&str>,
+) -> Result<PreparedAdapter, AdapterFailure> {
+    let models = credential.model_ids();
+    let model = credential.model_id.as_str();
+    let origin = credential.origin.as_str();
+    let local = credential.local_gateway_token.as_deref();
+    // 穷尽匹配：新增应用不写明怎么拼配置就编译不过。
+    match tool {
+        ToolId::ClaudeCode => claude_code::prepare_catalog(
+            home,
+            origin,
+            model,
+            match transport {
+                Some(ModelTransport::Claude(v)) => v,
+                _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
+            },
+            local,
+            &models,
+        )
+        .map(PreparedAdapter::ClaudeCode),
+        ToolId::ClaudeDesktop => claude_desktop::prepare_catalog(home, model, local, &models)
+            .map(PreparedAdapter::ClaudeDesktop),
+        ToolId::CodexDesktop => codex_desktop::prepare_catalog_with_provider_hint(
+            home,
+            origin,
+            model,
+            match transport {
+                Some(ModelTransport::Codex(v)) => v,
+                _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
+            },
+            Some(credential.upstream_key()),
+            &models,
+            codex_provider_hint,
+        )
+        .map(PreparedAdapter::CodexDesktop),
+        ToolId::Pi => pi::prepare_catalog(home, origin, model, &models).map(PreparedAdapter::Pi),
+        // 只写本地令牌：中转站 key 留在钥匙串里，由 opencode_bridge 转发时取。
+        ToolId::Opencode => {
+            opencode::prepare_catalog(home, model, &models, local).map(PreparedAdapter::OpenCode)
+        }
+        // Cline 一次只用一个型号，同样只写本地令牌。
+        ToolId::Cline => cline::prepare(home, model, local).map(PreparedAdapter::Cline),
+        ToolId::Hermes => hermes::prepare(home, model, local).map(PreparedAdapter::Hermes),
+        // OpenClaw 和 OpenCode 一样能在自己的界面里换型号：整份名单都写进去。
+        ToolId::Openclaw => {
+            openclaw::prepare_catalog(home, model, &models, local).map(PreparedAdapter::OpenClaw)
+        }
+        // One DSH provider per billing group, each with its own scoped key.
+        ToolId::DshWeb => {
+            dsh_web::prepare_catalog(home, origin, model, &dsh_web::routes(credential))
+                .map(PreparedAdapter::Dsh)
+        }
+        ToolId::DshDesktop => {
+            dsh_web::prepare_desktop_catalog(home, origin, model, &dsh_web::routes(credential))
+                .map(PreparedAdapter::Dsh)
+        }
+        ToolId::Workbuddy => {
+            workbuddy::prepare_catalog(home, credential).map(PreparedAdapter::WorkBuddy)
+        }
+        ToolId::Cursorpp => cursorpp::prepare(home, credential).map(PreparedAdapter::CursorPP),
+        ToolId::Zcode => zcode::prepare(home, credential).map(PreparedAdapter::ZCode),
+    }
+}
+
 /// 已接好的应用，配置还是不是这份凭据该有的样子。只读：`prepare` 只在内存里拼出该写的
 /// 内容，`validate_existing` 拿它和盘上的比，容得下用户自己加的无关设置。
 /// 「打开使用」之前和连接列表判断「设置被改过」都用它。
@@ -471,71 +646,25 @@ pub(crate) fn validate_settings(
     credential: &ToolCredential,
 ) -> Result<(), AdapterFailure> {
     if credential.has_model_set() {
-        let models = credential.model_ids();
-        // Each adapter owns its endpoint choice. Claude Code's catalog path
-        // resolves to its local compatibility pass-through inside prepare.
-        let origin = credential.origin.clone();
-        let local = credential.local_gateway_token.as_deref();
-        let ct = if credential.claude_transport.as_deref() == Some("chat_bridge") {
-            ClaudeTransport::ChatBridge
-        } else {
-            ClaudeTransport::DirectAnthropic
+        let tool = ToolId::from_slug(tool).ok_or(AdapterFailure::UnsupportedProfile)?;
+        let transport = match tool {
+            ToolId::ClaudeCode => Some(ModelTransport::Claude(
+                if credential.claude_transport.as_deref() == Some("chat_bridge") {
+                    ClaudeTransport::ChatBridge
+                } else {
+                    ClaudeTransport::DirectAnthropic
+                },
+            )),
+            ToolId::CodexDesktop => Some(ModelTransport::Codex(
+                if credential.codex_transport.as_deref() == Some("chat_bridge") {
+                    tool_credentials::CodexTransport::ChatBridge
+                } else {
+                    tool_credentials::CodexTransport::DirectResponses
+                },
+            )),
+            _ => None,
         };
-        let xt = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-            tool_credentials::CodexTransport::ChatBridge
-        } else {
-            tool_credentials::CodexTransport::DirectResponses
-        };
-        return match tool {
-            "claude_code" => claude_code::prepare_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                ct,
-                local,
-                &models,
-            )?
-            .validate_existing(),
-            "claude_desktop" => {
-                claude_desktop::prepare_catalog(home, &credential.model_id, local, &models)?
-                    .validate_existing()
-            }
-            "codex_desktop" => codex_desktop::prepare_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                xt,
-                Some(credential.upstream_key()),
-                &models,
-            )?
-            .validate_existing(),
-            "pi" => pi::prepare_catalog(home, &origin, &credential.model_id, &models)?
-                .validate_existing(),
-            "opencode" => opencode::prepare_catalog(home, &credential.model_id, &models, local)?
-                .validate_existing(),
-            "cline" => cline::prepare(home, &credential.model_id, local)?.validate_existing(),
-            "hermes" => hermes::prepare(home, &credential.model_id, local)?.validate_existing(),
-            "openclaw" => openclaw::prepare_catalog(home, &credential.model_id, &models, local)?
-                .validate_existing(),
-            "dsh_web" => dsh_web::prepare_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                &dsh_web::routes(credential),
-            )?
-            .validate_existing(),
-            "dsh_desktop" => dsh_web::prepare_desktop_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                &dsh_web::routes(credential),
-            )?
-            .validate_existing(),
-            "workbuddy" => workbuddy::prepare_catalog(home, credential)?.validate_existing(),
-            "cursorpp" => cursorpp::prepare(home, credential)?.validate_existing(),
-            "zcode" => zcode::prepare(home, credential)?.validate_existing(),
-            _ => Err(AdapterFailure::UnsupportedProfile),
-        };
+        return prepare_catalog(home, tool, credential, transport, None)?.validate_existing();
     }
     // Preparation stages bytes in memory only. Validation is read-only and
     // shared with post-write readback, so it tolerates unrelated user settings.
@@ -983,5 +1112,68 @@ mod tests {
             .join("Codex.app/Contents/Resources/codex")
             .exists());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn catalog_credential() -> ToolCredential {
+        let route = |model: &str| tool_credentials::ToolModelRoute {
+            model_id: model.into(),
+            billing_group: "default".into(),
+            origin: "https://yeschoy.com".into(),
+            api_key: "synthetic-test-key-only".into(),
+            claude_transport: None,
+            codex_transport: None,
+        };
+        ToolCredential {
+            pasted_key: false,
+            api_key: "synthetic-test-key-only".into(),
+            origin: "https://yeschoy.com".into(),
+            model_id: "test-model".into(),
+            local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
+            codex_transport: None,
+            claude_transport: None,
+            models: vec![route("test-model"), route("other-model")],
+        }
+    }
+
+    /// 接入时缺了默认型号的格式，Claude Code 和 Codex 不能猜一个写进去。
+    /// 检查在碰任何文件之前，所以这里给一个不存在的家目录也安全。
+    #[test]
+    fn claude_code_and_codex_refuse_a_missing_or_foreign_transport() {
+        let home = Path::new("/nonexistent-yeschoy-home");
+        let credential = catalog_credential();
+        let codex = Some(ModelTransport::Codex(
+            tool_credentials::CodexTransport::DirectResponses,
+        ));
+        let claude = Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic));
+        for (tool, transport) in [
+            (ToolId::ClaudeCode, None),
+            (ToolId::ClaudeCode, codex),
+            (ToolId::CodexDesktop, None),
+            (ToolId::CodexDesktop, claude),
+        ] {
+            assert_eq!(
+                prepare_catalog(home, tool, &credential, transport, None).err(),
+                Some(AdapterFailure::ConfigurationFailed("invalid_request")),
+                "{tool:?}"
+            );
+        }
+    }
+
+    /// 接入写下的配置，「打开使用」前的检查必须认：两边走的是同一处分派。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_activation_writes_is_what_the_open_check_accepts() {
+        let home = common::temporary_working_directory("prepare-catalog-roundtrip").unwrap();
+        let credential = catalog_credential();
+        assert!(validate_settings(&home, "claude_desktop", &credential).is_err());
+        let mut prepared =
+            prepare_catalog(&home, ToolId::ClaudeDesktop, &credential, None, None).unwrap();
+        assert!(!prepared.changes().is_empty());
+        prepared.commit().unwrap();
+        assert!(validate_settings(&home, "claude_desktop", &credential).is_ok());
+        let mut other = catalog_credential();
+        other.local_gateway_token = Some(format!("ycg-{}", "b".repeat(64)));
+        assert!(validate_settings(&home, "claude_desktop", &other).is_err());
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

@@ -25,9 +25,8 @@ use crate::{
     connectivity_core::request_id_is_valid,
     shutdown_coordinator,
     tool_adapters::{
-        self, claude_code, claude_desktop, cline, codex_desktop, cursorpp, desktop_lifecycle,
-        dsh_web, hermes, openclaw, opencode, pi, workbuddy, zcode, AdapterFailure,
-        ResolvedInstallation,
+        self, claude_code, claude_desktop, codex_desktop, desktop_lifecycle, dsh_web,
+        AdapterFailure, ModelTransport, PreparedAdapter, ResolvedInstallation,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential, ToolModelRoute},
     tool_registry::{ToolId, SLUGS, TOKEN_NAME_PREFIX},
@@ -356,12 +355,6 @@ struct TokenLease {
     retire_after_commit: Vec<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModelTransport {
-    Claude(ClaudeTransport),
-    Codex(tool_credentials::CodexTransport),
-}
-
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -536,82 +529,6 @@ fn credential_for_models(
     })
 }
 
-enum PreparedAdapter {
-    ClaudeCode(claude_code::Prepared),
-    ClaudeDesktop(claude_desktop::Prepared),
-    CodexDesktop(codex_desktop::Prepared),
-    Pi(pi::Prepared),
-    OpenCode(opencode::Prepared),
-    Cline(cline::Prepared),
-    Hermes(hermes::Prepared),
-    OpenClaw(openclaw::Prepared),
-    /// Both DSH profiles: `dsh_web` and `dsh_desktop`.
-    Dsh(dsh_web::Prepared),
-    WorkBuddy(workbuddy::Prepared),
-    CursorPP(cursorpp::Prepared),
-    ZCode(zcode::Prepared),
-}
-
-impl PreparedAdapter {
-    fn changes(&self) -> &[tool_adapters::common::FileChange] {
-        match self {
-            Self::ClaudeCode(v) => v.changes(),
-            Self::ClaudeDesktop(v) => v.changes(),
-            Self::CodexDesktop(v) => v.changes(),
-            Self::Pi(v) => v.changes(),
-            Self::OpenCode(v) => v.changes(),
-            Self::Cline(v) => v.changes(),
-            Self::Hermes(v) => v.changes(),
-            Self::OpenClaw(v) => v.changes(),
-            Self::Dsh(v) => v.changes(),
-            Self::WorkBuddy(v) => v.changes(),
-            Self::CursorPP(v) => v.changes(),
-            Self::ZCode(v) => v.changes(),
-        }
-    }
-
-    fn codex_provider_id(&self) -> Option<&str> {
-        match self {
-            Self::CodexDesktop(value) => Some(value.provider_id()),
-            _ => None,
-        }
-    }
-
-    fn commit(&mut self) -> Result<(), AdapterFailure> {
-        match self {
-            Self::ClaudeCode(value) => value.commit(),
-            Self::ClaudeDesktop(value) => value.commit(),
-            Self::CodexDesktop(value) => value.commit(),
-            Self::Pi(value) => value.commit(),
-            Self::OpenCode(value) => value.commit(),
-            Self::Cline(value) => value.commit(),
-            Self::Hermes(value) => value.commit(),
-            Self::OpenClaw(value) => value.commit(),
-            Self::Dsh(value) => value.commit(),
-            Self::WorkBuddy(value) => value.commit(),
-            Self::CursorPP(value) => value.commit(),
-            Self::ZCode(value) => value.commit(),
-        }
-    }
-
-    fn rollback(&mut self) -> Result<(), AdapterFailure> {
-        match self {
-            Self::ClaudeCode(value) => value.rollback(),
-            Self::ClaudeDesktop(value) => value.rollback(),
-            Self::CodexDesktop(value) => value.rollback(),
-            Self::Pi(value) => value.rollback(),
-            Self::OpenCode(value) => value.rollback(),
-            Self::Cline(value) => value.rollback(),
-            Self::Hermes(value) => value.rollback(),
-            Self::OpenClaw(value) => value.rollback(),
-            Self::Dsh(value) => value.rollback(),
-            Self::WorkBuddy(value) => value.rollback(),
-            Self::CursorPP(value) => value.rollback(),
-            Self::ZCode(value) => value.rollback(),
-        }
-    }
-}
-
 fn prepare_adapter(
     request: &ToolActivationRequest,
     credential: &ToolCredential,
@@ -621,77 +538,15 @@ fn prepare_adapter(
     let home = crate::platform::user_home()
         .filter(|path| path.is_absolute() && path.is_dir())
         .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
-    let models = credential.model_ids();
-    let local = credential.local_gateway_token.as_deref();
-    // Each adapter owns its endpoint choice. Claude Code's catalog adapter and
-    // Claude Desktop use local pass-throughs; the remaining surfaces point at
-    // the relay directly.
-    let origin = credential.origin.clone();
-    let provider_key = credential.upstream_key();
-    match request.tool_id.as_str() {
-        "claude_code" => claude_code::prepare_catalog(
-            &home,
-            &origin,
-            &request.model_id,
-            match model_transport {
-                Some(ModelTransport::Claude(v)) => v,
-                _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
-            },
-            local,
-            &models,
-        )
-        .map(PreparedAdapter::ClaudeCode),
-        "claude_desktop" => {
-            claude_desktop::prepare_catalog(&home, &request.model_id, local, &models)
-                .map(PreparedAdapter::ClaudeDesktop)
-        }
-        "codex_desktop" => codex_desktop::prepare_catalog_with_provider_hint(
-            &home,
-            &origin,
-            &request.model_id,
-            match model_transport {
-                Some(ModelTransport::Codex(v)) => v,
-                _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
-            },
-            Some(provider_key),
-            &models,
-            codex_provider_hint,
-        )
-        .map(PreparedAdapter::CodexDesktop),
-        "pi" => {
-            pi::prepare_catalog(&home, &origin, &request.model_id, &models).map(PreparedAdapter::Pi)
-        }
-        // 只写本地令牌：中转站 key 留在钥匙串里，由 opencode_bridge 转发时取。
-        "opencode" => opencode::prepare_catalog(&home, &request.model_id, &models, local)
-            .map(PreparedAdapter::OpenCode),
-        // Cline 一次只用一个型号，同样只写本地令牌。
-        "cline" => cline::prepare(&home, &request.model_id, local).map(PreparedAdapter::Cline),
-        "hermes" => hermes::prepare(&home, &request.model_id, local).map(PreparedAdapter::Hermes),
-        // OpenClaw 和 OpenCode 一样能在自己的界面里换型号：整份名单都写进去。
-        "openclaw" => openclaw::prepare_catalog(&home, &request.model_id, &models, local)
-            .map(PreparedAdapter::OpenClaw),
-        // One DSH provider per billing group, each with its own scoped key.
-        "dsh_web" => dsh_web::prepare_catalog(
-            &home,
-            &origin,
-            &request.model_id,
-            &dsh_web::routes(credential),
-        )
-        .map(PreparedAdapter::Dsh),
-        "dsh_desktop" => dsh_web::prepare_desktop_catalog(
-            &home,
-            &origin,
-            &request.model_id,
-            &dsh_web::routes(credential),
-        )
-        .map(PreparedAdapter::Dsh),
-        "workbuddy" => {
-            workbuddy::prepare_catalog(&home, credential).map(PreparedAdapter::WorkBuddy)
-        }
-        "cursorpp" => cursorpp::prepare(&home, credential).map(PreparedAdapter::CursorPP),
-        "zcode" => zcode::prepare(&home, credential).map(PreparedAdapter::ZCode),
-        _ => Err(AdapterFailure::ConfigurationFailed("invalid_request")),
-    }
+    let tool = ToolId::from_slug(&request.tool_id)
+        .ok_or(AdapterFailure::ConfigurationFailed("invalid_request"))?;
+    tool_adapters::prepare_catalog(
+        &home,
+        tool,
+        credential,
+        model_transport,
+        codex_provider_hint,
+    )
 }
 
 async fn start_local_adapter(

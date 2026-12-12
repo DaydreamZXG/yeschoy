@@ -418,6 +418,7 @@ pub(crate) fn prepare(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_catalog(
     home: &Path,
     origin: &str,
