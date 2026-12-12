@@ -557,7 +557,7 @@
         "unsupported": "官方现在没有适合这台电脑的 {{app}} 安装包，可以去官网看看它支持哪些电脑，或者换一个应用。其实已经装了？",
         "incomplete": "找到了 {{app}}，但它缺了启动要用的东西，多半是没装完整。去官网重新装一遍再回来，我会自己再找。装在别处还有一份？",
         "gone": "之前你指给我的 {{app}} 位置现在找不到了，可能是挪了地方或者卸载了。重新告诉我它在哪，或者重新装一遍。",
-        "cursorpp": "这台电脑上没找到 Cursor++。YesChoy 只接你自己已经装好的 Cursor++，不替你安装。"
+        "cursorpp": "这台电脑上没找到 Cursor++。YesChoy 只接你自己已经装好的 Cursor++，不替你安装。照下面装好再回来，我会自己再找一遍。"
       },
       "byHandCli": "命令行版 {{app}} 其实已经装了，只是我没找到？",
       "pointOut": "告诉我它在哪",
@@ -579,6 +579,17 @@
       "systemDone": "装好了，让{{name}}接着接入 ➜",
       "systemReopen": "重新打开安装窗口",
       "systemDrop": "先不装了",
+      "cursorppGuide": {
+        "node": "先装好 Node.js 18 或更新的版本（官网 nodejs.org）。",
+        "run": "打开终端（Windows 上用 PowerShell），运行下面这条命令：",
+        "command": "安装命令",
+        "restart": "完全退出 Cursor 再打开，侧边栏出现 Cursor++ 面板就装好了。回到这里，我会自己再找一遍。",
+        "riskTitle": "装之前先知道：",
+        "riskPatch": "Cursor++ 是第三方做的，会改 Cursor 自己的程序文件。YesChoy 和 Cursor 官方都不对它负责。",
+        "riskTerms": "它绕开了 Cursor 官方的路线，可能不符合 Cursor 的使用条款，账号有被限制的风险。",
+        "riskUpdate": "Cursor 自己更新后，Cursor++ 可能就不起作用了，再运行一次上面的命令就行。",
+        "riskUninstall": "不想用了，在终端运行 {{command}}。"
+      },
       "cursorppConsent": "允许 YesChoy 修改 Cursor++ 的配置文件（~/.ccursor/providers.json）：加一项这个站点的设置，你自己原有的设置不动，断开时放回原样。"
     },
     "reveal": {

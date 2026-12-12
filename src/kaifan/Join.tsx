@@ -59,6 +59,7 @@ import {
   type RosterId,
 } from "./roster";
 import { isConnected, onOtherStation, workerOf } from "./stageState";
+import { CursorppGuide } from "./CursorppGuide";
 import { OtherApps } from "./OtherApps";
 import { vendorName, type ProviderPreset } from "./providers";
 import { sound } from "./sound";
@@ -1316,6 +1317,7 @@ export function Join({
                     )}
                   </p>
                 )}
+                {missing && app === "cursorpp" && <CursorppGuide />}
                 <div className="pf">
                   <p data-testid="kaifan-join-summary">
                     {!modelId

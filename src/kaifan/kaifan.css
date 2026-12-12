@@ -1811,6 +1811,11 @@ dialog.restore-dialog menu {
 /* —— 接入：选应用、选人 —— */
 .panel.jn {
   width: min(1040px, 94vw);
+  /* 应用全展开再加上安装步骤会比窗口高：在面板里滚，不让下半截被窗口裁掉。 */
+  max-height: calc(100% - 28px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
 }
 .pa small {
   font-size: 10.5px;
@@ -2769,6 +2774,33 @@ h4 + .set,
 }
 .oth dd .sm {
   flex: none;
+}
+/* Cursor++ 安装步骤：编号步骤里夹一行可复制的命令，下面是风险说明 */
+.jn .cpg {
+  margin-top: 14px;
+}
+.cpg ol {
+  display: grid;
+  gap: 10px;
+  padding-left: 20px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: #fff;
+}
+.cpg ol dl {
+  margin-top: 8px;
+}
+.cpg ol dl > div {
+  grid-template-columns: 90px minmax(0, 1fr);
+}
+.cpg .mend {
+  margin-top: 0;
+}
+.cpg .mend ul {
+  margin-top: 4px;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
 }
 
 /* 窗口没有系统标题栏。别的系统上三个窗口按钮浮在右上角；macOS 用系统自己的三个圆点。 */

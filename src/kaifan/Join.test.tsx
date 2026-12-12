@@ -2232,7 +2232,9 @@ describe("接入 Cursor++", () => {
     expect(activate.mock.calls[0][0].toolId).toBe("cursorpp");
   });
 
-  it("没装就照实说，不替他装也不给安装入口", async () => {
+  it("没装就照实说，不替他装，给出自己装的步骤和风险", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
     found([target("cursorpp", { status: "not_found", installations: [] })]);
     setup({ initialApp: "cursorpp" });
     const note = await screen.findByTestId("kaifan-join-absent");
@@ -2240,6 +2242,29 @@ describe("接入 Cursor++", () => {
     expect(note.querySelector("button")).toBeNull();
     expect(screen.queryByTestId("kaifan-join-go")).toBeNull();
     expect(screen.queryByTestId("kaifan-join-cursorpp-consent")).toBeNull();
+
+    const guide = screen.getByTestId("kaifan-join-cursorpp-guide");
+    expect(guide).toHaveTextContent("Node.js 18");
+    expect(guide).toHaveTextContent("npx @cometix/ccursor install");
+    const risk = screen.getByTestId("kaifan-join-cursorpp-risk");
+    expect(risk).toHaveTextContent(/改 Cursor 自己的程序文件/);
+    expect(risk).toHaveTextContent(/使用条款/);
+    expect(risk).toHaveTextContent("npx @cometix/ccursor uninstall");
+
+    fireEvent.click(within(guide).getByRole("button", { name: "复制" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("npx @cometix/ccursor install"),
+    );
+    expect(
+      await within(guide).findByRole("button", { name: "已复制" }),
+    ).toBeTruthy();
     expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("装好了 Cursor++ 就不再出安装步骤", async () => {
+    found([target("cursorpp")]);
+    setup({ initialApp: "cursorpp" });
+    await screen.findByTestId("kaifan-join-cursorpp-consent");
+    expect(screen.queryByTestId("kaifan-join-cursorpp-guide")).toBeNull();
   });
 });

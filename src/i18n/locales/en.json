@@ -557,7 +557,7 @@
         "unsupported": "There's no official {{app}} installer for this computer right now. Check its website for supported computers, or pick another app. Already have it?",
         "incomplete": "I found {{app}}, but it's missing something it needs to start, most likely an incomplete install. Reinstall it from its website and come back; I'll look again by myself. Have another copy elsewhere?",
         "gone": "The {{app}} location you showed me earlier is gone. It may have moved or been uninstalled. Show me where it is now, or install it again.",
-        "cursorpp": "Cursor++ isn't on this computer. YesChoy only connects a Cursor++ you've already installed yourself; it doesn't install it for you."
+        "cursorpp": "Cursor++ isn't on this computer. YesChoy only connects a Cursor++ you've already installed yourself; it doesn't install it for you. Install it as shown below and come back; I'll look again on my own."
       },
       "byHandCli": "Already have the {{app}} command-line version, and I just didn’t find it?",
       "pointOut": "Show me where it is",
@@ -579,6 +579,17 @@
       "systemDone": "Installed, let {{name}} connect it ➜",
       "systemReopen": "Reopen the install window",
       "systemDrop": "Not now",
+      "cursorppGuide": {
+        "node": "Install Node.js 18 or newer first (nodejs.org).",
+        "run": "Open a terminal (PowerShell on Windows) and run this command:",
+        "command": "Install command",
+        "restart": "Quit Cursor completely and open it again. When a Cursor++ panel shows up in the sidebar, it's installed. Come back here and I'll look again on my own.",
+        "riskTitle": "Before you install:",
+        "riskPatch": "Cursor++ is made by a third party and modifies Cursor's own program files. Neither YesChoy nor Cursor is responsible for it.",
+        "riskTerms": "It works around Cursor's official setup and may break Cursor's terms of service, so your account could be restricted.",
+        "riskUpdate": "After Cursor updates itself, Cursor++ may stop working. Run the command above again to fix it.",
+        "riskUninstall": "To remove it, run {{command}} in a terminal."
+      },
       "cursorppConsent": "Allow YesChoy to edit Cursor++'s settings file (~/.ccursor/providers.json): it adds one entry for this station, leaves your own settings alone, and puts everything back when you disconnect."
     },
     "reveal": {
