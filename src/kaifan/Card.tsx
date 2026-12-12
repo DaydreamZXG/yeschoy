@@ -23,8 +23,10 @@ import {
   pricesOf,
   tieredPricesOf,
   yuan,
+  bestSavingLabel,
+  savingLabel,
+  savingOf,
   type CardPicks,
-  type Discount,
 } from "./cardInfo";
 import { Drawer } from "./Drawer";
 import type { RosterId } from "./roster";
@@ -118,25 +120,13 @@ export function Card({
   const planName = (id: string) =>
     planLabelOf(models, id) ??
     (id === DEFAULT_BILLING_GROUP ? t("configuration.defaultGroupLabel") : id);
-  // 几折只在站点给了官方价时才说：没有官方价，倍率就不知道是相对什么打的折。
-  const discount = (value: Discount | null | undefined) => {
-    if (!value || !priced) return "";
-    // 中文说「几折」（十分之几），别的语言说百分之几：倍数写在文案里。
-    if (value.kind === "off")
-      return t("kaifan.card.off", {
-        n:
-          Math.round(value.tenths * Number(t("kaifan.card.offScale")) * 10) /
-          10,
-      });
-    if (value.kind === "over") return t("kaifan.card.over", { n: value.times });
-    return t(`kaifan.card.${value.kind}`);
-  };
-  const multiplier = (ratio: number | null) =>
-    ratio === null
-      ? t("kaifan.card.noRatio")
-      : t("kaifan.card.ratio", { n: Number(ratio.toFixed(3)) });
+  // 省多少按站点报的倍率算：倍率本身就是相对这个型号的基础价打的折。
+  const saving = (ratio: number | null | undefined) =>
+    savingLabel(t, savingOf(ratio));
 
-  const now = discount(plan?.discount);
+  const now = saving(plan?.ratio);
+  const best = (id: string) =>
+    bestSavingLabel(t, models.find((item) => item.id === id)?.billing?.groups);
   const says =
     who === "new"
       ? t("kaifan.card.say.new")
@@ -216,6 +206,7 @@ export function Card({
                   }}
                 >
                   <b>{modelDisplayName(id)}</b>
+                  {best(id) && <i data-testid="kaifan-card-best">{best(id)}</i>}
                   {note && <small>{note}</small>}
                 </button>
               );
@@ -246,17 +237,14 @@ export function Card({
                 <b>{planName(item.id)}</b>
                 {item.subscription && <i>{t("kaifan.card.subscription")}</i>}
                 {item.appOnly && <i>{t("kaifan.card.appOnly")}</i>}
-                <small>
-                  {discount(item.discount) || multiplier(item.ratio)}
-                </small>
+                <small>{saving(item.ratio) || t("kaifan.card.noRatio")}</small>
               </button>
             ))}
           </div>
-          {priced &&
-            plans.some(
-              (item) =>
-                item.discount?.kind === "off" || item.discount?.kind === "over",
-            ) && <p className="nt">{t("kaifan.card.planNote")}</p>}
+          {plans.some(
+            (item) =>
+              item.discount?.kind === "off" || item.discount?.kind === "over",
+          ) && <p className="nt">{t("kaifan.card.planNote")}</p>}
         </section>
       )}
       {model && prices && (

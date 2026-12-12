@@ -605,6 +605,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
     },
   ],
   provider_open_key_page_v1: () => null,
+  open_feedback_v1: () => null,
+  purge_all_data_v1: () => null,
   account_poll_authorization_v2: (a) => account(rid(a), scenario),
   account_begin_authorization_v2: (a) => account(rid(a), "signed_out"),
   account_cancel_authorization_v2: (a) => account(rid(a), "signed_out"),

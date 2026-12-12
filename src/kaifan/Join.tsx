@@ -36,10 +36,13 @@ import {
   isRetiredApp,
 } from "../workbench/appCatalog";
 import {
+  bestSavingLabel,
   joinModel,
   pickedPlan,
   planLabelOf,
   plansForApp,
+  savingLabel,
+  savingOf,
   type CardPicks,
   modelRoom,
 } from "./cardInfo";
@@ -766,6 +769,31 @@ export function Join({
   const planName = (id: string) =>
     planLabelOf(models, id) ??
     (id === DEFAULT_BILLING_GROUP ? t("configuration.defaultGroupLabel") : id);
+  // 挑型号、挑方案时把「省多少」写在名字后面：按站点报的倍率算。
+  const ratioOf = (id: string, group: string) =>
+    usable
+      .find((item) => item.id === id)
+      ?.billing?.groups.find((entry) => entry.id === group)?.ratio ?? null;
+  const savingFor = (id: string, group: string) =>
+    savingLabel(t, savingOf(ratioOf(id, group)));
+  const withSaving = (label: string, id: string, group: string) => {
+    const saving = savingFor(id, group);
+    return saving ? `${label} · ${saving}` : label;
+  };
+  const modelOption = (id: string) => {
+    const best = bestSavingLabel(
+      t,
+      plansForApp(
+        app,
+        usable.find((item) => item.id === id),
+      ),
+    );
+    return best ? `${modelDisplayName(id)} · ${best}` : modelDisplayName(id);
+  };
+  const onlySaving =
+    modelId && offered.length === 1 && !gone
+      ? savingFor(modelId, offered[0])
+      : "";
   const plan = {
     model: modelDisplayName(modelId),
     from: planName(billingGroup),
@@ -1037,7 +1065,7 @@ export function Join({
                     >
                       {ids.map((id) => (
                         <option key={id} value={id}>
-                          {modelDisplayName(id)}
+                          {modelOption(id)}
                         </option>
                       ))}
                     </select>
@@ -1058,11 +1086,19 @@ export function Join({
                         )}
                         {offered.map((id) => (
                           <option key={id} value={id}>
-                            {planName(id)}
+                            {withSaving(planName(id), modelId, id)}
                           </option>
                         ))}
                       </select>
                     )}
+                  {onlySaving && (
+                    <small className="sv" data-testid="kaifan-join-saving">
+                      {t("kaifan.join.onlyPlan", {
+                        plan: planName(offered[0]),
+                        saving: onlySaving,
+                      })}
+                    </small>
+                  )}
                 </p>
                 <div className="cards">
                   {people.map((id, index) => {
@@ -1160,7 +1196,7 @@ export function Join({
                                   >
                                     {offer.map((group) => (
                                       <option key={group} value={group}>
-                                        {planName(group)}
+                                        {withSaving(planName(group), id, group)}
                                       </option>
                                     ))}
                                   </select>

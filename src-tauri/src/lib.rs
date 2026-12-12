@@ -24,8 +24,10 @@ mod config_reveal;
 mod connection_recovery;
 mod connectivity;
 mod connectivity_core;
+mod data_purge;
 mod desktop_app_discovery;
 mod desktop_app_discovery_core;
+mod feedback;
 mod hermes_bridge;
 mod legacy;
 #[cfg(target_os = "linux")]
@@ -58,6 +60,7 @@ mod station_connect_exchange;
 mod station_connect_loopback;
 mod station_probe;
 mod station_trust;
+mod storage;
 mod token_estimate;
 mod tool_activation;
 mod tool_adapters;
@@ -71,6 +74,7 @@ mod ui_language;
 mod window_appearance;
 mod windows_cli_locations;
 
+pub use data_purge::purge_helper_exit_code;
 pub use tool_credentials::credential_helper_exit_code;
 
 use exit_restore::{ExitResponse, ExitStatus};
@@ -89,8 +93,10 @@ const EXIT_PROGRESS_EVENT: &str = "yeschoy://exit-progress";
 pub fn run() {
     #[cfg(target_os = "linux")]
     linux_renderer::prefer_cpu_painting();
-    logging::init();
+    // 先搬旧数据目录再开日志：日志写在数据目录里，Windows 上开着的日志文件
+    // 会让整个目录改不了名。
     legacy::move_in();
+    logging::init();
     log::info!("{FRONTEND_MODE_MARKER} selected={FRONTEND_MODE}");
     let claude_code_runtime = tool_adapters::claude_code::ClaudeCodeRuntimeState::default();
     let resume_claude_code_runtime = claude_code_runtime.clone();
@@ -149,8 +155,12 @@ pub fn run() {
             native_shell::refresh_menu(app.handle());
             #[cfg(target_os = "linux")]
             linux_renderer::reload_when_renderer_dies(app);
-            station_trust::initialize(app.path().app_data_dir().ok());
-            probe_marks::initialize(app.path().app_data_dir().ok());
+            storage::gather_scattered(
+                app.path().app_data_dir().ok(),
+                app.path().app_cache_dir().ok(),
+            );
+            station_trust::initialize(storage::state_dir());
+            probe_marks::initialize(storage::state_dir());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             if let Err(error) = station_connect::wire_station_connect_deep_link(app.handle()) {
                 log::warn!("station_connect stage=wire_deep_link_failed error={error}");
@@ -275,11 +285,16 @@ pub fn run() {
             station_connect::station_trust_origin_v1,
             station_connect::station_trust_state_v1,
             station_connect::station_trust_forget_v1,
-            station_probe::station_probe_v1
+            station_probe::station_probe_v1,
+            feedback::open_feedback_v1,
+            data_purge::purge_all_data_v1
         ])
         .build(tauri::generate_context!())
         .expect("failed to run the YesChoy desktop shell");
     app.run(|app, event| {
+        if let tauri::RunEvent::Exit = event {
+            data_purge::launch_after_exit();
+        }
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if shutdown().progress() != ShutdownProgress::ExitRequested {
                 api.prevent_exit();
@@ -600,6 +615,11 @@ fn begin_user_shutdown<R: tauri::Runtime>(
         });
     }
     exit_response()
+}
+
+/// 「彻底卸载」清完钥匙串之后走的退出：应用已经都改回去了，不再还原一遍。
+pub(crate) fn begin_purge_shutdown<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> ExitResponse {
+    begin_user_shutdown(app, false)
 }
 
 pub(crate) async fn drain_desktop_runtimes<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {

@@ -203,7 +203,6 @@
   },
   "kaifan": {
     "appName": "YesChoy",
-    "mark": "Y",
     "backHome": "Back to home",
     "close": "Close",
     "listSeparator": ", ",
@@ -223,6 +222,15 @@
       "capCast_other": "{{count}} ONLINE",
       "capCastUnknown": "ROLL CALL",
       "capWelcome": "WELCOME BACK"
+    },
+    "feedback": {
+      "nav": "Feedback",
+      "bug": "Report a bug",
+      "bugHint": "Something broke or showed an error",
+      "experience": "Share UX feedback",
+      "experienceHint": "Something felt awkward",
+      "note": "Opens GitHub in your browser, prefilled with only the version and OS.",
+      "failed": "Couldn't open the browser. You can file an issue at DaydreamZXG/yeschoy on GitHub."
     },
     "nav": {
       "label": "Menu",
@@ -445,6 +453,7 @@
       "incomplete": "Incomplete",
       "whichInstall": "Found several copies — which one",
       "whichOne": "Who goes",
+      "onlyPlan": "{{plan}} · {{saving}}",
       "along": "Also bringing {{count}} more",
       "alongNone": "Bring other models too",
       "alongPlan": "Price plan for {{model}}",
@@ -649,9 +658,12 @@
       "subscription": "Monthly pass",
       "appOnly": "App-only price",
       "planHint": "Optional. The station's standard group is used by default",
-      "planNote": "Discounts come from the multiplier the station reports. Top-up bonuses are not included.",
+      "planNote": "Savings come from the multiplier the station reports. Top-up bonuses are not included.",
       "cheapest": "Cheapest",
       "offScale": "10",
+      "save": "Save {{n}}%",
+      "saveUpTo": "Up to {{n}}% off",
+      "overPercent": "{{n}}% more",
       "off": "about {{n}}% of list price",
       "full": "list price",
       "free": "free",
@@ -677,8 +689,8 @@
         "new": "I'm a new model on this station and nobody has drawn me yet. I work all the same.",
         "none": "This station has no model I can use right now.",
         "noPlans": "This station didn't tell me which price plans it has, so I won't guess at prices.",
-        "noPrice": "I'm on “{{plan}}”. This station gives no list price, so I can't work out the discount and won't guess.",
-        "one": "I have a single price plan here, {{discount}}. Nothing to choose.",
+        "noPrice": "I'm on “{{plan}}”. This station doesn't report a multiplier for it, so I can't work out the savings and won't guess.",
+        "one": "I have a single price plan here ({{discount}}). Nothing to choose.",
         "many": "I'm on “{{plan}}”, {{discount}}. Pick another below if you like."
       }
     },
@@ -853,6 +865,24 @@
       },
       "quit": "Quit the app",
       "quitNote": "Closing the window only sends it to the background, so connected apps keep working. Quit here to exit fully; you will be asked what to do with app settings first.",
+      "purge": {
+        "title": "Uninstall",
+        "label": "Remove YesChoy completely",
+        "note": "First puts every connected app back to its original settings, then deletes everything YesChoy left on this computer: sign-in, keys, records, caches and logs, and quits. On macOS YesChoy is moved to the Trash; on Windows the uninstaller opens. If the command-line workspace folder holds your own files, that folder is kept.",
+        "action": "Remove completely",
+        "yes": "Yes, delete everything",
+        "ask": "Delete everything? Connected apps go back to how they were first, then YesChoy cleans up everything it left behind and quits.",
+        "busy": "Cleaning up…",
+        "working": "Putting apps back first, then cleaning up.",
+        "leaving": "All apps are back to normal. Quitting now; the remaining files are deleted after it closes.",
+        "fail": {
+          "restore_incomplete": "Some apps were not put back. Save and close apps such as Codex or Claude, then try again. Nothing was deleted.",
+          "claude_login_restore_failed": "Claude Code's original sign-in could not be put back, so nothing was deleted. Try again.",
+          "secure_storage_unavailable": "The system keychain could not be opened, so nothing was deleted. Unlock it and try again.",
+          "assistant_shutting_down": "YesChoy is already quitting. Wait for it to finish.",
+          "generic": "Cleanup did not finish. Try again."
+        }
+      },
       "quitAction": "Quit"
     }
   }

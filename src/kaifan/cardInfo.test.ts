@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { AccountModel } from "../account/session";
 import {
   discountOf,
+  lowestRatio,
+  savingOf,
   pickedModel,
   pickedPlan,
   plansOf,
@@ -59,6 +61,37 @@ describe("discountOf", () => {
     expect(discountOf(undefined)).toBeNull();
     expect(discountOf(Number.NaN)).toBeNull();
     expect(discountOf(-1)).toBeNull();
+  });
+});
+
+describe("savingOf", () => {
+  it("倍率写成省百分之几", () => {
+    expect(savingOf(0.35)).toEqual({ kind: "save", percent: 65 });
+    expect(savingOf(0.15)).toEqual({ kind: "save", percent: 85 });
+    expect(savingOf(1)).toEqual({ kind: "full" });
+    expect(savingOf(0.998)).toEqual({ kind: "full" });
+    expect(savingOf(1.5)).toEqual({ kind: "over", percent: 50 });
+    expect(savingOf(1.004)).toEqual({ kind: "full" });
+    expect(savingOf(0)).toEqual({ kind: "free" });
+  });
+
+  it("收钱的方案不写成省 100%", () => {
+    expect(savingOf(0.001)).toEqual({ kind: "save", percent: 99 });
+  });
+
+  it("没给或不正常的倍率不写", () => {
+    expect(savingOf(null)).toBeNull();
+    expect(savingOf(undefined)).toBeNull();
+    expect(savingOf(Number.NaN)).toBeNull();
+    expect(savingOf(-1)).toBeNull();
+  });
+
+  it("最低倍率只看给了的", () => {
+    expect(lowestRatio([{ ratio: 0.5 }, { ratio: null }, { ratio: 0.2 }])).toBe(
+      0.2,
+    );
+    expect(lowestRatio([{ ratio: null }])).toBeNull();
+    expect(lowestRatio(undefined)).toBeNull();
   });
 });
 

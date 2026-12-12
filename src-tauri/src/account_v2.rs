@@ -1007,6 +1007,11 @@ fn forget_app_token(line_id: &str) {
     }
 }
 
+/// 「彻底卸载」用：删掉保存的登录（连同这个站的应用令牌）。
+pub(crate) fn forget_stored_session() -> Result<(), ()> {
+    delete_stored_session()
+}
+
 fn delete_stored_session() -> Result<(), ()> {
     if let Ok(Some(stored)) = load_stored_session() {
         forget_app_token(&stored.line_id);

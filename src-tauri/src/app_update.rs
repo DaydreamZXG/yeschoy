@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
 use crate::{drain_desktop_runtimes, shutdown_coordinator::global as shutdown};
@@ -201,7 +201,7 @@ async fn check_update(
     request_id: &str,
 ) -> AppUpdateResponse {
     let current_version = app.package_info().version.to_string();
-    if take_recovery_marker(app) {
+    if take_recovery_marker() {
         let response = AppUpdateResponse::new(
             request_id,
             UpdatePhase::Failed,
@@ -487,7 +487,7 @@ async fn install_update(
             total.load(Ordering::Relaxed),
         );
         emit_progress(app, &response);
-        write_recovery_marker(app);
+        write_recovery_marker();
         app.request_restart();
         return response;
     }
@@ -506,7 +506,7 @@ async fn install_update(
             total.load(Ordering::Relaxed),
         );
         emit_progress(app, &response);
-        write_recovery_marker(app);
+        write_recovery_marker();
         app.request_restart();
         return response;
     }
@@ -587,15 +587,12 @@ fn bounded_notes(value: &str) -> String {
     value.chars().take(600).collect()
 }
 
-fn recovery_marker_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|directory| directory.join(RECOVERY_MARKER))
+fn recovery_marker_path() -> Option<std::path::PathBuf> {
+    crate::storage::state_dir().map(|directory| directory.join(RECOVERY_MARKER))
 }
 
-fn take_recovery_marker(app: &tauri::AppHandle) -> bool {
-    recovery_marker_path(app).is_some_and(|path| {
+fn take_recovery_marker() -> bool {
+    recovery_marker_path().is_some_and(|path| {
         if path.is_file() {
             let _ = fs::remove_file(path);
             true
@@ -605,8 +602,8 @@ fn take_recovery_marker(app: &tauri::AppHandle) -> bool {
     })
 }
 
-fn write_recovery_marker(app: &tauri::AppHandle) {
-    let Some(path) = recovery_marker_path(app) else {
+fn write_recovery_marker() {
+    let Some(path) = recovery_marker_path() else {
         return;
     };
     let Some(parent) = path.parent() else {

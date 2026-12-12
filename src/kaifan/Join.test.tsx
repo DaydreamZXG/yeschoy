@@ -502,6 +502,49 @@ describe("接入：选应用、选人、点一下", () => {
     expect(within(alongBox()).getByRole("combobox")).toHaveValue("default");
   });
 
+  const rated = (id: string, groups: [string, number][]): AccountModel => {
+    const item = priced(
+      id,
+      groups.map(([group]) => group),
+    );
+    item.billing?.groups.forEach((group, index) => {
+      group.ratio = groups[index][1];
+    });
+    return item;
+  };
+
+  it("挑方案时每个方案后面写着省多少", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        rated("claude-sonnet-4-5-20250929", [
+          ["default", 1],
+          ["promo", 0.35],
+        ]),
+      ],
+    });
+    await ready();
+    const select = screen.getByTestId("kaifan-join-plan-select");
+    expect(
+      within(select).getByRole("option", { name: "promo · 省 65%" }),
+    ).toBeTruthy();
+    expect(
+      within(select).getByRole("option", { name: /· 原价$/ }),
+    ).toBeTruthy();
+  });
+
+  it("只有一个方案：不用挑，但也写出省多少", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [rated("claude-sonnet-4-5-20250929", [["promo", 0.35]])],
+    });
+    await ready();
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-saving")).toHaveTextContent(
+      "promo · 省 65%",
+    );
+  });
+
   it("Cline 一次只认一个型号：不给一起带上", async () => {
     found([target("cline")]);
     setup({ initialApp: "cline" });

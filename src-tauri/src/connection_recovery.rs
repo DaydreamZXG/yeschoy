@@ -135,6 +135,12 @@ pub(crate) fn operation_lock_at(root: &Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// 「彻底卸载」用：所有应用都改回去、加密备份都没了之后，删掉备份用的密钥。
+/// 还有 `.sealed` 文件时调用方不会走到这里。
+pub(crate) fn forget_encryption_key() -> std::result::Result<(), ()> {
+    crate::legacy::delete_secret(SERVICE, "encryption-key").map_err(|_| ())
+}
+
 pub(crate) fn operation_lock() -> Result<std::fs::File> {
     let home = crate::tool_adapters::user_home().ok_or(Failure::Storage)?;
     operation_lock_at(&crate::legacy::data_root(&home).join("connection-recovery"))

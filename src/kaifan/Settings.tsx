@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -90,7 +91,10 @@ export function Settings({
   const { t, i18n } = useTranslation();
   const update = useDesktopUpdate();
   const [said, setSaid] = useState<Said | null>(null);
-  const [asking, setAsking] = useState<"logout" | ToolId | null>(null);
+  const [asking, setAsking] = useState<"logout" | "purge" | ToolId | null>(
+    null,
+  );
+  const [purging, setPurging] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [muted, setMute] = useState(isMuted);
   const [copied, setCopied] = useState<"yes" | "no" | null>(null);
@@ -113,6 +117,30 @@ export function Settings({
     applyHtmlLang(next);
     announceLanguageToNative(next);
     void i18n.changeLanguage(next);
+  };
+
+  // 彻底卸载：原生侧先把应用都改回去，有一个没改回去就什么都不删；成了就退出，
+  // 退出之后由清理进程删掉剩下的文件。
+  const purge = async () => {
+    setAsking(null);
+    setPurging(true);
+    setSaid({ text: t("kaifan.settings.purge.working"), mood: "idle" });
+    try {
+      await invoke("purge_all_data_v1", { request: { removeApp: true } });
+      setSaid({ text: t("kaifan.settings.purge.leaving"), mood: "idle" });
+    } catch (error) {
+      const code =
+        typeof error === "string" && /^[a-z0-9_]{1,80}$/.test(error)
+          ? error
+          : "generic";
+      setSaid({
+        text: t(`kaifan.settings.purge.fail.${code}`, {
+          defaultValue: t("kaifan.settings.purge.fail.generic"),
+        }),
+        mood: "panic",
+      });
+      setPurging(false);
+    }
   };
 
   const logout = async () => {
@@ -245,18 +273,20 @@ export function Settings({
   const current =
     asking === "logout"
       ? { text: t("kaifan.settings.askLogout"), mood: "idle" as Mood }
-      : asking
-        ? {
-            text: t(askKey(joined.find((c) => c.toolId === asking)), {
-              app: appName(asking),
-            }),
-            mood: "idle" as Mood,
-          }
-        : (said ??
-          checkSays() ?? {
-            text: t("kaifan.settings.says"),
-            mood: "happy" as Mood,
-          });
+      : asking === "purge"
+        ? { text: t("kaifan.settings.purge.ask"), mood: "idle" as Mood }
+        : asking
+          ? {
+              text: t(askKey(joined.find((c) => c.toolId === asking)), {
+                app: appName(asking),
+              }),
+              mood: "idle" as Mood,
+            }
+          : (said ??
+            checkSays() ?? {
+              text: t("kaifan.settings.says"),
+              mood: "happy" as Mood,
+            });
 
   return (
     <Drawer
@@ -587,6 +617,49 @@ export function Settings({
             </a>
           </p>
         )}
+      </section>
+      <section>
+        <h4>{t("kaifan.settings.purge.title")}</h4>
+        <p className="nt">{t("kaifan.settings.purge.note")}</p>
+        <div className="set" data-testid="kaifan-settings-purge">
+          <span>{t("kaifan.settings.purge.label")}</span>
+          {asking === "purge" ? (
+            <span className="ask">
+              <button
+                type="button"
+                className="sb warn"
+                data-testid="kaifan-settings-purge-yes"
+                onClick={() => void purge()}
+              >
+                {t("kaifan.settings.purge.yes")}
+              </button>
+              <button
+                type="button"
+                className="sb"
+                onClick={() => setAsking(null)}
+              >
+                {t("kaifan.settings.never")}
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="sb"
+              data-testid="kaifan-settings-purge-action"
+              disabled={purging || !!restoring}
+              onClick={() => {
+                setSaid(null);
+                setAsking("purge");
+              }}
+            >
+              {t(
+                purging
+                  ? "kaifan.settings.purge.busy"
+                  : "kaifan.settings.purge.action",
+              )}
+            </button>
+          )}
+        </div>
       </section>
       <section>
         <div className="set" data-testid="kaifan-settings-quit">

@@ -56,7 +56,10 @@ export function useNotices(lineId: string, signedIn: boolean): Notices {
     setState(NONE);
     if (!signedIn) return;
     void load();
-    const timer = window.setInterval(() => void load(), REFRESH_MS);
+    // 窗口藏起来时不去读：回到窗口时 onVisible 会按需补一次。
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") void load();
+    }, REFRESH_MS);
     const onVisible = () => {
       if (
         document.visibilityState === "visible" &&

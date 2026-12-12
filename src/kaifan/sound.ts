@@ -9,6 +9,23 @@ const MUTE_KEY = "kaifan.mute";
 let context: AudioContext | null = null;
 let bus: DynamicsCompressorNode | null = null;
 let master: GainNode | null = null;
+let rest: ReturnType<typeof setTimeout> | null = null;
+
+// 没声音时让 AudioContext 睡下：开着的 context 会一直占着一条音频线程。
+const REST_MS = 8000;
+
+function keepAwake(seconds: number) {
+  if (!context) return;
+  if (context.state === "suspended") void context.resume();
+  if (rest) clearTimeout(rest);
+  rest = setTimeout(
+    () => {
+      rest = null;
+      if (context?.state === "running") void context.suspend();
+    },
+    REST_MS + seconds * 1000,
+  );
+}
 
 export function isMuted(): boolean {
   try {
@@ -41,7 +58,7 @@ function wake() {
     master.gain.value = isMuted() ? 0 : 0.7;
     bus.connect(master).connect(context.destination);
   }
-  if (context.state === "suspended") void context.resume();
+  keepAwake(0);
 }
 
 let armed = false;
@@ -62,6 +79,7 @@ function tone(
   glideTo = 0,
 ) {
   if (!context || !bus) return;
+  keepAwake(delay + duration);
   const oscillator = context.createOscillator();
   const gain = context.createGain();
   const start = context.currentTime + delay;
@@ -89,6 +107,7 @@ function noise(
   delay = 0,
 ) {
   if (!context || !bus) return;
+  keepAwake(delay + duration);
   const length = Math.ceil(context.sampleRate * duration);
   const buffer = context.createBuffer(1, length, context.sampleRate);
   const channel = buffer.getChannelData(0);

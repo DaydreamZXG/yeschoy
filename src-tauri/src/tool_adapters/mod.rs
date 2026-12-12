@@ -325,21 +325,40 @@ async fn observe(tool_id: &str) -> Vec<ObservedInstallation> {
     let Some(app_id) = desktop_id_for(tool_id) else {
         return Vec::new();
     };
-    let mut observed: Vec<ObservedInstallation> =
-        desktop_app_discovery::activation_candidates(app_id)
-            .into_iter()
-            .map(|candidate| ObservedInstallation {
-                path: candidate.path,
-                version: candidate.version,
-                location: candidate.location_hint,
-            })
-            .collect();
-    // Codex 命令行版和桌面版读同一份 `~/.codex/config.toml`，所以两者共用
-    // `codex_desktop` 这一条接入：只装了 CLI 的人也能一键接入。
+    let observed: Vec<ObservedInstallation> = desktop_app_discovery::activation_candidates(app_id)
+        .into_iter()
+        .map(|candidate| ObservedInstallation {
+            path: candidate.path,
+            version: candidate.version,
+            location: candidate.location_hint,
+        })
+        .collect();
     if tool_id == "codex_desktop" {
-        observed.extend(observe_cli(codex_desktop::CLI_EXECUTABLE).await);
+        let cli = observe_cli(codex_desktop::CLI_EXECUTABLE).await;
+        return with_codex_cli(observed, cli);
     }
     observed
+}
+
+/// Codex 命令行版和桌面版读同一份 `~/.codex/config.toml`，所以两者共用
+/// `codex_desktop` 这一条接入：只装了 CLI 的人也能一键接入。
+///
+/// 桌面版能用时就不再把 CLI 列进来。写的是同一份设置，摆成两个选项只会让人
+/// 以为是两个不同的应用；而且挑了 CLI 会跳过桌面版的退出重开
+/// （`desktop_lifecycle::reloads_installation`），开着的桌面版就一直用旧设置。
+/// 两份桌面版仍然照常让人挑：那是两个真的不同的应用。
+fn with_codex_cli(
+    mut desktop: Vec<ObservedInstallation>,
+    cli: Vec<ObservedInstallation>,
+) -> Vec<ObservedInstallation> {
+    if !desktop
+        .iter()
+        .any(|item| can_attempt("codex_desktop", item))
+    {
+        desktop.extend(cli);
+        desktop.truncate(MAX_INSTALLATIONS);
+    }
+    desktop
 }
 
 fn projections(tool_id: &str, observed: &[ObservedInstallation]) -> Vec<InstallationProjection> {
@@ -625,6 +644,64 @@ mod tests {
         ] {
             assert!(asks_which_installation(desktop), "{desktop}");
         }
+    }
+
+    #[test]
+    fn codex_cli_is_only_offered_when_no_desktop_app_can_be_used() {
+        let directory = common::temporary_working_directory("codex-cli-beside-app").unwrap();
+        let bundle = |name: &str, location: &'static str| {
+            let path = directory.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            ObservedInstallation {
+                path,
+                version: "26.1".into(),
+                location,
+            }
+        };
+        let app = bundle("ChatGPT.app", "applications");
+        let user_app = bundle("Codex.app", "user_applications");
+        let cli_path = directory.join("codex");
+        std::fs::write(&cli_path, b"#!/bin/sh\n").unwrap();
+        let cli = ObservedInstallation {
+            path: cli_path.clone(),
+            version: String::new(),
+            location: "common_location",
+        };
+        let paths = |observed: &[ObservedInstallation]| {
+            observed
+                .iter()
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>()
+        };
+
+        // 桌面版和 CLI 都在：只剩桌面版，没有可挑的。
+        let both = with_codex_cli(vec![app.clone()], vec![cli.clone()]);
+        assert_eq!(paths(&both), std::slice::from_ref(&app.path));
+        let projected = projections("codex_desktop", &both);
+        assert_eq!(projected.len(), 1);
+        assert!(projected[0].recommended);
+        assert!(!projected[0].terminal);
+
+        // 只装了 CLI：照样能一键接。
+        let only_cli = with_codex_cli(Vec::new(), vec![cli.clone()]);
+        assert_eq!(paths(&only_cli), std::slice::from_ref(&cli_path));
+
+        // 两份桌面版是两个真的不同的应用，还是要挑；CLI 不掺进来。
+        let two_apps = with_codex_cli(vec![app.clone(), user_app.clone()], vec![cli.clone()]);
+        assert_eq!(paths(&two_apps), [app.path.clone(), user_app.path.clone()]);
+
+        // 桌面版那份已经不在了（卸载、挪走）：不算能用，CLI 补上，总数不超上限。
+        let gone = ObservedInstallation {
+            path: directory.join("Removed.app"),
+            version: "1".into(),
+            location: "applications",
+        };
+        let many_cli: Vec<_> = (0..MAX_INSTALLATIONS).map(|_| cli.clone()).collect();
+        let fallback = with_codex_cli(vec![gone], many_cli);
+        assert_eq!(fallback.len(), MAX_INSTALLATIONS);
+        assert!(fallback.iter().any(|item| item.path == cli_path));
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

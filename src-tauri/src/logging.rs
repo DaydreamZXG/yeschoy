@@ -51,39 +51,9 @@ fn timestamp() -> String {
     format!("{}.{:03}", now.as_secs(), now.subsec_millis())
 }
 
+/// 日志和别的运行文件放在一起（数据目录下的 `logs/`），卸载时一起删掉。
 fn log_path() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Logs")
-                .join("YesChoy")
-                .join("yeschoy.log"),
-        )
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let local = std::env::var_os("LOCALAPPDATA")?;
-        Some(
-            PathBuf::from(local)
-                .join("YesChoy")
-                .join("logs")
-                .join("yeschoy.log"),
-        )
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join(".local")
-                .join("state")
-                .join("YesChoy")
-                .join("yeschoy.log"),
-        )
-    }
+    crate::storage::logs_dir().map(|dir| dir.join("yeschoy.log"))
 }
 
 /// 安装日志器；失败时静默跳过（日志缺失不应影响启动）。

@@ -203,7 +203,6 @@
   },
   "kaifan": {
     "appName": "YesChoy",
-    "mark": "Y",
     "backHome": "回到首页",
     "close": "关闭",
     "listSeparator": "、",
@@ -223,6 +222,15 @@
       "capCast_other": "{{count}} ONLINE",
       "capCastUnknown": "ROLL CALL",
       "capWelcome": "WELCOME BACK"
+    },
+    "feedback": {
+      "nav": "反馈",
+      "bug": "Bug 反馈",
+      "bugHint": "哪里坏了、报错了",
+      "experience": "体验反馈",
+      "experienceHint": "哪里不顺手、想怎么改",
+      "note": "会在浏览器里打开 GitHub，只预填版本号和系统。",
+      "failed": "没能打开浏览器。可以直接去 GitHub 的 DaydreamZXG/yeschoy 提 issue。"
     },
     "nav": {
       "label": "导航",
@@ -445,6 +453,7 @@
       "incomplete": "没装完整",
       "whichInstall": "电脑上有好几处，用哪一个",
       "whichOne": "让谁去",
+      "onlyPlan": "{{plan}} · {{saving}}",
       "along": "一起带上 {{count}} 个型号",
       "alongNone": "还能一起带上别的型号",
       "alongPlan": "{{model}} 的价格方案",
@@ -649,9 +658,12 @@
       "subscription": "月卡",
       "appOnly": "客户端专属价",
       "planHint": "不选也行，默认用站点的标准分组",
-      "planNote": "几折是按站点报的倍率算的，充值时的优惠不算在内。",
+      "planNote": "省多少是按站点报的倍率算的，充值时的优惠不算在内。",
       "cheapest": "最省",
       "offScale": "1",
+      "save": "省 {{n}}%",
+      "saveUpTo": "最多省 {{n}}%",
+      "overPercent": "贵 {{n}}%",
       "off": "约 {{n}} 折",
       "full": "原价",
       "free": "不收费",
@@ -677,8 +689,8 @@
         "new": "刚转学过来，还没来得及画头像。不过干活完全没问题！",
         "none": "这个站暂时没有我能用的型号。",
         "noPlans": "这个站没把价格方案告诉我，我就不瞎猜价了。",
-        "noPrice": "现在走「{{plan}}」。站点没给官方价，算不出几折，咱不瞎估。",
-        "one": "这个站就这一个方案，{{discount}}，省得挑了。",
+        "noPrice": "现在走「{{plan}}」。站点没给这个方案的倍率，算不出省多少，咱不瞎估。",
+        "one": "这个站就这一个方案（{{discount}}），不用挑了。",
         "many": "现在走「{{plan}}」，{{discount}}。想换在下面点就行。"
       }
     },
@@ -853,6 +865,24 @@
       },
       "quit": "退出客户端",
       "quitNote": "关掉窗口只是收到后台，接好的应用照常能用。要彻底退出点这里，会先问你应用的设置怎么办。",
+      "purge": {
+        "title": "卸载",
+        "label": "彻底卸载 YesChoy",
+        "note": "先把接过的应用都改回原样，再删掉 YesChoy 在这台电脑上留下的一切：登录、密钥、记录、缓存和日志，然后退出。macOS 会把 YesChoy 移到废纸篓，Windows 会打开卸载程序。命令行工作文件夹里有你自己的文件时，那个文件夹会留下。",
+        "action": "彻底卸载",
+        "yes": "确定，全部删掉",
+        "ask": "真要全部删掉吗？接过的应用会先改回原样，然后 YesChoy 会把自己留下的东西清干净再退出。",
+        "busy": "正在清理…",
+        "working": "正在把应用改回原样，然后清理。",
+        "leaving": "应用都改回去了，正在退出，退出后删掉剩下的文件。",
+        "fail": {
+          "restore_incomplete": "有应用没改回去：先保存并关掉 Codex、Claude 这类正在用的应用，再试一次。什么都还没删。",
+          "claude_login_restore_failed": "Claude Code 原来的登录没能还回去，先不删。可以再试一次。",
+          "secure_storage_unavailable": "系统钥匙串打不开，没删成。解锁钥匙串后再试一次。",
+          "assistant_shutting_down": "正在退出，等它退完再说。",
+          "generic": "没清理成，可以再试一次。"
+        }
+      },
       "quitAction": "退出"
     }
   }

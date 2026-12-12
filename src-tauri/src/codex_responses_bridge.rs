@@ -261,14 +261,22 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     let Ok(bytes) = to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await else {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
-        return error(StatusCode::BAD_REQUEST, "request body must be JSON");
+    let mut parsed = None;
+    let model = match requested_model(&bytes) {
+        Some(model) => model,
+        None => {
+            let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+                return error(StatusCode::BAD_REQUEST, "request body must be JSON");
+            };
+            let model = body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            parsed = Some(body);
+            model
+        }
     };
-    let model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
     let credential = match state.credential.resolve_model(&model) {
         Ok(credential) => credential,
         // 没有模型列表的旧凭据：默认路由就是历史行为。
@@ -295,6 +303,20 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         }
     };
 
+    let conversion = needs_chat_conversion(&credential, &model);
+    // 最常见的一条路：原样透传、站点也不要会话标记。整段请求体用不着建树，
+    // 长会话动辄几 MB，省下的是每次请求都要付的那次完整解析。
+    if !conversion && crate::provider_presets::session_header(&credential.origin).is_none() {
+        return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
+    }
+    let body = match parsed {
+        Some(body) => body,
+        None => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(body) => body,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "request body must be JSON"),
+        },
+    };
+
     // 厂商要会话标记而 Codex 这次没带：补上，后面两条路都用得着。
     let mut app_headers = app_headers;
     if let Some((name, mark)) = crate::local_bridge::session_mark(
@@ -309,7 +331,7 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         }
     }
 
-    if !needs_chat_conversion(&credential, &model) {
+    if !conversion {
         return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
     }
 
@@ -361,6 +383,36 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
         Err(failure) => failure.into_response(),
     }
+}
+
+/// 只读出请求里的 `model`，不为整段请求体建树。
+///
+/// 返回 `None` 时调用方退回完整解析，由它决定是报错还是按旧规则取值。
+/// 只接顶层是对象的请求：派生的结构体也能从数组按位置解析，那样
+/// `["x"]` 会被读成模型 `x`，而完整解析对数组一向读不出模型。
+/// 重复的 `model` 键、非字符串的 `model` 在这里都会失败，同样交给完整解析，
+/// 所以两条路认出的模型总是一样的。
+///
+/// 先单独校验 UTF-8：serde_json 跳过不读的字符串时不查编码，不查的话坏字节
+/// 会从「本地 400」变成「原样发给中转」。跳过的字符串里落单的 `\uD800`
+/// 这类转义同样不查，这一处是有意放过的：透传这条路本来就不替上游判内容，
+/// 收不收由中转说了算。
+fn requested_model(bytes: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Peek<'a> {
+        #[serde(borrow, default)]
+        model: Option<std::borrow::Cow<'a, str>>,
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.trim_start().starts_with('{') {
+        return None;
+    }
+    let peek = serde_json::from_str::<Peek>(text).ok()?;
+    Some(
+        peek.model
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default(),
+    )
 }
 
 /// 不需要转换的模型：请求体原样发给中转的 `/v1/responses`，响应原样回来。
@@ -1030,6 +1082,103 @@ mod tests {
         assert_eq!(path, "/v1/responses");
         assert_eq!(std::str::from_utf8(&arrived).unwrap(), sent_body);
     }
+
+    /// 只读 `model` 的那条快路，认出的模型必须和完整解析一模一样；
+    /// 认不准的情况一律交回完整解析，而不是自己猜。
+    #[test]
+    fn peeking_the_model_agrees_with_a_full_parse_or_steps_aside() {
+        let full = |raw: &str| {
+            serde_json::from_slice::<Value>(raw.as_bytes())
+                .ok()
+                .map(|body| {
+                    body.get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+        };
+        for raw in [
+            r#"{"model":"gpt-5.6-sol","input":"x"}"#,
+            r#"  {"input":[{"model":"nested-is-not-it"}],"model":"kimi-k3"}"#,
+            r#"{"model":"gpt-5.6\u002dsol"}"#,
+            r#"{"model":null}"#,
+            r#"{"input":"no model at all"}"#,
+        ] {
+            assert_eq!(requested_model(raw.as_bytes()), full(raw), "{raw}");
+        }
+        assert_eq!(
+            requested_model(br#"{"model":"gpt-5.6\u002dsol"}"#).as_deref(),
+            Some("gpt-5.6-sol")
+        );
+        for raw in [
+            r#"["kimi-k3"]"#,
+            r#""kimi-k3""#,
+            r#"{"model":42}"#,
+            r#"{"model":"a","model":"b"}"#,
+            r#"{"model":"kimi-k3""#,
+            "",
+        ] {
+            assert_eq!(requested_model(raw.as_bytes()), None, "{raw}");
+        }
+        // 坏的 UTF-8 藏在没读的字段里，也要交回完整解析去报错。
+        assert_eq!(
+            requested_model(b"{\"model\":\"kimi-k3\",\"input\":\"\xff\"}"),
+            None
+        );
+    }
+
+    /// 转义写法的模型名照样认得出来：选对那个模型自己分组的 key，
+    /// 请求体仍然逐字节原样到达上游。
+    #[tokio::test]
+    async fn an_escaped_model_name_still_picks_its_key_and_is_forwarded_untouched() {
+        let (origin, mut received) = stub_upstream(
+            "application/json",
+            r#"{"object":"response","output":[],"status":"completed"}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let sent_body = r#"{"model":"gpt-5.6\u002dsol",   "input":"fixture"}"#;
+        let response = dispatch(
+            State(shared),
+            Request::builder()
+                .method("POST")
+                .uri("/codex/v1/responses")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(sent_body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (path, arrived) = received.recv().await.unwrap();
+        assert_eq!(path, "/v1/responses");
+        assert_eq!(std::str::from_utf8(&arrived).unwrap(), sent_body);
+    }
+
+    /// 顶层不是对象的请求体走完整解析那条老路：读不出模型，按「不在列表里」
+    /// 在本地拒绝，和改动之前一样，也不往上游发。
+    #[tokio::test]
+    async fn a_non_object_body_keeps_its_old_answer() {
+        let (origin, mut seen) = stub_recording_authorization().await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared),
+            signed("/codex/v1/responses", &token, json!(["kimi-k3"])),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), MAX_REQUEST_BODY_BYTES)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("is not in the model list"));
+        assert!(seen.try_recv().is_err());
+    }
+
     /// Codex 真实会话里的 Chat SSE：先吐正文，再吐一个带命名空间的工具调用。
     ///
     /// 用真形状而不是最小形状，是因为增量拼接（工具名在一个 chunk、参数在

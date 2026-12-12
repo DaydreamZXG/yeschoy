@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type {
   AccountModel,
   BillingGroup,
@@ -40,6 +41,63 @@ export function discountOf(ratio: number | null | undefined): Discount | null {
   if (half < 1)
     return { kind: "off", tenths: Math.max(0.1, Math.round(ratio * 100) / 10) };
   return { kind: "off", tenths: half };
+}
+
+/**
+ * 倍率写成「省百分之几」：用户挑型号、挑方案时一眼看出便宜多少。
+ * 按站点报的倍率算（倍率是相对这个型号的基础价打的），充值优惠不算在内。
+ */
+export type Saving =
+  | { kind: "free" }
+  | { kind: "save"; percent: number }
+  | { kind: "full" }
+  | { kind: "over"; percent: number };
+
+export function savingOf(ratio: number | null | undefined): Saving | null {
+  if (ratio === null || ratio === undefined) return null;
+  if (!Number.isFinite(ratio) || ratio < 0) return null;
+  if (ratio === 0) return { kind: "free" };
+  if (ratio > 1) {
+    const percent = Math.round((ratio - 1) * 100);
+    return percent > 0 ? { kind: "over", percent } : { kind: "full" };
+  }
+  // 收钱的方案不写成「省 100%」，那会被读成不要钱。
+  const percent = Math.min(99, Math.round((1 - ratio) * 100));
+  return percent > 0 ? { kind: "save", percent } : { kind: "full" };
+}
+
+export function savingLabel(t: TFunction, saving: Saving | null): string {
+  if (!saving) return "";
+  if (saving.kind === "save")
+    return t("kaifan.card.save", { n: saving.percent });
+  if (saving.kind === "over")
+    return t("kaifan.card.overPercent", { n: saving.percent });
+  return t(`kaifan.card.${saving.kind}`);
+}
+
+/** 这个型号在给定方案里最低的倍率；一个都不知道时是 null。 */
+export function lowestRatio(
+  groups: readonly Pick<BillingGroup, "ratio">[] | undefined,
+): number | null {
+  const known = (groups ?? [])
+    .map((group) => group.ratio)
+    .filter(
+      (ratio): ratio is number =>
+        ratio !== null && Number.isFinite(ratio) && ratio >= 0,
+    );
+  return known.length ? Math.min(...known) : null;
+}
+
+/** 型号旁边的「最多省 X%」：最便宜的方案真比基础价便宜时才写。 */
+export function bestSavingLabel(
+  t: TFunction,
+  groups: readonly Pick<BillingGroup, "ratio">[] | undefined,
+): string {
+  const saving = savingOf(lowestRatio(groups));
+  if (saving?.kind === "save")
+    return t("kaifan.card.saveUpTo", { n: saving.percent });
+  if (saving?.kind === "free") return t("kaifan.card.free");
+  return "";
 }
 
 /** 站点给方案起的名字；只有按中立约定接入的站才有，别的站方案名就是 id。 */

@@ -77,6 +77,8 @@ button {
   inset: 0 -9vh;
   display: flex;
   transform: skewX(-7deg) translate3d(calc(var(--mx) * -8px), 0, 0);
+  /* 视差每帧改这一层的位移：单独成层，交给合成器，不重绘里面的立绘 */
+  will-change: transform;
 }
 .strip {
   position: relative;
@@ -87,6 +89,7 @@ button {
   border-left: 1px solid rgba(255, 255, 255, 0.2);
   background: #000;
   transition: flex-grow 0.6s cubic-bezier(0.2, 0.9, 0.2, 1);
+  contain: layout paint;
 }
 .strip:first-child {
   flex-basis: 9vh;
@@ -115,6 +118,12 @@ button {
   transition:
     filter 0.45s,
     transform 1.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  /*
+   * 每张立绘单独成层：换人时竖幅宽度在动、滤镜在变，成层后由合成器搬动和上滤镜，
+   * 不用每帧把十张大图重新画一遍（这是以前点竖幅卡顿的主要原因）。
+   */
+  will-change: transform;
+  backface-visibility: hidden;
 }
 .strip.on img {
   filter: none;
@@ -171,9 +180,9 @@ button {
   text-shadow:
     0 0 10px #000,
     0 0 3px #000;
+  /* 不再过渡 font-size：字号逐帧变化要逐帧重排、重新栅格化文字 */
   transition:
     color 0.3s,
-    font-size 0.4s,
     left 0.5s;
 }
 .sl small {
@@ -219,10 +228,8 @@ button {
   font-size: 13px;
   line-height: 1.5;
   color: #fff;
-  background: rgba(8, 18, 60, 0.78);
+  background: rgba(8, 18, 60, 0.92);
   border: 1px solid color-mix(in srgb, var(--hc, #fff) 70%, transparent);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   box-shadow:
     0 10px 30px -10px rgba(0, 8, 50, 0.9),
     0 0 22px -6px var(--hc, #fff);
@@ -307,14 +314,20 @@ canvas#fx {
   padding: 0 6px;
 }
 .brand i {
+  flex: none;
   width: 30px;
   height: 30px;
-  border-radius: 50%;
-  border: 1.5px solid #fff;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #ff9a3d, #ff4f8b);
   display: grid;
   place-items: center;
-  font: 700 13px var(--sans);
-  font-style: normal;
+}
+.brand i svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 128;
 }
 .brand b {
   font-size: 15px;
@@ -473,10 +486,8 @@ canvas#fx {
   display: flex;
   align-items: center;
   gap: 7px;
-  background: rgba(10, 24, 80, 0.5);
+  background: rgba(8, 18, 64, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
 }
 .chip i {
   width: 6px;
@@ -639,10 +650,9 @@ canvas#fx {
   gap: 4px;
   font-size: 11px;
   color: var(--dim);
-  background: rgba(10, 24, 80, 0.42);
+  /* 不用毛玻璃：五个小格子压在立绘上，背景一动就要重新模糊一遍 */
+  background: rgba(8, 18, 64, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
 }
 .app img {
   width: 20px;
@@ -2089,6 +2099,12 @@ dialog.restore-dialog menu {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.op b + i {
+  margin-left: 8px;
+  font-style: normal;
+  font-size: 11.5px;
+  color: #8dffcf;
+}
 .op[aria-pressed="true"] {
   background: color-mix(in srgb, var(--acc) 26%, rgba(255, 255, 255, 0.06));
   border-color: var(--acc);
@@ -2824,4 +2840,60 @@ h4 + .set,
 [data-frame="own"] .skip,
 [data-frame="mac"] .bk.tl {
   top: calc(5vh + 14px);
+}
+
+/* ===== 左下角的反馈 ===== */
+.fb {
+  position: relative;
+}
+.fb > a[aria-expanded="true"] {
+  color: #fff;
+}
+.fb-pop {
+  position: absolute;
+  left: calc(100% + 10px);
+  bottom: 0;
+  z-index: 20;
+  width: 236px;
+  padding: 8px;
+  border-radius: 14px;
+  display: grid;
+  gap: 4px;
+  background: #0a1440;
+  border: 1px solid var(--line);
+  box-shadow: 0 18px 50px -12px rgba(0, 4, 30, 0.9);
+}
+.fb-pop button {
+  display: grid;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  text-align: left;
+}
+.fb-pop button:hover,
+.fb-pop button:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+}
+.fb-pop b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.fb-pop small {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.fb-pop p {
+  padding: 4px 11px 2px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+.fb-pop p.bad {
+  color: #ffb3a8;
+}
+
+/* 接入面板里只有一个方案时，写一句它省多少 */
+.pickat .sv {
+  font: 600 12px var(--mono);
+  color: #8dffcf;
 }

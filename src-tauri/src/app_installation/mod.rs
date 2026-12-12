@@ -21,7 +21,6 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::Manager;
 use tokio::sync::watch;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -478,18 +477,16 @@ fn new_id() -> Result<String> {
 
 #[tauri::command]
 pub async fn manage_app_installation_v2(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppInstallationState>,
     account: tauri::State<'_, AccountV2State>,
     request: InstallRequest,
 ) -> std::result::Result<InstallProjection, String> {
-    control(app, &state, &account, request)
+    control(&state, &account, request)
         .await
         .map_err(str::to_owned)
 }
 
 async fn control(
-    app: tauri::AppHandle,
     state: &AppInstallationState,
     account: &AccountV2State,
     request: InstallRequest,
@@ -584,10 +581,8 @@ async fn control(
     if !request.job_id.is_empty() {
         return Err("invalid_installation_request");
     }
-    let cache_root = app
-        .path()
-        .app_cache_dir()
-        .map_err(|_| "cache_unavailable")?;
+    // 安装包缓存放在数据目录下的 cache/，卸载时和别的运行文件一起删掉。
+    let cache_root = crate::storage::cache_dir().ok_or("cache_unavailable")?;
     if !cache_root.exists() {
         std::fs::create_dir_all(&cache_root).map_err(cache::io_error)?;
     }

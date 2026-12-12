@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActivationToolId } from "../configuration/activation";
 import { modelDisplayName } from "../model-profiles/profile";
+import { Feedback } from "./Feedback";
 import type { FxHandle } from "./Fx";
 import {
   ROSTER,
@@ -276,7 +277,6 @@ export function Stage({
   const mood: Mood =
     face ?? (cond === "busy" && offlineWho !== current ? "idle" : state.mood);
   const says = quiet ? "" : (said?.text ?? copy.says);
-  const typed = useTyped(says);
   useEffect(() => {
     if (!quiet && !said && state.mood !== "idle") sound.sad();
   }, [cond, quiet, said, state.mood]);
@@ -352,6 +352,17 @@ export function Stage({
       });
   };
 
+  // 竖幅单独记忆渲染：打字机每个字都会让首页重渲染一次，不能连带十条立绘一起。
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const onStrip = useCallback((id: RosterId) => pickRef.current(id), []);
+  const setStrip = useCallback(
+    (id: RosterId, node: HTMLButtonElement | null) => {
+      strips.current[id] = node;
+    },
+    [],
+  );
+
   const primary = () => {
     if (cond === "out") onConnect();
     else if (cond === "off") onRetry();
@@ -371,63 +382,15 @@ export function Stage({
   const rest = drawer ? hidden : {};
   return (
     <>
-      <div
-        className="roster"
-        role="group"
-        aria-label={t("kaifan.home.cast")}
-        {...hidden}
-      >
-        <div className="rin">
-          {ids.map((id) => {
-            const character = ROSTER[id];
-            const label = t(`roster.${id}.name`);
-            return (
-              <button
-                key={id}
-                type="button"
-                ref={(node) => {
-                  strips.current[id] = node;
-                }}
-                className={[
-                  "strip",
-                  id === current && "on",
-                  !here(id) && "none",
-                  aside?.id === id && "ping",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                data-testid={`kaifan-strip-${id}`}
-                aria-pressed={id === current}
-                title={
-                  here(id)
-                    ? undefined
-                    : t("kaifan.home.notHereLabel", { name: label })
-                }
-                aria-label={
-                  here(id)
-                    ? t("kaifan.home.stripLabel", {
-                        name: label,
-                        brand: character.brand,
-                      })
-                    : t("kaifan.home.notHereLabel", { name: label })
-                }
-                style={{
-                  ["--c" as string]: character.color,
-                  ["--fx" as string]: character.face[0],
-                  ["--fy" as string]: character.face[1],
-                }}
-                onClick={() => pick(id)}
-              >
-                <img src={portraitOf(id)} alt="" draggable={false} />
-                <span className="sl">
-                  {label}
-                  <small data-b={character.brand.toUpperCase()} />
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <Roster
+        ids={ids}
+        current={current}
+        here={here}
+        ping={aside?.id ?? null}
+        quiet={quiet}
+        onPick={onStrip}
+        setStrip={setStrip}
+      />
 
       <div className="ui" {...whole}>
         <nav className="side in" aria-label={t("kaifan.nav.label")}>
@@ -438,7 +401,11 @@ export function Stage({
             onClick={onConnect}
             title={t("kaifan.home.changeStation")}
           >
-            <i>{t("kaifan.mark")}</i>
+            <i aria-hidden="true">
+              <svg viewBox="0 0 1024 1024">
+                <path d="M300 268 L512 548 L724 268 M512 548 V786" />
+              </svg>
+            </i>
             <div>
               <b>{station ?? t("kaifan.appName")}</b>
               <small>
@@ -533,6 +500,7 @@ export function Stage({
               </b>
             </div>
           )}
+          <Feedback />
           <a
             href="#settings"
             aria-current={panel === "settings" ? "page" : undefined}
@@ -592,9 +560,7 @@ export function Stage({
               {name}
               {current !== "new" && <small>{who.brand}</small>}
             </small>
-            <p aria-live="polite" data-testid="kaifan-says">
-              {typed}
-            </p>
+            <Says text={says} />
             <footer>
               {model ? (
                 <button
@@ -677,3 +643,99 @@ export function Stage({
     </>
   );
 }
+
+/** 打字机效果单独成一个小组件：每打一个字只重渲染这一段。 */
+function Says({ text }: { text: string }) {
+  const typed = useTyped(text);
+  return (
+    <p aria-live="polite" data-testid="kaifan-says">
+      {typed}
+    </p>
+  );
+}
+
+interface RosterProps {
+  ids: RosterId[];
+  current: RosterId;
+  here: (id: RosterId) => boolean;
+  /** 正在插话的那位：她那一条亮一下。 */
+  ping: RosterId | null;
+  quiet: boolean;
+  onPick: (id: RosterId) => void;
+  setStrip: (id: RosterId, node: HTMLButtonElement | null) => void;
+}
+
+const Roster = memo(function Roster({
+  ids,
+  current,
+  here,
+  ping,
+  quiet,
+  onPick,
+  setStrip,
+}: RosterProps) {
+  const { t } = useTranslation();
+  const hidden = quiet ? { inert: "" } : {};
+  return (
+    <div
+      className="roster"
+      role="group"
+      aria-label={t("kaifan.home.cast")}
+      {...hidden}
+    >
+      <div className="rin">
+        {ids.map((id) => {
+          const character = ROSTER[id];
+          const label = t(`roster.${id}.name`);
+          return (
+            <button
+              key={id}
+              type="button"
+              ref={(node) => setStrip(id, node)}
+              className={[
+                "strip",
+                id === current && "on",
+                !here(id) && "none",
+                ping === id && "ping",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              data-testid={`kaifan-strip-${id}`}
+              aria-pressed={id === current}
+              title={
+                here(id)
+                  ? undefined
+                  : t("kaifan.home.notHereLabel", { name: label })
+              }
+              aria-label={
+                here(id)
+                  ? t("kaifan.home.stripLabel", {
+                      name: label,
+                      brand: character.brand,
+                    })
+                  : t("kaifan.home.notHereLabel", { name: label })
+              }
+              style={{
+                ["--c" as string]: character.color,
+                ["--fx" as string]: character.face[0],
+                ["--fy" as string]: character.face[1],
+              }}
+              onClick={() => onPick(id)}
+            >
+              <img
+                src={portraitOf(id)}
+                alt=""
+                draggable={false}
+                decoding="async"
+              />
+              <span className="sl">
+                {label}
+                <small data-b={character.brand.toUpperCase()} />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
