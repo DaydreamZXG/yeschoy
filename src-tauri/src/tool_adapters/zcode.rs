@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use super::recovery::{Legacy, LegacyOutcome};
 use crate::{
     tool_adapters::{
         common::{self, ConfigFailure, FileTransaction},
@@ -489,7 +490,7 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// 去掉我们那几家，以及挂在它们名下的型号规则；默认型号还指着它们就一起去掉。
-pub(crate) fn without_ours(root: &mut Value) {
+fn without_ours(root: &mut Value) {
     let Some(config) = root.get_mut("config").and_then(Value::as_object_mut) else {
         return;
     };
@@ -571,6 +572,11 @@ impl super::recovery::ToolRecovery for Recovery {
 
     fn settle(&self, merge: &super::recovery::Merge, restored: &mut Value, preserved: &mut bool) {
         settle_restored(merge.path, merge.before, merge.now, restored, preserved);
+    }
+
+    fn legacy_clean(&self, _legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        without_ours(value);
+        Ok(LegacyOutcome::Edited)
     }
 }
 

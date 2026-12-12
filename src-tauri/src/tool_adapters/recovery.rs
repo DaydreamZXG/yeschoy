@@ -8,15 +8,19 @@
 //! 先后排：先看文件还是不是我们写的，再看要不要整份自己还，最后才是通用三方合并前后的
 //! 两处插手。加新方法前先想：是不是已有的哪一处就能放下。
 
-use std::path::Path;
+use std::{
+    any::Any,
+    path::{Path, PathBuf},
+};
 
 use serde_json::Value;
 
+use super::common::FileChange;
 use super::{
     claude_code, claude_desktop, cline, codex_desktop, cursorpp, dsh_web, hermes, openclaw,
     opencode, pi, workbuddy, zcode,
 };
-use crate::tool_registry::ToolId;
+use crate::{tool_credentials::ToolCredential, tool_registry::ToolId};
 
 /// 整份文件由应用自己还原之后的样子。
 pub(crate) enum WholeFile {
@@ -32,6 +36,36 @@ pub(crate) struct Merge<'a> {
     pub before: &'a Value,
     pub ours: &'a Value,
     pub now: &'a Value,
+}
+
+/// 清理一份旧接入文件的结果。
+pub(crate) enum LegacyOutcome {
+    /// 已经就地改好了文档，引擎照原格式写回。
+    Edited,
+    /// 整份文件留着不动。
+    Keep,
+    /// 整份文件都是我们的，拿走。
+    Remove,
+}
+
+/// 清理旧接入（还原记录出现之前写下的）时，引擎交给应用的东西。
+pub(crate) struct Legacy<'a> {
+    pub tool: ToolId,
+    pub path: &'a Path,
+    pub credential: &'a ToolCredential,
+    /// `credential.origin` 加上 `/v1`。
+    pub origin_v1: String,
+    /// 这条记录的某份文件接入前就带着我们的开关，见 `legacy_claims_mode`。
+    pub owns_mode: bool,
+}
+
+impl Legacy<'_> {
+    /// 配置里的这个值是不是我们写的取密钥命令。
+    pub(crate) fn helper_matches(&self, value: &Value) -> bool {
+        value
+            .as_str()
+            .is_some_and(|text| text.ends_with(&format!("credential-helper {}", self.tool.slug())))
+    }
 }
 
 pub(crate) trait ToolRecovery {
@@ -83,6 +117,66 @@ pub(crate) trait ToolRecovery {
     fn without_imported_copy(&self, _path: &Path, _bytes: &[u8]) -> Option<Result<Vec<u8>, ()>> {
         None
     }
+
+    /// 旧接入（还原记录出现之前写的，没有「接入前的样子」可还）里，这份文件接入前
+    /// 的样子表明某个全局开关是我们打开的。
+    fn legacy_claims_mode(&self, _original: &Value) -> bool {
+        false
+    }
+
+    /// 清理旧接入：只拿走能确认是我们写的那几项，从不凭空补出接入前的型号、凭据或
+    /// 供应商。`Err`：这个应用没有旧接入，或者文件的形状不对。
+    fn legacy_clean(&self, _legacy: &Legacy, _value: &mut Value) -> Result<LegacyOutcome, ()> {
+        Err(())
+    }
+
+    /// 记录里写的是以前版本的端点，要重新接一遍才能用。只报告，从不改用户的文件。
+    fn outdated_gateway(&self, _files: &[FileChange]) -> bool {
+        false
+    }
+
+    /// 切换到一半失败时能回到上一次接好的样子：接入时要先把那一份存下来。
+    fn keeps_rollback_checkpoint(&self) -> bool {
+        false
+    }
+
+    /// 应用自己的新版本会增减这个应用的文件（只增，或者旧的已经不在了才减）。
+    fn file_set_may_move(&self) -> bool {
+        false
+    }
+
+    /// 还原要写的文件，应用自己的写入方也会锁；那几把锁在还原期间一直拿着。
+    fn lock_for_restore(&self, _paths: &[PathBuf]) -> Result<Box<dyn Any>, ()> {
+        Ok(Box::new(()))
+    }
+
+    /// 记录里的这份文件已经不在了，是应用自己搬走的，不算出了问题。
+    fn may_have_been_moved_away(&self, _path: &Path) -> bool {
+        false
+    }
+}
+
+/// 从文档里拿掉一项；中间有一段不存在就什么也不做。
+pub(crate) fn remove_at(root: &mut Value, path: &[&str]) {
+    if let Some((last, parents)) = path.split_last() {
+        let mut node = root;
+        for key in parents {
+            let Some(next) = node.get_mut(*key) else {
+                return;
+            };
+            node = next;
+        }
+        if let Some(object) = node.as_object_mut() {
+            object.remove(*last);
+        }
+    }
+}
+
+/// 记录里有哪份文件的内容提到了这个字符串（旧版本的本机端口之类）。
+pub(crate) fn any_file_mentions(files: &[FileChange], needle: &str) -> bool {
+    files
+        .iter()
+        .any(|file| std::str::from_utf8(&file.after).is_ok_and(|text| text.contains(needle)))
 }
 
 /// 顶层是数组、不是对象的配置文件。读文档的地方手里没有应用可问，所以按文件认。

@@ -2,6 +2,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use super::{
+    common::FileChange,
+    recovery::{remove_at, Legacy, LegacyOutcome},
+};
+
 use crate::{
     claude_bridge,
     local_bridge::LocalBridgeRuntime,
@@ -596,6 +601,52 @@ pub(crate) struct Recovery;
 impl super::recovery::ToolRecovery for Recovery {
     fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
         still_ours(path, ours, now)
+    }
+
+    fn legacy_claims_mode(&self, original: &Value) -> bool {
+        original["appliedId"] == PROFILE_ID
+    }
+
+    fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        if legacy
+            .path
+            .file_stem()
+            .is_some_and(|stem| stem == PROFILE_ID)
+            && value["inferenceGatewayBaseUrl"] == "http://127.0.0.1:15729/claude-desktop"
+        {
+            return Ok(LegacyOutcome::Remove);
+        }
+        if legacy.owns_mode && value["deploymentMode"] == "3p" {
+            remove_at(value, &["deploymentMode"]);
+        }
+        if value["appliedId"] == PROFILE_ID {
+            remove_at(value, &["appliedId"]);
+        }
+        if let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) {
+            entries.retain(|entry| entry["id"] != PROFILE_ID);
+        }
+        Ok(LegacyOutcome::Edited)
+    }
+
+    /// 改名前的路由别名（`anthropic/claude-router-<hex>`）：回读时按现在的规则重算，对不上。
+    fn outdated_gateway(&self, files: &[FileChange]) -> bool {
+        files.iter().any(|file| {
+            serde_json::from_slice::<Value>(&file.after)
+                .ok()
+                .and_then(|value| value["inferenceModels"].as_array().cloned())
+                .is_some_and(|models| {
+                    models.iter().any(|model| {
+                        model["name"].as_str().is_some_and(|route| {
+                            route
+                                .starts_with(crate::tool_model_profile::CLAUDE_GATEWAY_ROUTE_PREFIX)
+                        })
+                    })
+                })
+        })
+    }
+
+    fn keeps_rollback_checkpoint(&self) -> bool {
+        true
     }
 }
 

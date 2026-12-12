@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use super::recovery::{remove_at, Legacy, LegacyOutcome};
+
 use crate::{
     opencode_bridge::PROXY_BASE,
     tool_adapters::{
@@ -299,6 +301,21 @@ pub(crate) struct Recovery;
 impl super::recovery::ToolRecovery for Recovery {
     fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(bytes)
+    }
+
+    /// 只拿走我们自己那块：指向本地转发的 `provider.yeschoy`，以及仍然选着它的顶层
+    /// `model`。用户后来自己加的东西原样留下。
+    fn legacy_clean(&self, _legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        if value["provider"]["yeschoy"]["options"]["baseURL"] == PROXY_BASE {
+            remove_at(value, &["provider", "yeschoy"]);
+        }
+        if value["model"]
+            .as_str()
+            .is_some_and(|model| model.starts_with("yeschoy/"))
+        {
+            remove_at(value, &["model"]);
+        }
+        Ok(LegacyOutcome::Edited)
     }
 }
 

@@ -5,6 +5,7 @@ use std::{
 
 use serde_json::{Map, Value};
 
+use super::recovery::{Legacy, LegacyOutcome};
 use crate::{
     tool_adapters::{
         common::{self, ConfigFailure, FileTransaction},
@@ -362,6 +363,43 @@ impl super::recovery::ToolRecovery for Recovery {
                 std::mem::take(restored),
             );
         }
+    }
+
+    fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        let expected_url = format!("{}/chat/completions", legacy.origin_v1);
+        let owned = |model: &Value| {
+            let Some(id) = model.get("id").and_then(Value::as_str) else {
+                return false;
+            };
+            let Ok(route) = legacy.credential.resolve_model(id) else {
+                return false;
+            };
+            model.get("vendor").and_then(Value::as_str) == Some(VENDOR)
+                && model.get("url").and_then(Value::as_str) == Some(expected_url.as_str())
+                && model.get("apiKey").and_then(Value::as_str) == Some(route.upstream_key())
+        };
+        match value {
+            Value::Array(models) => models.retain(|model| !owned(model)),
+            Value::Object(object) => {
+                let models = object
+                    .get_mut("models")
+                    .and_then(Value::as_array_mut)
+                    .ok_or(())?;
+                models.retain(|model| !owned(model));
+                if let Some(available) = object
+                    .get_mut("availableModels")
+                    .and_then(Value::as_array_mut)
+                {
+                    available.retain(|id| {
+                        id.as_str()
+                            .map(|id| legacy.credential.resolve_model(id).is_err())
+                            .unwrap_or(true)
+                    });
+                }
+            }
+            _ => return Err(()),
+        }
+        Ok(LegacyOutcome::Edited)
     }
 }
 

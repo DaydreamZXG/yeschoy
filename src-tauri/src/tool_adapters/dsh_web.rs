@@ -18,8 +18,8 @@ use tokio::{
 };
 
 use crate::tool_adapters::{
-    common::{self, ConfigFailure, FileTransaction},
-    recovery::WholeFile,
+    common::{self, ConfigFailure, FileChange, FileTransaction},
+    recovery::{any_file_mentions, remove_at, Legacy, LegacyOutcome, WholeFile},
     AdapterFailure, ResolvedInstallation,
 };
 
@@ -1619,9 +1619,54 @@ fn without_imported_copy(path: &Path, bytes: &[u8]) -> Option<Result<Vec<u8>, ()
     is_profile_patch(path).then(|| strip_owned_patch(bytes))
 }
 
+/// 还原写文件时，DSH 自己的写入方（模型页、选型号、桌面版启动）也会锁；那几把锁一直拿着。
+fn lock_whole(paths: &[PathBuf]) -> Result<Box<dyn std::any::Any>, ()> {
+    lock_for_restore(paths)
+        .map(|locks| Box::new(locks) as Box<dyn std::any::Any>)
+        .map_err(|_| ())
+}
+
+/// DSH 0.2 把 `settings.yaml` 导入补丁以后会把它改名，没了是正常的。
+fn settings_moved_into_the_patch(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some("settings.yaml")
+}
+
 impl super::recovery::ToolRecovery for WebRecovery {
     fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(path, bytes)
+    }
+
+    fn legacy_clean(&self, legacy: &Legacy, value: &mut JsonValue) -> Result<LegacyOutcome, ()> {
+        let provider = &value["llm-pi-ai"]["providers"]["yeschoy"];
+        if provider["baseURL"] == legacy.origin_v1 && provider["apiKeyEnv"] == "YESCHOY_DSH_API_KEY"
+        {
+            remove_at(value, &["llm-pi-ai", "providers", "yeschoy"]);
+        }
+        if value["agent-default-model"]["provider"] == "yeschoy" {
+            remove_at(value, &["agent-default-model", "provider"]);
+            if value["agent-default-model"]["model"] == legacy.credential.model_id {
+                remove_at(value, &["agent-default-model", "model"]);
+            }
+        }
+        Ok(LegacyOutcome::Edited)
+    }
+
+    /// 退役的旧网关端口 15730。
+    fn outdated_gateway(&self, files: &[FileChange]) -> bool {
+        any_file_mentions(files, "127.0.0.1:15730")
+    }
+
+    /// 这个应用从只写 `settings.yaml` 变成还写网页版的补丁，DSH 0.2 又把前者改名拿走。
+    fn file_set_may_move(&self) -> bool {
+        true
+    }
+
+    fn lock_for_restore(&self, paths: &[PathBuf]) -> Result<Box<dyn std::any::Any>, ()> {
+        lock_whole(paths)
+    }
+
+    fn may_have_been_moved_away(&self, path: &Path) -> bool {
+        settings_moved_into_the_patch(path)
     }
 
     fn restore_whole(
@@ -1642,6 +1687,14 @@ impl super::recovery::ToolRecovery for WebRecovery {
 impl super::recovery::ToolRecovery for DesktopRecovery {
     fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(path, bytes)
+    }
+
+    fn lock_for_restore(&self, paths: &[PathBuf]) -> Result<Box<dyn std::any::Any>, ()> {
+        lock_whole(paths)
+    }
+
+    fn may_have_been_moved_away(&self, path: &Path) -> bool {
+        settings_moved_into_the_patch(path)
     }
 
     fn restore_whole(

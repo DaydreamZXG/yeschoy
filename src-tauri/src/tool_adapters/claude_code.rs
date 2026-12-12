@@ -2,6 +2,11 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
+use super::{
+    common::FileChange,
+    recovery::{remove_at, Legacy, LegacyOutcome},
+};
+
 use crate::{
     claude_bridge::{self, ClaudeTransport},
     local_bridge::LocalBridgeRuntime,
@@ -503,6 +508,52 @@ impl super::recovery::ToolRecovery for Recovery {
             current,
             quote,
         )
+    }
+
+    fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        if legacy.helper_matches(&value["apiKeyHelper"]) {
+            remove_at(value, &["apiKeyHelper"]);
+            for key in [
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            ] {
+                let current = &value["env"][key];
+                let matches = if key == "ANTHROPIC_BASE_URL" {
+                    current == &legacy.credential.origin
+                        || crate::provider_presets::anthropic_base(&legacy.credential.origin)
+                            .is_some_and(|base| current == &base)
+                        || current == PROXY_BASE
+                } else {
+                    current == &legacy.credential.model_id
+                };
+                if matches {
+                    remove_at(value, &["env", key]);
+                }
+            }
+        }
+        Ok(LegacyOutcome::Edited)
+    }
+
+    /// 旧版本直连站点；现在要走本机转发，把路由标记整理掉。
+    fn outdated_gateway(&self, files: &[FileChange]) -> bool {
+        files.iter().any(|file| {
+            serde_json::from_slice::<Value>(&file.after)
+                .ok()
+                .and_then(|value| {
+                    value["env"]["ANTHROPIC_BASE_URL"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+                .is_some_and(|origin| {
+                    matches!(
+                        origin.as_str(),
+                        "https://yeschoy.com" | "https://api.yeschoy.com"
+                    )
+                })
+        })
     }
 }
 

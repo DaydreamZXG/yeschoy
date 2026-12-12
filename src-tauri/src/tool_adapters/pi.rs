@@ -4,6 +4,11 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use serde_json::{Map, Value};
 
+use super::{
+    common::FileChange,
+    recovery::{any_file_mentions, remove_at, Legacy, LegacyOutcome},
+};
+
 use crate::{
     tool_adapters::{
         common::{self, ConfigFailure, FileTransaction},
@@ -294,6 +299,25 @@ impl super::recovery::ToolRecovery for Recovery {
             current,
             quote,
         )
+    }
+
+    fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        let provider = &value["providers"]["yeschoy"];
+        if provider["baseUrl"] == legacy.origin_v1 && legacy.helper_matches(&provider["apiKey"]) {
+            remove_at(value, &["providers", "yeschoy"]);
+        }
+        if value["defaultProvider"] == "yeschoy" {
+            remove_at(value, &["defaultProvider"]);
+            if value["defaultModel"] == legacy.credential.model_id {
+                remove_at(value, &["defaultModel"]);
+            }
+        }
+        Ok(LegacyOutcome::Edited)
+    }
+
+    /// 退役的旧网关端口 15730。
+    fn outdated_gateway(&self, files: &[FileChange]) -> bool {
+        any_file_mentions(files, "127.0.0.1:15730")
     }
 }
 

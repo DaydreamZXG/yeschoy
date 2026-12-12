@@ -20,6 +20,7 @@ use std::{
 
 use serde_json::{json, Map, Value};
 
+use super::recovery::{remove_at, Legacy, LegacyOutcome};
 use crate::{
     openclaw_bridge::PROXY_BASE,
     tool_adapters::{
@@ -30,7 +31,7 @@ use crate::{
 
 pub(crate) const PROVIDER_ID: &str = "yeschoy";
 /// 白名单里代表「我们这一家的所有型号」的那一项。
-pub(crate) const ALLOW_ENTRY: &str = "yeschoy/*";
+const ALLOW_ENTRY: &str = "yeschoy/*";
 
 /// OpenClaw 用来决定配置文件在哪的四个变量，先后顺序见 `config_path_from`。
 /// 测试拿它核对：登录 shell 的探测有没有把这四个都问到。
@@ -139,11 +140,11 @@ fn parse_document(bytes: Option<&[u8]>) -> Result<Value, ()> {
     }
 }
 
-pub(crate) fn primary(model: &Value) -> Option<&str> {
+fn primary(model: &Value) -> Option<&str> {
     model.as_str().or_else(|| model["primary"].as_str())
 }
 
-pub(crate) fn is_ours(reference: &str) -> bool {
+fn is_ours(reference: &str) -> bool {
     reference
         .strip_prefix(PROVIDER_ID)
         .is_some_and(|rest| rest.starts_with('/'))
@@ -685,6 +686,26 @@ impl super::recovery::ToolRecovery for Recovery {
 
     fn settle(&self, merge: &super::recovery::Merge, restored: &mut Value, preserved: &mut bool) {
         settle_restored(merge.before, merge.ours, merge.now, restored, preserved);
+    }
+
+    /// 只拿走仍指着本地转发的那一家；主型号还选着它、白名单里还列着它的，一并拿走。
+    fn legacy_clean(&self, _legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        if value["models"]["providers"][PROVIDER_ID]["baseUrl"] == PROXY_BASE {
+            remove_at(value, &["models", "providers", PROVIDER_ID]);
+            let model = &value["agents"]["defaults"]["model"];
+            if primary(model).is_some_and(is_ours) {
+                if model.is_object() {
+                    remove_at(value, &["agents", "defaults", "model", "primary"]);
+                } else {
+                    remove_at(value, &["agents", "defaults", "model"]);
+                }
+            }
+            if let Some(allow) = value["agents"]["defaults"]["modelPolicy"]["allow"].as_array_mut()
+            {
+                allow.retain(|entry| entry != ALLOW_ENTRY);
+            }
+        }
+        Ok(LegacyOutcome::Edited)
     }
 }
 

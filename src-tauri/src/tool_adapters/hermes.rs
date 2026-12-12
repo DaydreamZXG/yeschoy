@@ -19,7 +19,7 @@ use std::{
 
 use serde_yaml::{Mapping, Value};
 
-use super::recovery::WholeFile;
+use super::recovery::{remove_at, Legacy, LegacyOutcome, WholeFile};
 
 use crate::{
     hermes_bridge::PROXY_BASE,
@@ -516,6 +516,18 @@ impl super::recovery::ToolRecovery for Recovery {
         now: &[u8],
     ) -> Option<Result<(WholeFile, bool), ()>> {
         restore(path, before, ours, now).map(|(bytes, kept)| Ok((WholeFile::Bytes(bytes), kept)))
+    }
+
+    /// `model:` 还指着本地转发才拿走；用户已经换成别家的不碰。
+    fn legacy_clean(
+        &self,
+        _legacy: &Legacy,
+        value: &mut serde_json::Value,
+    ) -> Result<LegacyOutcome, ()> {
+        if value["model"]["provider"] == "custom" && value["model"]["base_url"] == PROXY_BASE {
+            remove_at(value, &["model"]);
+        }
+        Ok(LegacyOutcome::Edited)
     }
 }
 

@@ -8,6 +8,11 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
+use super::{
+    common::FileChange,
+    recovery::{any_file_mentions, remove_at, Legacy, LegacyOutcome},
+};
+
 use crate::{
     codex_bridge, codex_responses_bridge,
     local_bridge::LocalBridgeRuntime,
@@ -791,6 +796,29 @@ fn path_looks_like_cli(path: &Path) -> bool {
         })
 }
 
+/// 0.4.23 的 Codex 接入：现用供应商的 `base_url` 是站点地址加 `/v1`，中间没有本机转发。
+///
+/// 只看 `model_provider` 指着的那一家：用户的配置里常有好几家，记录说的是我们
+/// 设成现用的那一家。
+fn points_at_relay_directly(file: &FileChange) -> bool {
+    if file.path.extension().is_none_or(|ext| ext != "toml") {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&file.after) else {
+        return false;
+    };
+    let Ok(config) = toml_edit::de::from_str::<Value>(text) else {
+        return false;
+    };
+    let Some(active) = config["model_provider"].as_str() else {
+        return false;
+    };
+    matches!(
+        config["model_providers"][active]["base_url"].as_str(),
+        Some("https://yeschoy.com/v1" | "https://api.yeschoy.com/v1")
+    )
+}
+
 /// 还原引擎向 Codex 要的东西（见 `recovery`）。
 pub(crate) struct Recovery;
 
@@ -838,6 +866,44 @@ impl super::recovery::ToolRecovery for Recovery {
             changed = true;
         }
         changed.then(|| document.to_string().into_bytes())
+    }
+
+    fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        // The old catalog has no authenticated ownership receipt. Preserve
+        // it, but remove its reference; an orphan file is safer than data loss.
+        if legacy
+            .path
+            .file_name()
+            .is_some_and(|name| name == "yeschoy-model-catalog.json")
+        {
+            return Ok(LegacyOutcome::Keep);
+        }
+        if value["model_provider"] == "yeschoy" {
+            remove_at(value, &["model_provider"]);
+            if value["model"] == legacy.credential.model_id {
+                remove_at(value, &["model"]);
+            }
+        }
+        if value["model_catalog_json"] == "yeschoy-model-catalog.json" {
+            remove_at(value, &["model_catalog_json"]);
+        }
+        let provider = &value["model_providers"]["yeschoy"];
+        if (provider["base_url"] == legacy.origin_v1
+            || provider["base_url"] == crate::codex_bridge::BASE_URL)
+            && provider["auth"]["args"] == json!(["credential-helper", "codex_desktop"])
+        {
+            remove_at(value, &["model_providers", "yeschoy"]);
+        }
+        Ok(LegacyOutcome::Edited)
+    }
+
+    /// 两种旧样子：本机端口 15722 的旧网关，和 0.4.23 把 `base_url` 直接写成站点。
+    fn outdated_gateway(&self, files: &[FileChange]) -> bool {
+        files.iter().any(points_at_relay_directly) || any_file_mentions(files, "127.0.0.1:15722")
+    }
+
+    fn keeps_rollback_checkpoint(&self) -> bool {
+        true
     }
 }
 

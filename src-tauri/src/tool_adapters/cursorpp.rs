@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+use super::recovery::{Legacy, LegacyOutcome};
 use crate::{
     tool_adapters::{
         common::{self, ConfigFailure, FileTransaction},
@@ -28,7 +29,7 @@ pub(crate) fn providers_path(home: &Path) -> PathBuf {
     config_dir(home).join("providers.json")
 }
 
-pub(crate) fn is_owned_provider(provider: &Value) -> bool {
+fn is_owned_provider(provider: &Value) -> bool {
     provider.get("name").and_then(Value::as_str) == Some(VENDOR)
         && provider.get("type").and_then(Value::as_str) == Some("openai-chat")
         && provider
@@ -280,6 +281,13 @@ pub(crate) struct Recovery;
 impl super::recovery::ToolRecovery for Recovery {
     fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(bytes)
+    }
+
+    fn legacy_clean(&self, _legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        if let Some(providers) = value.get_mut("providers").and_then(Value::as_array_mut) {
+            providers.retain(|provider| !is_owned_provider(provider));
+        }
+        Ok(LegacyOutcome::Edited)
     }
 }
 

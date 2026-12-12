@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use super::recovery::{remove_at, Legacy, LegacyOutcome};
 use crate::{
     cline_bridge::PROXY_BASE,
     tool_adapters::{
@@ -407,6 +408,17 @@ impl super::recovery::ToolRecovery for Recovery {
             restored,
             preserved,
         );
+    }
+
+    /// 只拿走仍指着本地转发的那一项；选中的还是它，就一并取消选中。
+    fn legacy_clean(&self, _legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
+        if value["providers"][PROVIDER_ID]["settings"]["baseUrl"] == PROXY_BASE {
+            remove_at(value, &["providers", PROVIDER_ID]);
+            if value["lastUsedProvider"] == PROVIDER_ID {
+                remove_at(value, &["lastUsedProvider"]);
+            }
+        }
+        Ok(LegacyOutcome::Edited)
     }
 }
 

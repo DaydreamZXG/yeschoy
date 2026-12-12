@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::tool_adapters::common::{self, FileChange};
-use crate::tool_adapters::recovery::{self, Merge, ToolRecovery, WholeFile};
+use crate::tool_adapters::recovery::{self, Legacy, LegacyOutcome, Merge, ToolRecovery, WholeFile};
 use crate::tool_credentials::ToolCredential;
 use crate::tool_registry::ToolId;
 
@@ -233,7 +233,7 @@ fn validate_record(tool: &str, record: &Record) -> Result<()> {
     }
     if let Some(checkpoint) = &record.rollback_checkpoint {
         if !record.pending
-            || !matches!(tool, "claude_desktop" | "codex_desktop")
+            || !recovery_rules(tool).is_some_and(|rules| rules.keeps_rollback_checkpoint())
             || checkpoint
                 .files
                 .iter()
@@ -491,9 +491,12 @@ impl Store {
                 file.before = restore_bytes(&receipt.tool_id, original, file.before.as_deref())?.0;
             }
         } else if let Some(credential) = legacy {
-            let owns_claude_mode = changes.iter().any(|file| {
-                document(&file.path, file.before.as_deref())
-                    .is_ok_and(|value| value["appliedId"] == "00000000-0000-4000-8000-000000157220")
+            let rules = recovery_rules(&receipt.tool_id);
+            let owns_mode = rules.is_some_and(|rules| {
+                changes.iter().any(|file| {
+                    document(&file.path, file.before.as_deref())
+                        .is_ok_and(|value| rules.legacy_claims_mode(&value))
+                })
             });
             for file in &mut files {
                 file.before = legacy_clean(
@@ -501,20 +504,18 @@ impl Store {
                     &file.path,
                     file.before.as_deref(),
                     credential,
-                    owns_claude_mode,
+                    owns_mode,
                 )?;
             }
         }
         let record = Record {
             version: 1,
-            rollback_checkpoint: matches!(
-                receipt.tool_id.as_str(),
-                "claude_desktop" | "codex_desktop"
-            )
-            .then(|| RollbackCheckpoint {
-                files: changes.to_vec(),
-                credential: legacy.cloned(),
-            }),
+            rollback_checkpoint: recovery_rules(&receipt.tool_id)
+                .is_some_and(|rules| rules.keeps_rollback_checkpoint())
+                .then(|| RollbackCheckpoint {
+                    files: changes.to_vec(),
+                    credential: legacy.cloned(),
+                }),
             receipt,
             original_known: previous
                 .as_ref()
@@ -572,7 +573,7 @@ fn same_file_set(tool: &str, previous: &[FileChange], next: &[FileChange]) -> Re
     if before == after {
         return Ok(true);
     }
-    if tool != "dsh_web" {
+    if !recovery_rules(tool).is_some_and(|rules| rules.file_set_may_move()) {
         return Ok(false);
     }
     for dropped in before.difference(&after) {
@@ -961,17 +962,19 @@ fn owned_values_restored(
 }
 
 fn restore_files_inner(record: &Record, require_owned_restored: bool) -> Result<bool> {
-    // DSH's own writers (its Models page, the model picker, Desktop's startup)
-    // take these locks; holding them from the first snapshot to the last write
-    // keeps a concurrent DSH edit from landing in between.
+    // Some tools' own writers (DSH: its Models page, the model picker,
+    // Desktop's startup) take locks; holding them from the first snapshot to
+    // the last write keeps a concurrent edit from landing in between.
     let paths = record
         .files
         .iter()
         .map(|file| file.path.clone())
         .collect::<Vec<_>>();
-    let _dsh_locks =
-        crate::tool_adapters::dsh_web::lock_for_restore(&paths).map_err(|_| Failure::Changed)?;
     let tool = record.receipt.tool_id.as_str();
+    let _locks = recovery_rules(tool)
+        .ok_or(Failure::Invalid)?
+        .lock_for_restore(&paths)
+        .map_err(|_| Failure::Changed)?;
     // Plan every file before changing any. An invalid document must not cause
     // half of an otherwise valid restoration to be applied.
     let mut plan = Vec::new();
@@ -1147,8 +1150,7 @@ fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
     for (file, fresh) in record.files.iter().zip(refreshed.files.iter_mut()) {
         let Some(live) = common::snapshot(&file.path).map_err(|_| Failure::Io)? else {
             // DSH 0.2 搬进 profile 以后会把 `settings.yaml` 改名，没了是正常的。
-            if tool.starts_with("dsh_")
-                && file.path.file_name().and_then(|name| name.to_str()) == Some("settings.yaml")
+            if recovery_rules(tool).is_some_and(|rules| rules.may_have_been_moved_away(&file.path))
             {
                 // 没写过的文件，记录里也照原样留着，断开时才认得出放回来的那份。
                 fresh.after = file.after.clone();
@@ -1246,106 +1248,14 @@ pub(crate) fn follow_client_location() {
 /// Claude Code receipts move to the compatibility pass-through that normalizes
 /// native picker markers. Byte-identical stale settings must still be re-applied.
 ///
-/// Two more shapes since 0.4.24, both of which pass `configuration_matches`
-/// (the live file is exactly what the old release wrote) yet fail today's
-/// `validate_settings`, so the list said "connected" and "open" answered
-/// `settings_changed` with no way out:
-///
-///   * A 0.4.23 Codex receipt points `base_url` straight at the relay origin
-///     (`https://yeschoy.com/v1`); 0.4.24 requires the local bridge.
-///   * A Claude Desktop profile minted before the route rename still carries
-///     `anthropic/claude-router-<hex>` aliases; readback recomputes the routes.
+/// Each tool says which old shapes are its own (`ToolRecovery::outdated_gateway`):
+/// they pass `configuration_matches` (the live file is exactly what the old
+/// release wrote) yet fail today's `validate_settings`, so the list said
+/// "connected" and "open" answered `settings_changed` with no way out.
 ///
 /// Reporting is all this does. The user's files are never rewritten here.
 pub(crate) fn requires_gateway_migration(tool: &str, record: &Record) -> bool {
-    if tool == "claude_code" {
-        return record.files.iter().any(|file| {
-            serde_json::from_slice::<Value>(&file.after)
-                .ok()
-                .and_then(|value| {
-                    value["env"]["ANTHROPIC_BASE_URL"]
-                        .as_str()
-                        .map(str::to_owned)
-                })
-                .is_some_and(|origin| {
-                    matches!(
-                        origin.as_str(),
-                        "https://yeschoy.com" | "https://api.yeschoy.com"
-                    )
-                })
-        });
-    }
-    if tool == "claude_desktop" {
-        return record.files.iter().any(|file| {
-            serde_json::from_slice::<Value>(&file.after)
-                .ok()
-                .and_then(|value| value["inferenceModels"].as_array().cloned())
-                .is_some_and(|models| {
-                    models.iter().any(|model| {
-                        model["name"].as_str().is_some_and(|route| {
-                            route
-                                .starts_with(crate::tool_model_profile::CLAUDE_GATEWAY_ROUTE_PREFIX)
-                        })
-                    })
-                })
-        });
-    }
-    if tool == "codex_desktop" && codex_receipt_points_at_relay_directly(record) {
-        return true;
-    }
-    let needle = match tool {
-        "codex_desktop" => "127.0.0.1:15722",
-        "pi" | "dsh_web" => "127.0.0.1:15730",
-        _ => return false,
-    };
-    record
-        .files
-        .iter()
-        .any(|file| std::str::from_utf8(&file.after).is_ok_and(|text| text.contains(needle)))
-}
-
-/// The 0.4.23 Codex shape: the active provider's `base_url` is the relay
-/// origin plus `/v1`, with no local bridge in between.
-///
-/// Only the provider `model_provider` names is consulted, like
-/// `codex_desktop::config_points_at_our_bridge`: a user's config commonly keeps
-/// several providers, and the receipt is about the one we made active.
-fn codex_receipt_points_at_relay_directly(record: &Record) -> bool {
-    record
-        .files
-        .iter()
-        .filter(|file| file.path.extension().is_some_and(|ext| ext == "toml"))
-        .any(|file| {
-            let Ok(value) = document(&file.path, Some(&file.after)) else {
-                return false;
-            };
-            let Some(active) = value["model_provider"].as_str() else {
-                return false;
-            };
-            value["model_providers"][active]["base_url"]
-                .as_str()
-                .is_some_and(|base_url| {
-                    matches!(
-                        base_url,
-                        "https://yeschoy.com/v1" | "https://api.yeschoy.com/v1"
-                    )
-                })
-        })
-}
-
-fn remove_at(root: &mut Value, path: &[&str]) {
-    if let Some((last, parents)) = path.split_last() {
-        let mut node = root;
-        for key in parents {
-            let Some(next) = node.get_mut(*key) else {
-                return;
-            };
-            node = next;
-        }
-        if let Some(object) = node.as_object_mut() {
-            object.remove(*last);
-        }
-    }
+    recovery_rules(tool).is_some_and(|rules| rules.outdated_gateway(&record.files))
 }
 
 /// A legacy cleanup never invents previous models, credentials or providers.
@@ -1355,222 +1265,32 @@ pub(crate) fn legacy_clean(
     path: &Path,
     bytes: Option<&[u8]>,
     credential: &ToolCredential,
-    owns_claude_mode: bool,
+    owns_mode: bool,
 ) -> Result<Option<Vec<u8>>> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    if let Some(stripped) =
-        recovery_rules(tool).and_then(|rules| rules.without_imported_copy(path, bytes))
-    {
+    let tool = ToolId::from_slug(tool).ok_or(Failure::Invalid)?;
+    let rules = recovery::rules(tool);
+    if let Some(stripped) = rules.without_imported_copy(path, bytes) {
         return stripped.map(Some).map_err(|_| Failure::Invalid);
     }
     let mut value = document(path, Some(bytes))?;
     let original = value.clone();
-    let origin_v1 = crate::provider_presets::openai_base(&credential.origin);
-    let helper_matches = |value: &Value| {
-        value.as_str().is_some_and(|s| {
-            s.ends_with(&format!("credential-helper {tool}"))
-                || (tool == "claude_code" && s.ends_with("gateway-credential-helper claude_code"))
-        })
+    let legacy = Legacy {
+        tool,
+        path,
+        credential,
+        origin_v1: crate::provider_presets::openai_base(&credential.origin),
+        owns_mode,
     };
-    match tool {
-        "codex_desktop" => {
-            // The old catalog has no authenticated ownership receipt. Preserve
-            // it, but remove its reference; an orphan file is safer than data loss.
-            if path
-                .file_name()
-                .is_some_and(|s| s == "yeschoy-model-catalog.json")
-            {
-                return Ok(Some(bytes.to_vec()));
-            }
-            if value["model_provider"] == "yeschoy" {
-                remove_at(&mut value, &["model_provider"]);
-                if value["model"] == credential.model_id {
-                    remove_at(&mut value, &["model"]);
-                }
-            }
-            if value["model_catalog_json"] == "yeschoy-model-catalog.json" {
-                remove_at(&mut value, &["model_catalog_json"]);
-            }
-            let provider = &value["model_providers"]["yeschoy"];
-            if (provider["base_url"] == origin_v1
-                || provider["base_url"] == crate::codex_bridge::BASE_URL)
-                && provider["auth"]["args"]
-                    == serde_json::json!(["credential-helper", "codex_desktop"])
-            {
-                remove_at(&mut value, &["model_providers", "yeschoy"]);
-            }
-        }
-        "claude_code" => {
-            let owned = helper_matches(&value["apiKeyHelper"]);
-            if owned {
-                remove_at(&mut value, &["apiKeyHelper"]);
-                for key in [
-                    "ANTHROPIC_BASE_URL",
-                    "ANTHROPIC_MODEL",
-                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-                ] {
-                    let current = &value["env"][key];
-                    let matches = if key == "ANTHROPIC_BASE_URL" {
-                        current == &credential.origin
-                            || crate::provider_presets::anthropic_base(&credential.origin)
-                                .is_some_and(|base| current == &base)
-                            || current == "http://127.0.0.1:15728/claude-code"
-                    } else {
-                        current == &credential.model_id
-                    };
-                    if matches {
-                        remove_at(&mut value, &["env", key]);
-                    }
-                }
-            }
-        }
-        "claude_desktop" => {
-            const PROFILE: &str = "00000000-0000-4000-8000-000000157220";
-            if path.file_stem().is_some_and(|s| s == PROFILE)
-                && value["inferenceGatewayBaseUrl"] == "http://127.0.0.1:15729/claude-desktop"
-            {
-                return Ok(None);
-            }
-            if owns_claude_mode && value["deploymentMode"] == "3p" {
-                remove_at(&mut value, &["deploymentMode"]);
-            }
-            if value["appliedId"] == PROFILE {
-                remove_at(&mut value, &["appliedId"]);
-            }
-            if let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) {
-                entries.retain(|v| v["id"] != PROFILE);
-            }
-        }
-        "pi" => {
-            let provider = &value["providers"]["yeschoy"];
-            if provider["baseUrl"] == origin_v1 && helper_matches(&provider["apiKey"]) {
-                remove_at(&mut value, &["providers", "yeschoy"]);
-            }
-            if value["defaultProvider"] == "yeschoy" {
-                remove_at(&mut value, &["defaultProvider"]);
-                if value["defaultModel"] == credential.model_id {
-                    remove_at(&mut value, &["defaultModel"]);
-                }
-            }
-        }
-        // 只拿走我们自己那块：指向本地转发的 `provider.yeschoy`，以及仍然
-        // 选着它的顶层 `model`。用户后来自己加的东西原样留下。
-        "opencode" => {
-            if value["provider"]["yeschoy"]["options"]["baseURL"]
-                == crate::opencode_bridge::PROXY_BASE
-            {
-                remove_at(&mut value, &["provider", "yeschoy"]);
-            }
-            if value["model"]
-                .as_str()
-                .is_some_and(|model| model.starts_with("yeschoy/"))
-            {
-                remove_at(&mut value, &["model"]);
-            }
-        }
-        // `model:` 还指着本地转发才拿走；用户已经换成别家的不碰。
-        "hermes" => {
-            if value["model"]["provider"] == "custom"
-                && value["model"]["base_url"] == crate::hermes_bridge::PROXY_BASE
-            {
-                remove_at(&mut value, &["model"]);
-            }
-        }
-        // 只拿走仍指着本地转发的那一家；主型号还选着它、白名单里还列着它的，
-        // 一并拿走。
-        "openclaw" => {
-            use crate::tool_adapters::openclaw::{is_ours, primary, ALLOW_ENTRY, PROVIDER_ID};
-            if value["models"]["providers"][PROVIDER_ID]["baseUrl"]
-                == crate::openclaw_bridge::PROXY_BASE
-            {
-                remove_at(&mut value, &["models", "providers", PROVIDER_ID]);
-                let model = &value["agents"]["defaults"]["model"];
-                if primary(model).is_some_and(is_ours) {
-                    if model.is_object() {
-                        remove_at(&mut value, &["agents", "defaults", "model", "primary"]);
-                    } else {
-                        remove_at(&mut value, &["agents", "defaults", "model"]);
-                    }
-                }
-                if let Some(allow) =
-                    value["agents"]["defaults"]["modelPolicy"]["allow"].as_array_mut()
-                {
-                    allow.retain(|entry| entry != ALLOW_ENTRY);
-                }
-            }
-        }
-        // 只拿走仍指着本地转发的那一项；选中的还是它，就一并取消选中。
-        "cline" => {
-            let id = crate::tool_adapters::cline::PROVIDER_ID;
-            if value["providers"][id]["settings"]["baseUrl"] == crate::cline_bridge::PROXY_BASE {
-                remove_at(&mut value, &["providers", id]);
-                if value["lastUsedProvider"] == id {
-                    remove_at(&mut value, &["lastUsedProvider"]);
-                }
-            }
-        }
-        "dsh_web" => {
-            let provider = &value["llm-pi-ai"]["providers"]["yeschoy"];
-            if provider["baseURL"] == origin_v1 && provider["apiKeyEnv"] == "YESCHOY_DSH_API_KEY" {
-                remove_at(&mut value, &["llm-pi-ai", "providers", "yeschoy"]);
-            }
-            if value["agent-default-model"]["provider"] == "yeschoy" {
-                remove_at(&mut value, &["agent-default-model", "provider"]);
-                if value["agent-default-model"]["model"] == credential.model_id {
-                    remove_at(&mut value, &["agent-default-model", "model"]);
-                }
-            }
-        }
-        "zcode" => crate::tool_adapters::zcode::without_ours(&mut value),
-        "cursorpp" => {
-            if let Some(providers) = value.get_mut("providers").and_then(Value::as_array_mut) {
-                providers.retain(|p| !crate::tool_adapters::cursorpp::is_owned_provider(p));
-            }
-        }
-        "workbuddy" => {
-            let expected_url = format!(
-                "{}/chat/completions",
-                crate::provider_presets::openai_base(&credential.origin)
-            );
-            let owned = |model: &Value| {
-                let Some(id) = model.get("id").and_then(Value::as_str) else {
-                    return false;
-                };
-                let Ok(route) = credential.resolve_model(id) else {
-                    return false;
-                };
-                model.get("vendor").and_then(Value::as_str) == Some("野菜API")
-                    && model.get("url").and_then(Value::as_str) == Some(expected_url.as_str())
-                    && model.get("apiKey").and_then(Value::as_str) == Some(route.upstream_key())
-            };
-            match &mut value {
-                Value::Array(models) => models.retain(|model| !owned(model)),
-                Value::Object(object) => {
-                    let Some(models) = object.get_mut("models").and_then(Value::as_array_mut)
-                    else {
-                        return Err(Failure::Invalid);
-                    };
-                    models.retain(|model| !owned(model));
-                    if let Some(available) = object
-                        .get_mut("availableModels")
-                        .and_then(Value::as_array_mut)
-                    {
-                        available.retain(|value| {
-                            value
-                                .as_str()
-                                .map(|id| credential.resolve_model(id).is_err())
-                                .unwrap_or(true)
-                        });
-                    }
-                }
-                _ => return Err(Failure::Invalid),
-            }
-        }
-        _ => return Err(Failure::Invalid),
+    match rules
+        .legacy_clean(&legacy, &mut value)
+        .map_err(|_| Failure::Invalid)?
+    {
+        LegacyOutcome::Keep => return Ok(Some(bytes.to_vec())),
+        LegacyOutcome::Remove => return Ok(None),
+        LegacyOutcome::Edited => {}
     }
     if value == original {
         Ok(Some(bytes.to_vec()))
