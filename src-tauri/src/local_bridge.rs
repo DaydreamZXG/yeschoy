@@ -13,17 +13,19 @@
 //! 把自己的 `dispatch` 挂上去。用函数指针而不是泛型，是为了让这个类型
 //! 保持可以直接存进 adapter 结构体里，不必带类型参数传染上去。
 
+pub(crate) mod pipeline;
+
 use crate::net_route::StationRoute;
 use std::{sync::Arc, time::Duration};
 
-use axum::{http::header, Router};
+use axum::Router;
 use tokio::{
     net::TcpListener,
     sync::{broadcast, oneshot, Mutex, RwLock},
     task::JoinHandle,
 };
 
-use crate::{codex_bridge::secure_equal, tool_credentials::ToolCredential};
+use crate::tool_credentials::ToolCredential;
 
 /// 桥起来了、并且真的收到过一次成功请求。接入流程用它把「配置写好了」
 /// 和「首次使用验证过了」分成两级。
@@ -261,162 +263,6 @@ fn keep_out_of_child_processes(listener: &TcpListener) {
 
 #[cfg(not(windows))]
 fn keep_out_of_child_processes(_: &TcpListener) {}
-
-/// 过桥时不能带给站点的头。其余的原样带过去。
-///
-/// 应用自己报的名字（`user-agent`）、会话标记这些，站点是当真的：有的厂商
-/// 明说不许改客户端标识，有的接口没有应用的会话标记就直接拒绝，中转站上也有
-/// 「只允许某个应用」的渠道。桥只是替应用换一把密钥，不该把它说成别人。
-/// 用白名单追不上各个应用每个版本新加的头，所以只列不能带的：
-///
-/// * `authorization` / `x-api-key`：那是本机桥的令牌，站点的密钥由桥另外放；
-/// * 逐跳头和 `content-length`：请求体在桥里可能被改写过；
-/// * `content-type` / `accept` / `accept-encoding`：桥按自己发出去的内容重新写，
-///   重复带一份会变成两个值；
-/// * `cookie`、各种 `proxy-`、`x-forwarded-`：不该越过本机。
-const DROPPED_APP_HEADERS: [&str; 17] = [
-    "authorization",
-    "x-api-key",
-    "host",
-    "content-length",
-    "content-type",
-    "accept",
-    "accept-encoding",
-    "transfer-encoding",
-    "connection",
-    "keep-alive",
-    "te",
-    "trailer",
-    "upgrade",
-    "expect",
-    "cookie",
-    "forwarded",
-    "origin",
-];
-
-pub(crate) type AppHeaders = Vec<(header::HeaderName, header::HeaderValue)>;
-
-pub(crate) fn app_headers(headers: &axum::http::HeaderMap) -> AppHeaders {
-    headers
-        .iter()
-        .filter(|(name, _)| {
-            let name = name.as_str();
-            !DROPPED_APP_HEADERS.contains(&name)
-                && !crate::upstream_auth::is_reserved(name)
-                && !name.starts_with("proxy-")
-                && !name.starts_with("x-forwarded-")
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
-}
-
-pub(crate) fn with_app_headers(
-    mut request: reqwest::RequestBuilder,
-    headers: &AppHeaders,
-) -> reqwest::RequestBuilder {
-    for (name, value) in headers {
-        request = request.header(name, value);
-    }
-    request
-}
-
-/// 应用自己的会话标记。厂商认得其中几个，但经过翻译的那条路上它们带不过去，
-/// 所以拿来当种子：同一段对话里它不变。
-const NATIVE_SESSION_HEADERS: [&str; 4] = [
-    "x-claude-code-session-id",
-    "session_id",
-    "conversation_id",
-    "x-session-id",
-];
-
-/// 有的厂商要求每段对话带一个固定的会话标记，不带就拒绝（OpenCode Go 的
-/// `x-opencode-session`）。应用自己带了就用它的；没带的由桥补一个。
-///
-/// 补的值要「同一段对话每次请求都一样，换一段就变」。应用带着自己的会话标记
-/// 就从它算；没有就从这段对话的第一句话算；连第一句话都找不到，退到这次开机
-/// 内固定的一个值。
-pub(crate) fn session_mark<'a>(
-    origin: &str,
-    sent: impl IntoIterator<Item = (&'a str, &'a str)>,
-    body: &serde_json::Value,
-) -> Option<(&'static str, String)> {
-    use serde_json::Value;
-    use sha2::{Digest, Sha256};
-
-    let name = crate::provider_presets::session_header(origin)?;
-    let mut native = None;
-    for (sent, value) in sent {
-        if sent.eq_ignore_ascii_case(name) {
-            return None;
-        }
-        if native.is_none() && NATIVE_SESSION_HEADERS.contains(&sent) && !value.is_empty() {
-            native = Some(value.to_owned());
-        }
-    }
-    // 缓存标记每一轮都在挪位置，不算对话内容。
-    fn without_cache_marks(value: &Value) -> Value {
-        match value {
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .filter(|(key, _)| key.as_str() != "cache_control")
-                    .map(|(key, value)| (key.clone(), without_cache_marks(value)))
-                    .collect(),
-            ),
-            Value::Array(items) => Value::Array(items.iter().map(without_cache_marks).collect()),
-            other => other.clone(),
-        }
-    }
-    let is_user = |turn: &&Value| turn.get("role").and_then(Value::as_str) == Some("user");
-    // Chat 和 Anthropic 格式的对话在 `messages` 里，Responses 格式的在 `input` 里。
-    let opening = || {
-        ["messages", "input"]
-            .iter()
-            .filter_map(|field| body.get(field))
-            .find_map(|turns| match turns {
-                Value::String(text) => Some(text.clone()),
-                Value::Array(turns) => turns
-                    .iter()
-                    .find(is_user)
-                    .or(turns.first())
-                    .map(|turn| without_cache_marks(turn).to_string()),
-                _ => None,
-            })
-    };
-    let mark = match native.or_else(opening) {
-        Some(seed) => Sha256::digest(seed.as_bytes())
-            .iter()
-            .take(13)
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
-        None => {
-            static THIS_RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            THIS_RUN
-                .get_or_init(|| uuid::Uuid::new_v4().simple().to_string()[..26].to_owned())
-                .clone()
-        }
-    };
-    Some((name, format!("ses_{mark}")))
-}
-
-/// 只认本地令牌，不认中转站的 key。
-///
-/// 这道门是这座桥存在的前提：它监听在 `127.0.0.1` 上，本机任何进程都能连。
-/// 令牌用常数时间比较（`secure_equal`），两个位置都收 —— Anthropic SDK 发
-/// `x-api-key`，OpenAI 系发 `Authorization: Bearer`。
-pub(crate) fn locally_authorized(headers: &axum::http::HeaderMap, local_token: &str) -> bool {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let api_key = headers
-        .get("x-api-key")
-        .and_then(|value| value.to_str().ok());
-    !local_token.is_empty()
-        && [bearer, api_key]
-            .into_iter()
-            .flatten()
-            .any(|value| secure_equal(value, local_token))
-}
 
 #[cfg(test)]
 mod tests;

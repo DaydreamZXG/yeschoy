@@ -13,22 +13,26 @@
 //! 也不是 `reasoning_effort: none`。
 use crate::net_route::SendWithFallback;
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::State,
     http::{header, Request, StatusCode},
     response::Response,
     routing::any,
     Router,
 };
-use futures::StreamExt;
 use serde_json::{json, Value};
 
-use crate::local_bridge::{locally_authorized, BridgeState, LocalBridgeRuntime, SharedState};
+use crate::local_bridge::{
+    pipeline::{
+        add_session_mark, app_headers, credential_for, locally_authorized, post_upstream,
+        read_body, relay, KeyHeader,
+    },
+    BridgeState, LocalBridgeRuntime, SharedState,
+};
 
 pub(crate) const PROXY_ADDRESS: &str = "127.0.0.1:15732";
 pub(crate) const PROXY_PREFIX: &str = "/opencode";
 pub(crate) const PROXY_BASE: &str = "http://127.0.0.1:15732/opencode/v1";
-const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 pub(crate) fn opencode_runtime() -> LocalBridgeRuntime {
     LocalBridgeRuntime::new(PROXY_ADDRESS, PROXY_PREFIX, router)
@@ -101,8 +105,8 @@ fn models(state: &BridgeState) -> Response {
 }
 
 async fn chat(state: &BridgeState, request: Request<Body>) -> Response {
-    let app_headers = crate::local_bridge::app_headers(request.headers());
-    let Ok(bytes) = to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await else {
+    let mut headers = app_headers(request.headers());
+    let Ok(bytes) = read_body(request.into_body()).await else {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
     };
     let Ok(mut body) = serde_json::from_slice::<Value>(&bytes) else {
@@ -121,65 +125,24 @@ async fn chat(state: &BridgeState, request: Request<Body>) -> Response {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    // 每把 key 只覆盖它自己计费分组里的模型：按模型取 key，取不到就本地说清楚。
-    let credential = match state.credential.resolve_model(&model) {
+    let credential = match credential_for(state, "opencode_bridge", &model) {
         Ok(credential) => credential,
-        Err(_) if !state.credential.has_model_set() => state.credential.clone(),
-        Err(_) => {
-            log::warn!("opencode_bridge stage=model_outside_key_scope");
-            return error(
-                StatusCode::BAD_REQUEST,
-                &format!(
-                    "{model} is not in the model list this app was connected with. Open the \
-                     desktop assistant, add {model} to this app's model list and apply again."
-                ),
-            );
-        }
+        Err(outside) => return error(StatusCode::BAD_REQUEST, &outside.message()),
     };
     let url = format!(
         "{}/chat/completions",
         crate::provider_presets::openai_base(&credential.origin)
     );
-    let mut outbound = crate::upstream_auth::attach(
-        crate::local_bridge::with_app_headers(state.client.post(&url), &app_headers),
-        &url,
-    );
-    if let Some((name, mark)) = crate::local_bridge::session_mark(
-        &credential.origin,
-        app_headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.to_str().unwrap_or_default())),
-        &body,
-    ) {
-        outbound = outbound.header(name, mark);
-    }
-    let upstream = outbound
-        .bearer_auth(credential.upstream_key())
+    add_session_mark(&mut headers, &credential.origin, &body);
+    let upstream = post_upstream(state, &credential, &url, &headers, KeyHeader::Bearer)
         .header(header::CONTENT_TYPE, "application/json")
         .body(bytes)
         .send_with_fallback()
         .await;
-    let Ok(upstream) = upstream else {
-        return error(StatusCode::BAD_GATEWAY, "upstream request failed");
-    };
-    let status = upstream.status();
-    if status.is_success() {
-        let _ = state.events.send(crate::local_bridge::VerificationEvent);
+    match upstream {
+        Ok(upstream) => relay(state, upstream),
+        Err(_) => error(StatusCode::BAD_GATEWAY, "upstream request failed"),
     }
-    let content_type = upstream
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("application/json")
-        .to_owned();
-    let stream = upstream
-        .bytes_stream()
-        .map(|chunk| chunk.map_err(std::io::Error::other));
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@
 
 use crate::net_route::SendWithFallback;
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::State,
     http::{header, Request, StatusCode},
     response::{IntoResponse, Response},
@@ -22,7 +22,13 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use crate::{
-    local_bridge::{locally_authorized, BridgeState, LocalBridgeRuntime, SharedState},
+    local_bridge::{
+        pipeline::{
+            add_session_mark, credential_for, locally_authorized, post_upstream, read_body, relay,
+            AppHeaders, KeyHeader,
+        },
+        BridgeState, LocalBridgeRuntime, SharedState,
+    },
     tool_credentials::ToolCredential,
 };
 
@@ -33,8 +39,6 @@ pub(crate) use crate::local_bridge::VerificationEvent;
 #[path = "claude_chat_bridge.rs"]
 mod chat;
 
-/// Claude Desktop 单次请求的上限。超过时拒绝，而不是截断。
-const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// Only error responses are buffered so the bridge can recognize an upstream
 /// context-limit rejection. Successful streaming responses remain streaming.
 const MAX_ERROR_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
@@ -290,18 +294,14 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
         return error(StatusCode::UNAUTHORIZED, "invalid local gateway token");
     }
     let desktop = state.prefix.contains("desktop");
-    let mut forwarded: Vec<(header::HeaderName, String)> = request
+    let mut forwarded: AppHeaders = request
         .headers()
         .iter()
         .filter(|(name, _)| forwarded_header(name.as_str(), desktop))
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|value| (name.clone(), value.to_owned()))
-        })
+        .filter(|(_, value)| value.to_str().is_ok())
+        .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let body = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
+    let body = match read_body(request.into_body()).await {
         Ok(bytes) => bytes,
         Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
     };
@@ -336,27 +336,13 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
     if one_m_context && crate::tool_model_profile::is_native_claude(&model) {
         ensure_one_m_beta(&mut forwarded);
     }
-    let _ = state.events.send(VerificationEvent);
 
     // Each catalog member may have a different scoped relay key. Resolve the
     // normalized model before forwarding; unknown unsuffixed IDs retain the
     // historical default-route behavior for user-authored configurations.
-    let upstream_credential = match state.credential.resolve_model(&model) {
+    let upstream_credential = match credential_for(state, "claude_bridge", &model) {
         Ok(credential) => credential,
-        // 没有模型列表的旧凭据：默认路由就是历史行为，手改过的配置靠它。
-        Err(_) if !state.credential.has_model_set() => state.credential.clone(),
-        // 有列表、但要的模型不在里面。以前这里回落到整份凭据 —— 也就是**默认
-        // 模型的 key**。每把 key 都按 `model_limits` 锁在自己那个计费分组的模型
-        // 上，所以那一定换来中转的 403「This token has no access to model X」：
-        // 一句技术上正确、而用户拿它什么也做不了的话。本地说清楚更有用。
-        Err(_) => {
-            log::warn!("claude_bridge stage=model_outside_key_scope");
-            return invalid_request_owned(format!(
-                "{model} is not in the model list this app was connected with, and \
-                 each key only covers the models in its own billing group. Open \
-                 YesChoy, add {model} to the list, and connect this app again."
-            ));
-        }
+        Err(outside) => return invalid_request_owned(outside.message()),
     };
     // 只会说 Chat 格式的站：`/v1/messages` 在那里不存在，请求要翻译后再发。
     if chat::applies(&upstream_credential) {
@@ -372,7 +358,7 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
         }
     };
     if upstream.status().is_success() {
-        return stream_upstream(upstream);
+        return relay(state, upstream);
     }
 
     let original = match buffer_upstream(upstream).await {
@@ -423,7 +409,7 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
                 Err(_) => return original.into_response(),
             };
             if retry.status().is_success() {
-                return stream_upstream(retry);
+                return relay(state, retry);
             }
             let retry = match buffer_upstream(retry).await {
                 Ok(response) => response,
@@ -462,7 +448,7 @@ async fn count_tokens(state: &BridgeState, request: Request<Body>) -> Response {
     if !locally_authorized(request.headers(), &state.local_token) {
         return error(StatusCode::UNAUTHORIZED, "invalid local gateway token");
     }
-    let body = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
+    let body = match read_body(request.into_body()).await {
         Ok(bytes) => bytes,
         Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
     };
@@ -503,7 +489,7 @@ fn upstream_wants_bearer(prefix: &str, origin: &str) -> bool {
 async fn send_upstream(
     state: &BridgeState,
     credential: &ToolCredential,
-    forwarded: &[(header::HeaderName, String)],
+    forwarded: &AppHeaders,
     value: &Value,
 ) -> Result<reqwest::Response, reqwest::Error> {
     let url = format!(
@@ -511,45 +497,17 @@ async fn send_upstream(
         crate::provider_presets::anthropic_base(&credential.origin)
             .unwrap_or_else(|| credential.origin.clone())
     );
-    let mut outbound = state.client.post(&url).json(value);
-    if upstream_wants_bearer(state.prefix, &credential.origin) {
-        outbound = outbound.bearer_auth(credential.upstream_key());
+    let mut headers = forwarded.clone();
+    add_session_mark(&mut headers, &credential.origin, value);
+    let key = if upstream_wants_bearer(state.prefix, &credential.origin) {
+        KeyHeader::Bearer
     } else {
-        outbound = outbound.header("x-api-key", credential.upstream_key());
-    }
-    for (name, value) in forwarded {
-        outbound = outbound.header(name, value);
-    }
-    if let Some((name, mark)) = crate::local_bridge::session_mark(
-        &credential.origin,
-        forwarded
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        value,
-    ) {
-        outbound = outbound.header(name, mark);
-    }
-    crate::upstream_auth::attach(outbound, &url)
+        KeyHeader::ApiKey
+    };
+    post_upstream(state, credential, &url, &headers, key)
+        .json(value)
         .send_with_fallback()
         .await
-}
-
-fn stream_upstream(upstream: reqwest::Response) -> Response {
-    let status = upstream.status();
-    let content_type = upstream
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("application/json")
-        .to_owned();
-    let stream = upstream
-        .bytes_stream()
-        .map(|chunk| chunk.map_err(std::io::Error::other));
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
 }
 
 struct BufferedUpstream {
@@ -664,25 +622,31 @@ fn is_context_overflow(body: &[u8]) -> bool {
     .any(|marker| text.contains(marker))
 }
 
-fn ensure_one_m_beta(headers: &mut Vec<(header::HeaderName, String)>) {
-    if let Some((_, value)) = headers
-        .iter_mut()
-        .find(|(name, _)| name == "anthropic-beta")
-    {
-        if !value
-            .split(',')
-            .any(|candidate| candidate.trim() == ONE_M_CONTEXT_BETA)
-        {
+fn ensure_one_m_beta(headers: &mut AppHeaders) {
+    let name = header::HeaderName::from_static("anthropic-beta");
+    let merged = match headers.iter().find(|(existing, _)| *existing == name) {
+        Some((_, value)) => {
+            let mut value = value.to_str().unwrap_or_default().to_owned();
+            if value
+                .split(',')
+                .any(|candidate| candidate.trim() == ONE_M_CONTEXT_BETA)
+            {
+                return;
+            }
             if !value.trim().is_empty() {
                 value.push(',');
             }
             value.push_str(ONE_M_CONTEXT_BETA);
+            value
         }
-    } else {
-        headers.push((
-            header::HeaderName::from_static("anthropic-beta"),
-            ONE_M_CONTEXT_BETA.into(),
-        ));
+        None => ONE_M_CONTEXT_BETA.to_owned(),
+    };
+    let Ok(merged) = header::HeaderValue::from_str(&merged) else {
+        return;
+    };
+    match headers.iter_mut().find(|(existing, _)| *existing == name) {
+        Some((_, value)) => *value = merged,
+        None => headers.push((name, merged)),
     }
 }
 
@@ -833,6 +797,7 @@ mod tests {
         assert!(upstream_wants_bearer("/claude-code", "https://ollama.com/"));
     }
     use crate::{local_bridge::upstream_client, tool_credentials::ToolModelRoute};
+    use axum::body::to_bytes;
     use std::{sync::Arc, time::Duration};
     use tokio::{
         net::TcpListener,
@@ -1238,6 +1203,7 @@ mod tests {
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
+        let mut verification = state.events.subscribe();
         let alias = crate::tool_model_profile::claude_gateway_route_id("gpt-6-astra");
         let ask = |content: &str, stream: bool| {
             Request::builder()
@@ -1269,6 +1235,8 @@ mod tests {
         assert_eq!(reply["role"], "assistant");
         assert_eq!(reply["content"][0]["text"], "hi");
         assert_eq!(reply["stop_reason"], "end_turn");
+        // 翻译这条路也和别的路一样：站点给了成功的回答才算验证过。
+        assert!(verification.try_recv().is_ok());
         let (headers, sent_body) = received.recv().await.unwrap();
         assert_eq!(headers[header::AUTHORIZATION], "Bearer sk-synthetic-b");
         assert_eq!(sent_body["model"], "gpt-6-astra");
@@ -1325,6 +1293,10 @@ mod tests {
         assert_eq!(reply["type"], "error");
         assert_eq!(reply["error"]["type"], "authentication_error");
         assert_eq!(reply["error"]["message"], "token expired");
+        assert!(
+            verification.try_recv().is_err(),
+            "a refusal verifies nothing"
+        );
 
         server.abort();
         let _ = server.await;
@@ -1599,9 +1571,7 @@ mod tests {
 
         let response = messages(&state, request).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(response.into_body(), MAX_REQUEST_BODY_BYTES)
-            .await
-            .unwrap();
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let text = String::from_utf8_lossy(&body);
         assert!(text.contains("deepseek-v4.1-flash"), "{text}");
         assert!(text.contains("YesChoy"), "{text}");

@@ -6,13 +6,14 @@
 //! 对着真的桩站点测，三座桥各跑一遍；以后改任何一座桥的这几步，别的桥的行为
 //! 不一致会在这里立刻现形。
 
+use super::pipeline::{app_headers, session_mark, with_app_headers};
 use super::*;
 use crate::{
     claude_bridge, codex_responses_bridge, opencode_bridge, tool_credentials::ToolModelRoute,
 };
 use axum::{
     body::{Body, Bytes},
-    http::{HeaderMap, Request, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
     routing::any,
     Router,
 };
@@ -259,11 +260,10 @@ async fn a_model_outside_the_key_scope_is_refused_locally_and_names_the_model() 
             surface.name
         );
         let text = response.text().await.unwrap();
-        assert!(
-            text.contains("model-nobody-enrolled"),
-            "{}: {text}",
-            surface.name
-        );
+        // 三座桥说同一句话（各自套进自己的错误体）：点名型号、说清回哪儿改。
+        for expected in ["model-nobody-enrolled", "billing group", "YesChoy"] {
+            assert!(text.contains(expected), "{}: {text}", surface.name);
+        }
         assert!(
             station.seen.try_recv().is_err(),
             "{}: the outcome is certain, so nothing is sent upstream",
@@ -342,7 +342,7 @@ async fn the_stations_answer_reaches_the_app_untouched() {
             ),
         ] {
             let station = station(status, content_type, reply).await;
-            let bridge = serve(&surface, &station.origin).await;
+            let mut bridge = serve(&surface, &station.origin).await;
             let response = bridge
                 .ask(&surface, "model-a", Some(&bridge.local_auth()), &[])
                 .await;
@@ -354,6 +354,12 @@ async fn the_stations_answer_reaches_the_app_untouched() {
                 "{name}"
             );
             assert_eq!(response.text().await.unwrap(), reply, "{name}");
+            // 只有站点真的给了成功的回答才算「首次使用已验证」。
+            assert_eq!(
+                bridge.events.try_recv().is_ok(),
+                status.is_success(),
+                "{name}"
+            );
         }
     }
 }
@@ -364,7 +370,7 @@ async fn an_unreachable_station_is_a_bad_gateway_not_a_hang() {
         let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
-        let bridge = serve(&surface, &origin).await;
+        let mut bridge = serve(&surface, &origin).await;
         let response = bridge
             .ask(&surface, "model-a", Some(&bridge.local_auth()), &[])
             .await;
@@ -374,7 +380,84 @@ async fn an_unreachable_station_is_a_bad_gateway_not_a_hang() {
             "{}",
             surface.name
         );
+        assert!(
+            bridge.events.try_recv().is_err(),
+            "{}: nothing was verified",
+            surface.name
+        );
     }
+}
+
+// ---- 管线里的单步 ----
+
+fn plain_state(models: Vec<ToolModelRoute>) -> BridgeState {
+    let (events, _) = broadcast::channel(1);
+    BridgeState {
+        credential: ToolCredential {
+            pasted_key: false,
+            api_key: "sk-default".into(),
+            origin: "https://relay.example".into(),
+            model_id: "model-a".into(),
+            local_gateway_token: None,
+            codex_transport: None,
+            claude_transport: None,
+            models,
+        },
+        local_token: format!("ycg-{}", "b".repeat(64)),
+        prefix: "/x",
+        client: reqwest::Client::new(),
+        events,
+    }
+}
+
+#[test]
+fn the_key_follows_the_model_and_only_an_old_credential_may_fall_back() {
+    use super::pipeline::credential_for;
+    let route = |model: &str, key: &str| ToolModelRoute {
+        model_id: model.into(),
+        billing_group: format!("group-{key}"),
+        api_key: key.into(),
+        origin: "https://relay.example".into(),
+        claude_transport: None,
+        codex_transport: None,
+    };
+    let state = plain_state(vec![route("model-a", "sk-a"), route("model-b", "sk-b")]);
+    assert_eq!(
+        credential_for(&state, "t", "model-b").unwrap().api_key,
+        "sk-b"
+    );
+    let refused = credential_for(&state, "t", "model-z").err().unwrap();
+    assert!(refused.message().contains("model-z"));
+
+    // 没有型号列表的旧凭据：默认路由就是历史行为，手改过的配置靠它。
+    let old = plain_state(Vec::new());
+    assert_eq!(
+        credential_for(&old, "t", "anything").unwrap().api_key,
+        "sk-default"
+    );
+}
+
+#[test]
+fn a_session_mark_is_added_once_and_never_over_the_apps_own() {
+    use super::pipeline::{add_session_mark, AppHeaders};
+    let body = json!({"messages": [{"role": "user", "content": "fix the build"}]});
+    let mut headers: AppHeaders = Vec::new();
+    add_session_mark(&mut headers, "https://opencode.ai", &body);
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers[0].0, "x-opencode-session");
+
+    let mut own: AppHeaders = vec![(
+        header::HeaderName::from_static("x-opencode-session"),
+        header::HeaderValue::from_static("ses_mine"),
+    )];
+    add_session_mark(&mut own, "https://opencode.ai", &body);
+    assert_eq!(own.len(), 1);
+    assert_eq!(own[0].1, "ses_mine");
+
+    // 不要求会话标记的站点：什么都不加。
+    let mut none: AppHeaders = Vec::new();
+    add_session_mark(&mut none, "https://relay.example", &body);
+    assert!(none.is_empty());
 }
 
 // ---- 骨架自己：起停、换凭据、应用头、会话标记 ----

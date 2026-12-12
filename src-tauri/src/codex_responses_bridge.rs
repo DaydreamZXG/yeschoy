@@ -12,7 +12,7 @@
 
 use crate::net_route::SendWithFallback;
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::State,
     http::{header, Request, StatusCode},
     response::{IntoResponse, Response},
@@ -24,7 +24,13 @@ use futures::{Stream, StreamExt};
 use serde_json::{json, Value};
 
 use crate::{
-    local_bridge::{locally_authorized, BridgeState, LocalBridgeRuntime, SharedState},
+    local_bridge::{
+        pipeline::{
+            add_session_mark, app_headers, credential_for, locally_authorized, post_upstream,
+            read_body, relay, verified, AppHeaders, KeyHeader,
+        },
+        BridgeState, LocalBridgeRuntime, SharedState,
+    },
     tool_credentials::ToolCredential,
 };
 
@@ -157,8 +163,6 @@ pub(crate) fn normalize_openai_reasoning_params(body: &mut Value, model: &str) {
     }
 }
 
-/// Codex 单次请求的上限。超过时拒绝，而不是截断。
-const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// 非流式响应要整体读进来才能转换。流式的不经过这里。
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -251,13 +255,13 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     if !codex_authorized(request.headers(), state) {
         return error(StatusCode::UNAUTHORIZED, "local token required");
     }
-    let app_headers = crate::local_bridge::app_headers(request.headers());
+    let mut app_headers = app_headers(request.headers());
     let accept_sse = request
         .headers()
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.contains("text/event-stream"));
-    let Ok(bytes) = to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await else {
+    let Ok(bytes) = read_body(request.into_body()).await else {
         return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
     };
     let mut parsed = None;
@@ -276,30 +280,9 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
             model
         }
     };
-    let credential = match state.credential.resolve_model(&model) {
+    let credential = match credential_for(state, "codex_bridge", &model) {
         Ok(credential) => credential,
-        // 没有模型列表的旧凭据：默认路由就是历史行为。
-        Err(_) if !state.credential.has_model_set() => state.credential.clone(),
-        // 有列表、但要的模型不在里面。
-        //
-        // 这里原本回落到整份凭据，也就是**默认模型的 key**，理由是「中转认得的
-        // 模型名由中转说了算，解析不出来就让中转自己回答」。那个理由对的是
-        // 「这个模型存不存在」，而这里的问题不是存不存在 —— 每把 key 都按
-        // `model_limits` 锁在自己那个计费分组的模型上，所以拿默认的 key 去问，
-        // 换来的**必然**是中转的 403「This token has no access to model X」。
-        // 那句话技术上正确，用户拿它什么也做不了：他既不知道是分组的事，
-        // 也不知道该回哪儿改。既然结果是确定的，本地说清楚就是了。
-        Err(_) => {
-            log::warn!("codex_bridge stage=model_outside_key_scope");
-            return error_owned(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "{model} is not in the model list this app was connected with, and \
-                     each key only covers the models in its own billing group. Open \
-                     YesChoy, add {model} to the list, and connect this app again."
-                ),
-            );
-        }
+        Err(outside) => return error_owned(StatusCode::BAD_REQUEST, outside.message()),
     };
 
     let conversion = needs_chat_conversion(&credential, &model);
@@ -317,18 +300,7 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     };
 
     // 厂商要会话标记而 Codex 这次没带：补上，后面两条路都用得着。
-    let mut app_headers = app_headers;
-    if let Some((name, mark)) = crate::local_bridge::session_mark(
-        &credential.origin,
-        app_headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.to_str().unwrap_or_default())),
-        &body,
-    ) {
-        if let Ok(mark) = header::HeaderValue::from_str(&mark) {
-            app_headers.push((header::HeaderName::from_static(name), mark));
-        }
-    }
+    add_session_mark(&mut app_headers, &credential.origin, &body);
 
     if !conversion {
         return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
@@ -343,14 +315,10 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         "{}/chat/completions",
         crate::provider_presets::openai_base(&credential.origin)
     );
-    let upstream = crate::upstream_auth::attach(
-        crate::local_bridge::with_app_headers(state.client.post(&url), &app_headers),
-        &url,
-    )
-    .bearer_auth(credential.upstream_key())
-    .json(&converted.chat)
-    .send_with_fallback()
-    .await;
+    let upstream = post_upstream(state, &credential, &url, &app_headers, KeyHeader::Bearer)
+        .json(&converted.chat)
+        .send_with_fallback()
+        .await;
     let Ok(upstream) = upstream else {
         return error(StatusCode::BAD_GATEWAY, "upstream request failed");
     };
@@ -360,7 +328,7 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         // 用户拿到一句更模糊的话。
         return passthrough_error(upstream).await;
     }
-    let _ = state.events.send(crate::local_bridge::VerificationEvent);
+    verified(state);
     if stream {
         let chunks = upstream
             .bytes_stream()
@@ -421,7 +389,7 @@ fn requested_model(bytes: &[u8]) -> Option<String> {
 async fn forward_verbatim(
     state: &BridgeState,
     credential: &ToolCredential,
-    app_headers: &crate::local_bridge::AppHeaders,
+    app_headers: &AppHeaders,
     body: Bytes,
     accept_sse: bool,
 ) -> Response {
@@ -429,44 +397,23 @@ async fn forward_verbatim(
         "{}/responses",
         crate::provider_presets::openai_base(&credential.origin)
     );
-    let upstream = crate::upstream_auth::attach(
-        crate::local_bridge::with_app_headers(state.client.post(&url), app_headers),
-        &url,
-    )
-    .bearer_auth(credential.upstream_key())
-    .header(header::CONTENT_TYPE, "application/json")
-    .header(
-        header::ACCEPT,
-        if accept_sse {
-            "text/event-stream"
-        } else {
-            "application/json"
-        },
-    )
-    .body(body)
-    .send_with_fallback()
-    .await;
-    let Ok(upstream) = upstream else {
-        return error(StatusCode::BAD_GATEWAY, "upstream request failed");
-    };
-    let status = upstream.status();
-    if status.is_success() {
-        let _ = state.events.send(crate::local_bridge::VerificationEvent);
+    let upstream = post_upstream(state, credential, &url, app_headers, KeyHeader::Bearer)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::ACCEPT,
+            if accept_sse {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        )
+        .body(body)
+        .send_with_fallback()
+        .await;
+    match upstream {
+        Ok(upstream) => relay(state, upstream),
+        Err(_) => error(StatusCode::BAD_GATEWAY, "upstream request failed"),
     }
-    let content_type = upstream
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("application/json")
-        .to_owned();
-    let chunks = upstream
-        .bytes_stream()
-        .map(|chunk| chunk.map_err(std::io::Error::other));
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, content_type)
-        .body(Body::from_stream(chunks))
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
 }
 
 async fn to_bytes_from(upstream: reqwest::Response) -> Result<Bytes, ()> {
@@ -523,7 +470,7 @@ mod tests {
         local_bridge::{upstream_client, VerificationEvent},
         tool_credentials::ToolModelRoute,
     };
-    use axum::http::HeaderMap;
+    use axum::{body::to_bytes, http::HeaderMap};
     use serde_json::json;
     use std::{sync::Arc, time::Duration};
     use tokio::{
@@ -984,9 +931,7 @@ mod tests {
         .await;
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(response.into_body(), MAX_REQUEST_BODY_BYTES)
-            .await
-            .unwrap();
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let text = String::from_utf8_lossy(&body);
         // 点名是哪个模型，并说清回哪儿改 —— 中转那句「This token has no access」
         // 技术上正确，但用户拿它什么也做不了。
@@ -1171,9 +1116,7 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = to_bytes(response.into_body(), MAX_REQUEST_BODY_BYTES)
-            .await
-            .unwrap();
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert!(String::from_utf8_lossy(&body).contains("is not in the model list"));
         assert!(seen.try_recv().is_err());
     }

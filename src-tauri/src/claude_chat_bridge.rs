@@ -20,7 +20,10 @@ use serde_json::{json, Value};
 use super::{buffer_upstream, context_too_long_error, error, is_context_overflow};
 use crate::{
     codex_responses_bridge::normalize_openai_reasoning_params,
-    local_bridge::BridgeState,
+    local_bridge::{
+        pipeline::{add_session_mark, post_upstream, verified, AppHeaders, KeyHeader},
+        BridgeState,
+    },
     proxy::providers::{
         streaming::create_anthropic_sse_stream,
         transform::{
@@ -80,7 +83,7 @@ fn to_chat(value: Value) -> Option<Value> {
 pub(super) async fn forward(
     state: &BridgeState,
     credential: &ToolCredential,
-    forwarded: &[(header::HeaderName, String)],
+    forwarded: &AppHeaders,
     value: Value,
 ) -> Response {
     let streaming = value.get("stream").and_then(Value::as_bool) == Some(true);
@@ -97,35 +100,18 @@ pub(super) async fn forward(
         crate::provider_presets::openai_base(&credential.origin)
     );
     // 应用自报的名字照原样带过去。`anthropic-*` 那些头不带：对面是 Chat 接口，
-    // 用不上。
-    let mut request = crate::upstream_auth::attach(state.client.post(&url), &url);
-    if let Some((name, value)) = forwarded
+    // 用不上。厂商要会话标记的：应用带了就带它的，没带就补一个。
+    let wanted_session = crate::provider_presets::session_header(&credential.origin);
+    let mut headers: AppHeaders = forwarded
         .iter()
-        .find(|(name, _)| name == header::USER_AGENT)
-    {
-        request = request.header(name, value);
-    }
-    // 厂商要的会话标记：应用带了就带它的，没带就补一个。
-    if let Some(wanted) = crate::provider_presets::session_header(&credential.origin) {
-        let sent = forwarded
-            .iter()
-            .find(|(name, _)| name.as_str().eq_ignore_ascii_case(wanted));
-        request = match sent {
-            Some((name, value)) => request.header(name, value),
-            None => match crate::local_bridge::session_mark(
-                &credential.origin,
-                forwarded
-                    .iter()
-                    .map(|(name, value)| (name.as_str(), value.as_str())),
-                &chat,
-            ) {
-                Some((name, mark)) => request.header(name, mark),
-                None => request,
-            },
-        };
-    }
-    let upstream = match request
-        .bearer_auth(credential.upstream_key())
+        .filter(|(name, _)| {
+            name == header::USER_AGENT
+                || wanted_session.is_some_and(|wanted| name.as_str().eq_ignore_ascii_case(wanted))
+        })
+        .cloned()
+        .collect();
+    add_session_mark(&mut headers, &credential.origin, &chat);
+    let upstream = match post_upstream(state, credential, &url, &headers, KeyHeader::Bearer)
         .json(&chat)
         .send_with_fallback()
         .await
@@ -157,6 +143,7 @@ pub(super) async fn forward(
         );
     }
 
+    verified(state);
     if streaming {
         return Response::builder()
             .status(StatusCode::OK)
