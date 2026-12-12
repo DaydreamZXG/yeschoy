@@ -3524,4 +3524,242 @@ mod tests {
         let fresh = openclaw::refreshed(oc.as_bytes()).unwrap();
         assert!(openclaw::refreshed(&fresh).is_none());
     }
+
+    /// 用户自己动一笔：对象加一个键，数组加一行，TOML 往根上加键，YAML 文本末尾加一行。
+    #[cfg(unix)]
+    fn with_user_edit(path: &Path, bytes: Option<&[u8]>, array_root: bool) -> Vec<u8> {
+        let yaml = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("yaml" | "yml")
+        );
+        if yaml && !array_root {
+            let mut text = String::from_utf8(bytes.unwrap_or_default().to_vec()).unwrap();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str("zz_user: keep\n");
+            return text.into_bytes();
+        }
+        let mut value = if array_root && bytes.is_none() {
+            Value::Array(Vec::new())
+        } else {
+            document(path, bytes).unwrap()
+        };
+        match &mut value {
+            Value::Array(rows) => rows.push(json!({"id": "zz-user-row", "config": {"keep": true}})),
+            other => {
+                other
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("zz_user".into(), json!("keep"));
+            }
+        }
+        serialize(path, bytes, &value).unwrap()
+    }
+
+    /// 两条模型、一个本地令牌：什么工具都能照着它走一遍 `prepare_catalog`。
+    #[cfg(unix)]
+    fn catalog_credential() -> ToolCredential {
+        use crate::tool_credentials::ToolModelRoute;
+        let route = |model: &str| ToolModelRoute {
+            model_id: model.into(),
+            billing_group: "default".into(),
+            origin: "https://yeschoy.com".into(),
+            api_key: "synthetic-test-key-only".into(),
+            claude_transport: None,
+            codex_transport: None,
+        };
+        ToolCredential {
+            models: vec![route("test-model"), route("other-model")],
+            local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
+            api_key: "synthetic-test-key-only".into(),
+            model_id: "test-model".into(),
+            ..credential()
+        }
+    }
+
+    /// 文件里用户的东西还在时，我们建的骨架（顶层 `version`、空的容器）按设计留下，
+    /// （ZCode 是 `schemaVersion`）不算残留。两边都先削掉骨架再比，剩下的差异才是真的没还原干净或丢了用户的改动。
+    #[cfg(unix)]
+    fn essence(mut value: Value) -> Value {
+        if let Some(root) = value.as_object_mut() {
+            root.remove("version");
+            root.remove("schemaVersion");
+        }
+        essence_inner(value)
+    }
+
+    #[cfg(unix)]
+    fn essence_inner(value: Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, value)| (key, essence_inner(value)))
+                    .filter(|(_, value)| !matches!(value, Value::Object(m) if m.is_empty()))
+                    .filter(|(_, value)| !matches!(value, Value::Array(a) if a.is_empty()))
+                    .collect(),
+            ),
+            Value::Array(rows) => Value::Array(rows.into_iter().map(essence_inner).collect()),
+            other => other,
+        }
+    }
+
+    /// 13 个应用都走一遍真实的 `prepare_catalog` → 提交 → 还原。`prepare` 写什么、
+    /// 还原认什么，原来各写各的、只靠各自的单测对得上；这条把两头连起来。
+    /// 搬还原规则（P4）时先靠它兜底：原样还原，以及用户在我们之后加的东西不丢。
+    ///
+    /// 只在 unix 上跑：Windows 上有几个应用的路径取自 `LOCALAPPDATA`，会写出临时目录。
+    /// 开发机上设了 `CODEX_HOME` 这类变量的，对应应用也跳过，免得写到真目录里。
+    #[cfg(unix)]
+    #[test]
+    fn every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added() {
+        use crate::claude_bridge::ClaudeTransport;
+        use crate::tool_adapters::{prepare_catalog, ModelTransport};
+        use crate::tool_credentials::CodexTransport;
+        use crate::tool_registry::{ToolId, TOOLS};
+
+        let credential = catalog_credential();
+        let env_overrides = |tool: ToolId| -> &'static [&'static str] {
+            match tool {
+                ToolId::CodexDesktop => &["CODEX_HOME"],
+                ToolId::Hermes => &["HERMES_HOME"],
+                ToolId::Openclaw => &[
+                    "OPENCLAW_CONFIG_PATH",
+                    "OPENCLAW_STATE_DIR",
+                    "OPENCLAW_HOME",
+                    "OPENCLAW_PROFILE",
+                ],
+                ToolId::DshWeb | ToolId::DshDesktop => &["DSH_HOME"],
+                _ => &[],
+            }
+        };
+        let mut covered = Vec::new();
+        for spec in TOOLS {
+            let tool = spec.id;
+            if tool == ToolId::ClaudeDesktop && !cfg!(target_os = "macos") {
+                continue;
+            }
+            if env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let transport = match tool {
+                ToolId::ClaudeCode => {
+                    Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
+                }
+                ToolId::CodexDesktop => {
+                    Some(ModelTransport::Codex(CodexTransport::DirectResponses))
+                }
+                _ => None,
+            };
+            for edited in [false, true] {
+                let f = Fixture::new();
+                let home = f.path("home");
+                // Cursor++ 只接用户自己装好的：配置目录得先在。
+                std::fs::create_dir_all(home.join(".ccursor")).unwrap();
+                let mut prepared = prepare_catalog(&home, tool, &credential, transport, None)
+                    .unwrap_or_else(|error| panic!("{}: {error:?}", spec.slug));
+                let changes = prepared.changes().to_vec();
+                assert!(
+                    changes.iter().all(|c| c.path.starts_with(&home)),
+                    "{}: 写到了临时目录之外",
+                    spec.slug
+                );
+                let mut record =
+                    f.0.begin(receipt(spec.slug), &changes, None)
+                        .unwrap_or_else(|error| panic!("{}: {error:?}", spec.slug));
+                prepared.commit().unwrap();
+                f.0.finish(&mut record).unwrap();
+                assert!(configuration_matches(&record), "{}", spec.slug);
+                let array_root =
+                    |file: &FileChange| document(&file.path, Some(&file.after)).unwrap().is_array();
+                if edited {
+                    for file in &record.files {
+                        let live = common::snapshot(&file.path).unwrap().unwrap();
+                        let edit = with_user_edit(&file.path, Some(&live), array_root(file));
+                        common::atomic_write(&file.path, &edit).unwrap();
+                    }
+                }
+                restore_files(&record).unwrap_or_else(|error| panic!("{}: {error:?}", spec.slug));
+                for file in &record.files {
+                    let now = common::snapshot(&file.path).unwrap();
+                    let label = format!("{} {} edited={edited}", spec.slug, file.path.display());
+                    if edited {
+                        // 比内容不比字节：合并之后会按文件格式重排。
+                        let expected =
+                            with_user_edit(&file.path, file.before.as_deref(), array_root(file));
+                        let restored = essence(document(&file.path, now.as_deref()).unwrap());
+                        let expected = essence(document(&file.path, Some(&expected)).unwrap());
+                        assert_eq!(restored, expected, "{label}");
+                    } else {
+                        assert_eq!(now, file.before, "{label}");
+                    }
+                }
+            }
+            covered.push(tool);
+        }
+        assert!(
+            covered.len() >= 12,
+            "跳过的应用太多：{covered:?}（只有 Claude Desktop 在非 macOS、或设了 *_HOME 变量才许跳）"
+        );
+    }
+
+    /// ZCode 会自己整理文件：给我们的供应商补默认值、往 `providerOrder` 里加别的。
+    /// 通用的三方合并会把这些当成用户改的留下，连密钥一起；靠 ZCode 自己的收尾钩子才还得干净。
+    /// 钩子的单测只测函数本身，这条从 `restore_files` 进去，防止搬还原规则时漏掉调用。
+    #[cfg(unix)]
+    #[test]
+    fn zcode_restore_takes_ours_out_after_zcode_rewrote_them() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        let f = Fixture::new();
+        let home = f.path("home");
+        let config = home.join(".zcode/v2/provider_config.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let users = json!({
+            "schemaVersion": 1,
+            "config": {
+                "providerConfigRules": {"providerRules": [{
+                    "providerId": "mine", "providerName": "Mine",
+                    "config": {"group": "standard-personal",
+                        "access": {"type": "api-key", "apiKey": "keep"},
+                        "api": {"type": "anthropic-messages", "baseUrl": "https://api.example.com"},
+                        "personalModelIds": ["m"]}
+                }]},
+                "modelConfigRules": {
+                    "providerModelRules": [{"providerId": "mine", "modelId": "m", "config": {"properties": {"contextWindow": 1}}}],
+                    "manualProviderModelRules": []
+                },
+                "defaultModelSelection": {"providerId": "mine", "modelId": "m"}
+            }
+        });
+        std::fs::write(&config, serde_json::to_vec(&users).unwrap()).unwrap();
+        let mut prepared =
+            prepare_catalog(&home, ToolId::Zcode, &catalog_credential(), None, None).unwrap();
+        let changes = prepared.changes().to_vec();
+        let mut record = f.0.begin(receipt("zcode"), &changes, None).unwrap();
+        prepared.commit().unwrap();
+        f.0.finish(&mut record).unwrap();
+
+        // ZCode 回头整理：我们的供应商被补了字段，用户后来又加了一家。
+        let mut live: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        let rules = live["config"]["providerConfigRules"]["providerRules"]
+            .as_array_mut()
+            .unwrap();
+        assert_eq!(rules[0]["providerId"], "yeschoy");
+        rules[0]["config"]["visibility"] = "visible".into();
+        live["config"]["providerOrder"] = json!(["yeschoy", "mine", "later"]);
+        std::fs::write(&config, serde_json::to_vec(&live).unwrap()).unwrap();
+
+        assert!(restore_files(&record).unwrap());
+        let restored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        let text = restored.to_string();
+        assert!(!text.contains("synthetic-test-key-only"), "{text}");
+        assert!(!text.contains("\"yeschoy"), "{text}");
+        let mut expected = users;
+        expected["config"]["providerOrder"] = json!(["mine", "later"]);
+        assert_eq!(restored, expected);
+    }
 }

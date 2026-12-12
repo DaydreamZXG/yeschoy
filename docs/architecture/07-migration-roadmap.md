@@ -77,6 +77,7 @@
 
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
+| PR-4.0 | 护栏先行：往返守卫 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`（13 个应用真走 `prepare_catalog → begin → commit → finish → restore_files`，不编辑时逐字节还原，用户在我们之后加的东西保留）；变异检查发现 ZCode 的收尾钩子（`settle_restored`）只有函数单测、没有从还原入口进去的测试，补 `zcode_restore_takes_ours_out_after_zcode_rewrote_them` | 全量 1019 通过、4 个声明过的忽略；去掉 ZCode 钩子调用，新测试变红 | 已完成 |
 | PR-4.1 | `Ownership` 结构 + 各适配器声明 + `prepare ⊆ ownership` 守卫测试 | 13 个工具的声明齐；守卫进 CI | 未开始 |
 | PR-4.2 | 还原钩子拿 `ToolId`；约 50 条工具规则分批搬进 `tools/adapters/<tool>/restore.rs`（一工具一 PR 批次，配 still_ours fixture：我们写的/用户改过的/别人的三种输入） | 每批迁移前后 fixture 同结果；M8 递减 | 未开始 |
 | PR-4.3 | residue 清单收编 `"野菜API"` 类常量；journal 多文件单条目（**前向兼容**：新版本号条目，旧条目读取路径保留，旧 fixture 继续测） | 旧版 journal 文件在新代码下仍可还原（fixture 用真实旧格式样本） | 未开始 |
