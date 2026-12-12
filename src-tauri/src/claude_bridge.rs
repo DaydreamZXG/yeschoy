@@ -183,18 +183,28 @@ async fn dispatch(State(state): State<SharedState>, request: Request<Body>) -> R
     //
     // 只记方法和**已知**路径。未知路径来自请求 URL，是外部可控的，不能原样
     // 写进日志；请求头和请求体一个字节都不记。
+    let surface = if state.prefix.contains("desktop") {
+        "desktop"
+    } else {
+        "code"
+    };
     log::info!(
-        "claude_bridge request surface={} method={} path={}",
-        if state.prefix.contains("desktop") {
-            "desktop"
-        } else {
-            "code"
-        },
+        "claude_bridge request surface={surface} method={} path={}",
         request.method().as_str(),
         log_label(request.method().as_str(), path),
     );
     match (request.method().as_str(), path) {
-        ("GET", "/v1/models") => models(&state),
+        ("GET", "/v1/models") => {
+            // 模型清单也要出示本地令牌，和 `/v1/messages` 同一道门（OpenCode 桥一直如此）。
+            // 以前这里谁都能读，等于把账号里有哪些模型告诉本机任何进程。
+            // 单独记一行：万一某个客户端发现模型时不带凭据，它会在这里 401 然后
+            // 悄悄退回自己的内置清单，日志里没有这一行就没法知道是怎么回事。
+            if !locally_authorized(request.headers(), &state.local_token) {
+                log::warn!("claude_bridge stage=model_discovery_unauthorized surface={surface}");
+                return error(StatusCode::UNAUTHORIZED, "invalid local gateway token");
+            }
+            models(&state)
+        }
         ("POST", "/v1/messages") => messages(&state, request).await,
         // 查询串不在 `path` 里，所以 SDK 的 beta 变体
         // （`/v1/messages/count_tokens?beta=true`，另带

@@ -30,6 +30,8 @@ struct Surface {
     router: RouterFactory,
     path: &'static str,
     upstream_path: &'static str,
+    /// 模型清单的路径；Codex 桥不提供这个端点。
+    models_path: Option<&'static str>,
     /// Codex 的门禁比别的桥松一格：也认写进它配置里的那把受限中转 key。
     relay_key_accepted: bool,
     body: fn(&str) -> Value,
@@ -53,6 +55,7 @@ fn surfaces() -> [Surface; 3] {
             router: claude_bridge::router,
             path: "/v1/messages",
             upstream_path: "/v1/messages",
+            models_path: Some("/v1/models"),
             relay_key_accepted: false,
             body: |model| {
                 json!({"model": model, "max_tokens": 16,
@@ -71,6 +74,7 @@ fn surfaces() -> [Surface; 3] {
             router: codex_responses_bridge::router,
             path: "/v1/responses",
             upstream_path: "/v1/responses",
+            models_path: None,
             relay_key_accepted: true,
             body: |model| json!({"model": model, "input": "hi"}),
             key_of: bearer_of,
@@ -81,6 +85,7 @@ fn surfaces() -> [Surface; 3] {
             router: opencode_bridge::router,
             path: "/v1/chat/completions",
             upstream_path: "/v1/chat/completions",
+            models_path: Some("/v1/models"),
             relay_key_accepted: false,
             body: |model| json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}),
             key_of: bearer_of,
@@ -237,6 +242,72 @@ async fn nobody_without_the_local_token_gets_through_to_the_station() {
             StatusCode::UNAUTHORIZED
         };
         assert_eq!(response.status(), expected, "{}: relay key", surface.name);
+    }
+}
+
+#[tokio::test]
+async fn the_model_list_is_only_for_whoever_holds_the_local_token() {
+    for surface in surfaces() {
+        let Some(models_path) = surface.models_path else {
+            continue;
+        };
+        let station = ok_station().await;
+        let bridge = serve(&surface, &station.origin).await;
+        let url = format!("{}{}{}", bridge.base, surface.prefix, models_path);
+        let get = |headers: Vec<(&'static str, String)>| {
+            let url = url.clone();
+            async move {
+                let mut request = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .get(url);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                request.send().await.unwrap()
+            }
+        };
+        let name = surface.name;
+        for (who, headers) in [
+            ("no credential", vec![]),
+            (
+                "a wrong token",
+                vec![("authorization", "Bearer ycg-wrong".to_owned())],
+            ),
+            (
+                "the relay key",
+                vec![("authorization", "Bearer sk-synthetic-a".to_owned())],
+            ),
+            (
+                "a wrong x-api-key",
+                vec![("x-api-key", "ycg-wrong".to_owned())],
+            ),
+        ] {
+            let response = get(headers).await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{name}: {who}");
+            let text = response.text().await.unwrap();
+            assert!(
+                !text.contains("model-a"),
+                "{name}: {who} learned a model: {text}"
+            );
+        }
+        // 两个位置都收：Anthropic SDK 发 x-api-key，OpenAI 系发 Bearer。
+        for (how, headers) in [
+            ("bearer", vec![("authorization", bridge.local_auth())]),
+            ("x-api-key", vec![("x-api-key", bridge.local_token.clone())]),
+        ] {
+            let response = get(headers).await;
+            assert_eq!(response.status(), StatusCode::OK, "{name}: {how}");
+            let text = response.text().await.unwrap();
+            for model in ["model-a", "model-b"] {
+                assert!(text.contains(model), "{name}: {how} lacks {model}: {text}");
+            }
+            assert!(
+                !text.contains("sk-synthetic"),
+                "{name}: a key leaked: {text}"
+            );
+        }
     }
 }
 
