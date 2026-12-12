@@ -19,6 +19,8 @@ use std::{
 
 use serde_yaml::{Mapping, Value};
 
+use super::recovery::WholeFile;
+
 use crate::{
     hermes_bridge::PROXY_BASE,
     tool_adapters::{
@@ -355,7 +357,7 @@ fn is_config(path: &Path) -> bool {
 /// 原样留着；`model:` 已经被换成别的，那是用户的决定，整份不动。
 ///
 /// 返回 `(该写回的内容, 是否留下了用户后来的改动)`；内容是 `None` 表示删掉文件。
-pub(crate) fn restore(
+fn restore(
     path: &Path,
     before: Option<&[u8]>,
     after: &[u8],
@@ -504,6 +506,16 @@ pub(crate) struct Recovery;
 impl super::recovery::ToolRecovery for Recovery {
     fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
         still_ours(path, ours, now)
+    }
+
+    fn restore_whole(
+        &self,
+        path: &Path,
+        before: Option<&[u8]>,
+        ours: &[u8],
+        now: &[u8],
+    ) -> Option<Result<(WholeFile, bool), ()>> {
+        restore(path, before, ours, now).map(|(bytes, kept)| Ok((WholeFile::Bytes(bytes), kept)))
     }
 }
 

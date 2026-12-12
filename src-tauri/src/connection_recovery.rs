@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::tool_adapters::common::{self, FileChange};
-use crate::tool_adapters::recovery::{self, ToolRecovery};
+use crate::tool_adapters::recovery::{self, Merge, ToolRecovery, WholeFile};
 use crate::tool_credentials::ToolCredential;
 use crate::tool_registry::ToolId;
 
@@ -477,19 +477,18 @@ impl Store {
                 // `settings.yaml` we wrote. That copy of our configuration is
                 // not theirs and must not come back on disconnect.
                 let Some(original) = previous.files.iter().find(|f| f.path == file.path) else {
-                    if dsh_profile_patch(&file.path) {
-                        if let Some(before) = file.before.as_deref() {
-                            file.before = Some(
-                                crate::tool_adapters::dsh_web::strip_owned_patch(before)
-                                    .map_err(|_| Failure::Invalid)?,
-                            );
+                    if let Some(before) = file.before.as_deref() {
+                        if let Some(stripped) = recovery_rules(&receipt.tool_id)
+                            .and_then(|rules| rules.without_imported_copy(&file.path, before))
+                        {
+                            file.before = Some(stripped.map_err(|_| Failure::Invalid)?);
                         }
                     }
                     continue;
                 };
                 // Rebase unrelated or later user edits, not the old YesChoy
                 // values. This keeps the original owned values across switches.
-                file.before = restore_bytes(original, file.before.as_deref())?.0;
+                file.before = restore_bytes(&receipt.tool_id, original, file.before.as_deref())?.0;
             }
         } else if let Some(credential) = legacy {
             let owns_claude_mode = changes.iter().any(|file| {
@@ -608,10 +607,10 @@ fn document(path: &Path, bytes: Option<&[u8]>) -> Result<Value> {
         Some("yaml" | "yml") => serde_yaml::from_str(source).map_err(|_| Failure::Invalid)?,
         _ => json5::from_str(source).map_err(|_| Failure::Invalid)?,
     };
-    // An object always; a bare array only for WorkBuddy's catalog file and a
-    // DSH profile patch, which is a list of rows by definition.
-    let shape_is_expected = value.is_object()
-        || ((workbuddy_catalog(path) || dsh_profile_patch(path)) && value.is_array());
+    // An object always; a bare array only for the files that are lists by
+    // definition (WorkBuddy's catalog, DSH's profile patch).
+    let shape_is_expected =
+        value.is_object() || (recovery::is_list_document(path) && value.is_array());
     if !shape_is_expected {
         return Err(Failure::Invalid);
     }
@@ -727,53 +726,6 @@ fn object_contains(current: &Value, required: &Value) -> bool {
     }
 }
 
-fn dsh_profile_patch(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name == "cordis.patch.yml")
-}
-
-fn workbuddy_catalog(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "models.json")
-        && path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".workbuddy")
-}
-
-fn json_string_set(value: Option<&Value>) -> BTreeSet<String> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
-fn remove_inserted_available_models(before: &Value, after: &Value, mut restored: Value) -> Value {
-    let Some(available) = restored
-        .as_object_mut()
-        .and_then(|object| object.get_mut("availableModels"))
-        .and_then(Value::as_array_mut)
-    else {
-        return restored;
-    };
-    let inserted = json_string_set(after.get("availableModels"))
-        .difference(&json_string_set(before.get("availableModels")))
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if inserted.is_empty() {
-        return restored;
-    }
-    available.retain(|value| {
-        value
-            .as_str()
-            .map(|id| !inserted.contains(id))
-            .unwrap_or(true)
-    });
-    restored
-}
-
 fn toml_patch(
     table: &mut dyn toml_edit::TableLike,
     before: &Map<String, Value>,
@@ -849,6 +801,7 @@ fn serialize(path: &Path, current: Option<&[u8]>, value: &Value) -> Result<Vec<u
 }
 
 pub(crate) fn restore_bytes(
+    tool: &str,
     file: &FileChange,
     current: Option<&[u8]>,
 ) -> Result<(Option<Vec<u8>>, bool)> {
@@ -861,63 +814,39 @@ pub(crate) fn restore_bytes(
     if current.is_none() {
         return Ok((None, true));
     } // Respect a user's deletion.
-    if let Some(restored) = crate::tool_adapters::dsh_web::restore_credentials(
+    let rules = recovery_rules(tool).ok_or(Failure::Invalid)?;
+    if let Some(restored) = rules.restore_whole(
         &file.path,
         file.before.as_deref(),
         &file.after,
         current.unwrap_or_default(),
     ) {
-        let (document, preserved) = restored.map_err(|_| Failure::Invalid)?;
-        let Some(document) = document else {
-            return Ok((None, preserved));
+        let (restored, preserved) = restored.map_err(|_| Failure::Invalid)?;
+        return match restored {
+            WholeFile::Bytes(bytes) => Ok((bytes, preserved)),
+            WholeFile::Document(None) => Ok((None, preserved)),
+            WholeFile::Document(Some(restored)) if restored == document(&file.path, current)? => {
+                Ok((current.map(Vec::from), preserved))
+            }
+            WholeFile::Document(Some(restored)) => {
+                Ok((Some(serialize(&file.path, current, &restored)?), preserved))
+            }
         };
-        if document == self::document(&file.path, current)? {
-            return Ok((current.map(Vec::from), preserved));
-        }
-        return Ok((Some(serialize(&file.path, current, &document)?), preserved));
-    }
-    if let Some(restored) = crate::tool_adapters::dsh_web::restore_profile_patch(
-        &file.path,
-        file.before.as_deref(),
-        &file.after,
-        current.unwrap_or_default(),
-    ) {
-        let (rows, preserved) = restored.map_err(|_| Failure::Invalid)?;
-        if rows.is_empty() && file.before.is_none() {
-            return Ok((None, preserved));
-        }
-        let now = document(&file.path, current)?;
-        if Value::Array(rows.clone()) == now {
-            return Ok((current.map(Vec::from), preserved));
-        }
-        return Ok((
-            Some(serialize(&file.path, current, &Value::Array(rows))?),
-            preserved,
-        ));
-    }
-    // Hermes 的 `config.yaml` 是用户手写的，带注释：按文本把 `model:` 那一块
-    // 换回去。下面通用的那条路会整份重排，注释就没了。
-    if let Some(restored) = crate::tool_adapters::hermes::restore(
-        &file.path,
-        file.before.as_deref(),
-        &file.after,
-        current.unwrap_or_default(),
-    ) {
-        return Ok(restored);
     }
     let before = document(&file.path, file.before.as_deref())?;
     let after = document(&file.path, Some(&file.after))?;
     let mut now = document(&file.path, current)?;
-    // Cline 每次运行都会改它正在用的那一项的 `updatedAt`；那不是用户的改动。
+    // The client may rewrite something of its own on every run; that is not
+    // the user's edit.
     let touched = now.clone();
-    crate::tool_adapters::cline::forget_touch(&file.path, &after, &mut now);
+    rules.forget_touch(&file.path, &after, &mut now);
     let mut preserved = false;
     // A first-time WorkBuddy catalog is written as a top-level array. Treat
     // the missing file as an empty keyed array during a later hot-reload
     // merge; coercing it to `{}` makes `undo` preserve the entire current
     // array and leaves our scoped API keys behind on disconnect.
     let semantic_before =
-        if file.before.is_none() && workbuddy_catalog(&file.path) && after.is_array() {
+        if file.before.is_none() && recovery::is_list_document(&file.path) && after.is_array() {
             None
         } else {
             Some(&before)
@@ -932,28 +861,13 @@ pub(crate) fn restore_bytes(
             Err(Failure::Invalid)
         };
     };
-    if workbuddy_catalog(&file.path) {
-        restored = remove_inserted_available_models(&before, &after, restored);
-    }
-    crate::tool_adapters::cline::keep_what_is_not_ours(
-        &file.path,
-        &before,
-        &after,
-        &now,
-        &mut restored,
-        &mut preserved,
-    );
-    crate::tool_adapters::zcode::settle_restored(
-        &file.path,
-        &before,
-        &now,
-        &mut restored,
-        &mut preserved,
-    );
-    crate::tool_adapters::openclaw::settle_restored(
-        &before,
-        &after,
-        &now,
+    rules.settle(
+        &Merge {
+            path: &file.path,
+            before: &before,
+            ours: &after,
+            now: &now,
+        },
         &mut restored,
         &mut preserved,
     );
@@ -962,7 +876,8 @@ pub(crate) fn restore_bytes(
     }
     if file.before.is_none()
         && (restored.as_object().is_some_and(Map::is_empty)
-            || (workbuddy_catalog(&file.path) && restored.as_array().is_some_and(Vec::is_empty)))
+            || (recovery::is_list_document(&file.path)
+                && restored.as_array().is_some_and(Vec::is_empty)))
     {
         return Ok((None, preserved));
     }
@@ -1056,13 +971,14 @@ fn restore_files_inner(record: &Record, require_owned_restored: bool) -> Result<
         .collect::<Vec<_>>();
     let _dsh_locks =
         crate::tool_adapters::dsh_web::lock_for_restore(&paths).map_err(|_| Failure::Changed)?;
+    let tool = record.receipt.tool_id.as_str();
     // Plan every file before changing any. An invalid document must not cause
     // half of an otherwise valid restoration to be applied.
     let mut plan = Vec::new();
     let mut preserved = false;
     for file in &record.files {
         let current = common::snapshot(&file.path).map_err(|_| Failure::Io)?;
-        let (mut desired, kept) = restore_bytes(file, current.as_deref())?;
+        let (mut desired, kept) = restore_bytes(tool, file, current.as_deref())?;
         preserved |= kept;
         // If a switch crashed before writing this file it may still contain
         // the previous receipt, not the pending receipt.
@@ -1072,7 +988,7 @@ fn restore_files_inner(record: &Record, require_owned_restored: bool) -> Result<
                 .as_ref()
                 .and_then(|p| p.files.iter().find(|f| f.path == file.path))
             {
-                let (previous_desired, kept) = restore_bytes(previous, desired.as_deref())?;
+                let (previous_desired, kept) = restore_bytes(tool, previous, desired.as_deref())?;
                 desired = previous_desired;
                 preserved |= kept;
             }
@@ -1444,10 +1360,10 @@ pub(crate) fn legacy_clean(
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    if matches!(tool, "dsh_web" | "dsh_desktop") && dsh_profile_patch(path) {
-        return crate::tool_adapters::dsh_web::strip_owned_patch(bytes)
-            .map(Some)
-            .map_err(|_| Failure::Invalid);
+    if let Some(stripped) =
+        recovery_rules(tool).and_then(|rules| rules.without_imported_copy(path, bytes))
+    {
+        return stripped.map(Some).map_err(|_| Failure::Invalid);
     }
     let mut value = document(path, Some(bytes))?;
     let original = value.clone();
@@ -1716,8 +1632,9 @@ mod tests {
             models: vec![],
         }
     }
-    fn merged(file: &FileChange, now: Value) -> (Value, bool) {
-        let (bytes, kept) = restore_bytes(file, Some(&serde_json::to_vec(&now).unwrap())).unwrap();
+    fn merged(tool: &str, file: &FileChange, now: Value) -> (Value, bool) {
+        let (bytes, kept) =
+            restore_bytes(tool, file, Some(&serde_json::to_vec(&now).unwrap())).unwrap();
         (document(&file.path, bytes.as_deref()).unwrap(), kept)
     }
 
@@ -1729,11 +1646,14 @@ mod tests {
         let after = b"- id: llm-pi-ai\n  config:\n    providers:\n      yeschoy: {baseURL: https://yeschoy.com/v1}\n- id: agent-default-model\n  config: {provider: yeschoy, model: m}\n";
         let file = fixture.change(patch, None, after);
         // Unchanged since we wrote it: the file goes, as it never existed.
-        assert_eq!(restore_bytes(&file, Some(after)).unwrap(), (None, false));
+        assert_eq!(
+            restore_bytes("dsh_web", &file, Some(after)).unwrap(),
+            (None, false)
+        );
         // DSH rewrote it (same values, its own formatting) and the user added
         // a provider plus a row of their own.
         let now = b"- id: llm-pi-ai\n  config:\n    providers:\n      yeschoy:\n        baseURL: https://yeschoy.com/v1\n      local:\n        baseURL: http://127.0.0.1:11434/v1\n- id: agent-default-model\n  config:\n    provider: yeschoy\n    model: m\n- id: ui-settings\n  config: {theme: dark}\n";
-        let (bytes, preserved) = restore_bytes(&file, Some(now)).unwrap();
+        let (bytes, preserved) = restore_bytes("dsh_web", &file, Some(now)).unwrap();
         assert!(!preserved);
         let rows = document(&file.path, bytes.as_deref()).unwrap();
         assert_eq!(
@@ -2092,7 +2012,7 @@ mod tests {
             "availableModels": ["other", "gpt-6-astra", "wb-extra"],
             "future": {"keep": true}
         });
-        let (restored, _) = merged(&file, now);
+        let (restored, _) = merged("workbuddy", &file, now);
         assert_eq!(
             restored["models"],
             json!([{"id": "other", "vendor": "Other"}])
@@ -2133,7 +2053,7 @@ mod tests {
             },
             {"id": "user-model", "vendor": "Other", "apiKey": "user-owned"}
         ]);
-        let (restored, preserved) = merged(&file, current_with_user_model);
+        let (restored, preserved) = merged("workbuddy", &file, current_with_user_model);
         assert!(preserved);
         assert_eq!(
             restored,
@@ -2151,7 +2071,7 @@ mod tests {
         }]))
         .unwrap();
         let (restored, preserved) =
-            restore_bytes(&file, Some(&current_with_only_hot_reload)).unwrap();
+            restore_bytes("workbuddy", &file, Some(&current_with_only_hot_reload)).unwrap();
         assert!(
             restored.is_none(),
             "the first-use catalog should be removed"
@@ -2179,6 +2099,7 @@ mod tests {
         let file = f.change(".ccursor/providers.json", Some(&before), &after);
         let later = json!({"id": "later", "name": "Later", "type": "gemini", "models": []});
         let (restored, preserved) = merged(
+            "cursorpp",
             &file,
             json!({"$schemaVersion": 1, "providers": [ours, mine, later]}),
         );
@@ -2189,7 +2110,7 @@ mod tests {
         );
 
         let first = f.change(".ccursor/providers.json", None, &after);
-        let (restored, _) = restore_bytes(&first, Some(&after)).unwrap();
+        let (restored, _) = restore_bytes("cursorpp", &first, Some(&after)).unwrap();
         assert!(restored.is_none(), "a file we created goes away again");
     }
 
@@ -2209,7 +2130,7 @@ mod tests {
         after.push(b'\n');
         let file = f.change(".workbuddy/models.json", None, &after);
         let rewritten = &after[..after.len() - 1];
-        let (restored, preserved) = restore_bytes(&file, Some(rewritten)).unwrap();
+        let (restored, preserved) = restore_bytes("workbuddy", &file, Some(rewritten)).unwrap();
         assert!(
             restored.is_none(),
             "the first-use catalog should be removed"
@@ -2234,7 +2155,7 @@ mod tests {
         let after = cline::render(None, "glm-5.3", &token, "2026-01-02T03:04:05.678Z").unwrap();
         let file = f.change(name, None, &after);
         assert_eq!(
-            restore_bytes(&file, Some(&touch(&after))).unwrap(),
+            restore_bytes("cline", &file, Some(&touch(&after))).unwrap(),
             (None, false)
         );
 
@@ -2247,7 +2168,7 @@ mod tests {
         )
         .unwrap();
         let file = f.change(name, Some(original), &after);
-        let (restored, kept) = restore_bytes(&file, Some(&touch(&after))).unwrap();
+        let (restored, kept) = restore_bytes("cline", &file, Some(&touch(&after))).unwrap();
         assert!(!kept);
         assert_eq!(
             serde_json::from_slice::<Value>(&restored.unwrap()).unwrap(),
@@ -2257,7 +2178,7 @@ mod tests {
         // 用户后来在 Cline 里换了别家：选中的那家是他的决定，留着；我们那一项拿走。
         let mut switched: Value = serde_json::from_slice(&touch(&after)).unwrap();
         switched["lastUsedProvider"] = "cline".into();
-        let (value, kept) = merged(&file, switched);
+        let (value, kept) = merged("cline", &file, switched);
         assert!(kept);
         assert_eq!(value["lastUsedProvider"], "cline");
         assert!(value["providers"][cline::PROVIDER_ID].is_null());
@@ -2282,7 +2203,7 @@ mod tests {
 
         let mut added: Value = serde_json::from_slice(&after).unwrap();
         added["providers"]["anthropic"] = theirs.clone();
-        let (value, kept) = merged(&file, added.clone());
+        let (value, kept) = merged("cline", &file, added.clone());
         assert!(kept);
         assert_eq!(
             value,
@@ -2291,7 +2212,7 @@ mod tests {
 
         // 加了别家，还把选中的换成了它：选中的那家也留着。
         added["lastUsedProvider"] = "anthropic".into();
-        let (value, kept) = merged(&file, added);
+        let (value, kept) = merged("cline", &file, added);
         assert!(kept);
         assert_eq!(
             value,
@@ -2316,14 +2237,14 @@ mod tests {
 
         // 没人动过：一字不差地还回去。
         assert_eq!(
-            restore_bytes(&file, Some(&after)).unwrap(),
+            restore_bytes("hermes", &file, Some(&after)).unwrap(),
             (Some(original.as_bytes().to_vec()), false)
         );
 
         let later = String::from_utf8(after.clone())
             .unwrap()
             .replace("backend: local", "backend: docker   # 后来换的");
-        let (bytes, kept) = restore_bytes(&file, Some(later.as_bytes())).unwrap();
+        let (bytes, kept) = restore_bytes("hermes", &file, Some(later.as_bytes())).unwrap();
         assert!(kept, "别处后来的改动留下了，要说出来");
         assert_eq!(
             String::from_utf8(bytes.unwrap()).unwrap(),
@@ -2335,14 +2256,14 @@ mod tests {
             .unwrap()
             .replace("  provider: custom\n", "")
             .replace("model:\n", "model:\n  provider: custom\n");
-        let (bytes, kept) = restore_bytes(&file, Some(reordered.as_bytes())).unwrap();
+        let (bytes, kept) = restore_bytes("hermes", &file, Some(reordered.as_bytes())).unwrap();
         assert!(!kept);
         assert_eq!(String::from_utf8(bytes.unwrap()).unwrap(), original);
 
         // 用户后来在 Hermes 里换了别家：那是他的决定，整份不动。
         let switched = "model:\n  provider: anthropic\n  default: y\n";
         assert_eq!(
-            restore_bytes(&file, Some(switched.as_bytes())).unwrap(),
+            restore_bytes("hermes", &file, Some(switched.as_bytes())).unwrap(),
             (Some(switched.as_bytes().to_vec()), true)
         );
     }
@@ -2488,14 +2409,15 @@ mod tests {
         let before = document(&file.path, Some(original)).unwrap();
 
         assert_eq!(
-            restore_bytes(&file, Some(&after)).unwrap(),
+            restore_bytes("openclaw", &file, Some(&after)).unwrap(),
             (Some(original.to_vec()), false)
         );
 
         // 后来改了别处（OpenClaw 自己保存时也会整份重排）：那一处留着。
         let mut later = document(&file.path, Some(&after)).unwrap();
         later["gateway"]["port"] = json!(19000);
-        let (bytes, _) = restore_bytes(&file, Some(later.to_string().as_bytes())).unwrap();
+        let (bytes, _) =
+            restore_bytes("openclaw", &file, Some(later.to_string().as_bytes())).unwrap();
         let mut expected = before.clone();
         expected["gateway"]["port"] = json!(19000);
         assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), expected);
@@ -2506,7 +2428,8 @@ mod tests {
         picked["agents"]["defaults"]["model"]["primary"] = json!("yeschoy/kimi-k3");
         picked["agents"]["defaults"]["modelPolicy"]["allow"] =
             json!(["mine/*", "yeschoy/*", "openai/*"]);
-        let (bytes, _) = restore_bytes(&file, Some(picked.to_string().as_bytes())).unwrap();
+        let (bytes, _) =
+            restore_bytes("openclaw", &file, Some(picked.to_string().as_bytes())).unwrap();
         let restored = document(&file.path, bytes.as_deref()).unwrap();
         assert!(restored["models"]["providers"].get("yeschoy").is_none());
         assert_eq!(
@@ -2521,7 +2444,8 @@ mod tests {
         // 后来换成了别家：那是用户的决定，主型号不动。
         let mut switched = document(&file.path, Some(&after)).unwrap();
         switched["agents"]["defaults"]["model"]["primary"] = json!("openai/gpt-5.4");
-        let (bytes, kept) = restore_bytes(&file, Some(switched.to_string().as_bytes())).unwrap();
+        let (bytes, kept) =
+            restore_bytes("openclaw", &file, Some(switched.to_string().as_bytes())).unwrap();
         assert!(kept);
         let restored = document(&file.path, bytes.as_deref()).unwrap();
         assert_eq!(
@@ -2541,12 +2465,16 @@ mod tests {
         let models = ["glm-5.3".to_owned(), "kimi-k3".to_owned()];
         let after = openclaw::render(None, "glm-5.3", &models, &token).unwrap();
         let file = f.change(".openclaw/openclaw.json", None, &after);
-        assert_eq!(restore_bytes(&file, Some(&after)).unwrap(), (None, false));
+        assert_eq!(
+            restore_bytes("openclaw", &file, Some(&after)).unwrap(),
+            (None, false)
+        );
 
         let mut picked = document(&file.path, Some(&after)).unwrap();
         picked["agents"]["defaults"]["model"] = json!("yeschoy/kimi-k3");
         picked["gateway"] = json!({ "port": 19000 });
-        let (bytes, _) = restore_bytes(&file, Some(picked.to_string().as_bytes())).unwrap();
+        let (bytes, _) =
+            restore_bytes("openclaw", &file, Some(picked.to_string().as_bytes())).unwrap();
         assert_eq!(
             document(&file.path, bytes.as_deref()).unwrap(),
             json!({ "gateway": { "port": 19000 } })
@@ -2574,7 +2502,8 @@ mod tests {
             let mut later = document(&file.path, Some(&after)).unwrap();
             later["models"]["providers"]["openai"] = mine.clone();
             later["agents"]["defaults"]["workspace"] = json!("~/work");
-            let (bytes, kept) = restore_bytes(&file, Some(later.to_string().as_bytes())).unwrap();
+            let (bytes, kept) =
+                restore_bytes("openclaw", &file, Some(later.to_string().as_bytes())).unwrap();
             assert!(kept);
             expected["models"] = json!({ "providers": { "openai": mine } });
             expected["agents"] = json!({ "defaults": { "workspace": "~/work" } });
@@ -2586,7 +2515,8 @@ mod tests {
             picked["agents"]["defaults"]["model"] = json!("yeschoy/kimi-k3");
             picked["agents"]["defaults"]["models"] = json!({ "yeschoy/kimi-k3": {} });
             picked["meta"] = json!({ "lastTouchedVersion": "2026.11.6" });
-            let (bytes, _) = restore_bytes(&file, Some(picked.to_string().as_bytes())).unwrap();
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(picked.to_string().as_bytes())).unwrap();
             expected["meta"] = json!({ "lastTouchedVersion": "2026.11.6" });
             assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), expected);
 
@@ -2599,7 +2529,8 @@ mod tests {
                 "main": { "model": "yeschoy/glm-5.3", "workspace": "~/main" },
                 "helper": { "model": "openai/gpt-5.4" },
             });
-            let (bytes, _) = restore_bytes(&file, Some(pinned.to_string().as_bytes())).unwrap();
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(pinned.to_string().as_bytes())).unwrap();
             let mut kept = document(&file.path, original).unwrap();
             kept["models"] = json!({ "providers": { "openai": mine } });
             kept["agents"] = json!({
@@ -2616,14 +2547,16 @@ mod tests {
             let mut trimmed = later.clone();
             trimmed["models"]["providers"]["yeschoy"]["models"] =
                 json!([{ "id": "glm-5.3", "name": "glm-5.3" }]);
-            let (bytes, _) = restore_bytes(&file, Some(trimmed.to_string().as_bytes())).unwrap();
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(trimmed.to_string().as_bytes())).unwrap();
             let mut left = document(&file.path, original).unwrap();
             left["models"] = json!({ "providers": { "openai": mine } });
             left["agents"] = json!({ "defaults": { "workspace": "~/work" } });
             assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), left);
             let mut moved = trimmed.clone();
             moved["models"]["providers"]["yeschoy"]["baseUrl"] = json!("https://example.com/v1");
-            let (bytes, _) = restore_bytes(&file, Some(moved.to_string().as_bytes())).unwrap();
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(moved.to_string().as_bytes())).unwrap();
             assert_eq!(
                 document(&file.path, bytes.as_deref()).unwrap()["models"]["providers"]["yeschoy"]
                     ["baseUrl"],
@@ -2633,7 +2566,8 @@ mod tests {
             // 只定了型号、别的什么都没加：不留空壳。
             let mut only = document(&file.path, Some(&after)).unwrap();
             only["agents"]["entries"] = json!({ "main": { "model": "yeschoy/glm-5.3" } });
-            let (bytes, _) = restore_bytes(&file, Some(only.to_string().as_bytes())).unwrap();
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(only.to_string().as_bytes())).unwrap();
             assert_eq!(bytes.is_some(), original.is_some());
             if let Some(bytes) = bytes {
                 assert_eq!(
@@ -3035,6 +2969,7 @@ mod tests {
             br#"{"model":"new","theme":"dark"}"#,
         );
         let (value, kept) = merged(
+            "claude_code",
             &file,
             json!({"model":"new","theme":"light","userAdded":true}),
         );
@@ -3043,7 +2978,11 @@ mod tests {
             value,
             json!({"model":"old","theme":"light","userAdded":true})
         );
-        let (value, kept) = merged(&file, json!({"model":"user-choice","theme":"dark"}));
+        let (value, kept) = merged(
+            "claude_code",
+            &file,
+            json!({"model":"user-choice","theme":"dark"}),
+        );
         assert!(kept);
         assert_eq!(value["model"], "user-choice");
         let file = f.change(
@@ -3052,6 +2991,7 @@ mod tests {
             br#"{"entries":[{"id":"a"},{"id":"b"},{"id":"yeschoy"}]}"#,
         );
         let (value, kept) = merged(
+            "claude_code",
             &file,
             json!({"entries":[{"id":"a"},{"id":"b"},{"id":"yeschoy"},{"id":"c"}]}),
         );
@@ -3063,26 +3003,31 @@ mod tests {
         let f = Fixture::new();
         let file = f.change("settings.json", None, br#"{"model":"new"}"#);
         assert_eq!(
-            restore_bytes(&file, Some(&file.after)).unwrap(),
+            restore_bytes("claude_code", &file, Some(&file.after)).unwrap(),
             (None, false)
         );
-        let (value, kept) = merged(&file, json!({"model":"new","user":true}));
+        let (value, kept) = merged("claude_code", &file, json!({"model":"new","user":true}));
         assert!(kept);
         assert_eq!(value, json!({"user":true}));
-        assert_eq!(restore_bytes(&file, None).unwrap().0, None);
+        assert_eq!(restore_bytes("claude_code", &file, None).unwrap().0, None);
     }
     #[test]
     fn handles_toml_comments_and_yaml_and_rejects_invalid_document_before_any_write() {
         let f = Fixture::new();
         let file = f.change("config.toml", Some(b"model = 'old'\n"), b"model = 'new'\n");
-        let (bytes, kept) =
-            restore_bytes(&file, Some(b"# my comment\nmodel = 'new'\nuser = true\n")).unwrap();
+        let (bytes, kept) = restore_bytes(
+            "claude_code",
+            &file,
+            Some(b"# my comment\nmodel = 'new'\nuser = true\n"),
+        )
+        .unwrap();
         let text = String::from_utf8(bytes.unwrap()).unwrap();
         assert!(kept);
         assert!(text.contains("# my comment"));
         assert!(text.contains("user = true"));
         let yaml = f.change("config.yaml", Some(b"model: old\n"), b"model: new\n");
-        let (bytes, kept) = restore_bytes(&yaml, Some(b"model: new\nuser: true\n")).unwrap();
+        let (bytes, kept) =
+            restore_bytes("claude_code", &yaml, Some(b"model: new\nuser: true\n")).unwrap();
         assert!(kept);
         assert_eq!(
             document(&yaml.path, bytes.as_deref()).unwrap(),

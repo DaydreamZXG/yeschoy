@@ -533,7 +533,7 @@ pub(crate) fn without_ours(root: &mut Value) {
 /// 断开时的收尾。ZCode 会重新整理文件、往我们那几家里补默认值，通用的三方合并
 /// 会把这些当成用户改的留下，连同密钥。所以这个文件按「现在的样子去掉我们的」
 /// 来还：用户后来加的供应商、改的设置都留着；接入前默认型号是别家的就放回去。
-pub(crate) fn settle_restored(
+fn settle_restored(
     path: &Path,
     before: &Value,
     now: &Value,
@@ -567,6 +567,10 @@ impl super::recovery::ToolRecovery for Recovery {
 
     fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(bytes)
+    }
+
+    fn settle(&self, merge: &super::recovery::Merge, restored: &mut Value, preserved: &mut bool) {
+        settle_restored(merge.path, merge.before, merge.now, restored, preserved);
     }
 }
 

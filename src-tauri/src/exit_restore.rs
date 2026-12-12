@@ -154,17 +154,20 @@ mod tests {
         .unwrap();
         let file = &change.changes()[0];
         let later = br#"{"model":"yeschoy","theme":"dark"}"#;
-        let (restored, _) = restore_bytes(file, Some(later)).unwrap();
+        let (restored, _) = restore_bytes("claude_code", file, Some(later)).unwrap();
         let restored = restored.unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&restored).unwrap();
         assert_eq!(parsed["model"], "original");
         assert_eq!(parsed["theme"], "dark");
         assert_eq!(
-            restore_bytes(file, Some(&restored)).unwrap().0.unwrap(),
+            restore_bytes("claude_code", file, Some(&restored))
+                .unwrap()
+                .0
+                .unwrap(),
             restored
         );
         let user_model = br#"{"model":"user-choice","theme":"dark"}"#;
-        let (preserved, kept) = restore_bytes(file, Some(user_model)).unwrap();
+        let (preserved, kept) = restore_bytes("claude_code", file, Some(user_model)).unwrap();
         assert!(kept);
         assert_eq!(preserved.unwrap(), user_model);
     }

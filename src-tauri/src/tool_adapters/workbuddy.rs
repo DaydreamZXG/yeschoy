@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Map, Value};
 
@@ -298,12 +301,67 @@ impl Prepared {
     }
 }
 
+/// `~/.workbuddy/models.json`。第一次接入时我们新建它，顶层是数组；之后 WorkBuddy 自己
+/// 保存的是对象。
+pub(crate) fn is_catalog(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "models.json")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == ".workbuddy")
+}
+
+fn json_string_set(value: Option<&Value>) -> BTreeSet<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 接入时我们往 `availableModels` 里加了几个型号；还原时一并拿走，用户自己加的留着。
+fn remove_inserted_available_models(before: &Value, after: &Value, mut restored: Value) -> Value {
+    let Some(available) = restored
+        .as_object_mut()
+        .and_then(|object| object.get_mut("availableModels"))
+        .and_then(Value::as_array_mut)
+    else {
+        return restored;
+    };
+    let inserted = json_string_set(after.get("availableModels"))
+        .difference(&json_string_set(before.get("availableModels")))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if inserted.is_empty() {
+        return restored;
+    }
+    available.retain(|value| {
+        value
+            .as_str()
+            .map(|id| !inserted.contains(id))
+            .unwrap_or(true)
+    });
+    restored
+}
+
 /// 还原引擎向 WorkBuddy 要的东西（见 `recovery`）。
 pub(crate) struct Recovery;
 
 impl super::recovery::ToolRecovery for Recovery {
     fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(bytes)
+    }
+
+    fn settle(&self, merge: &super::recovery::Merge, restored: &mut Value, _preserved: &mut bool) {
+        if is_catalog(merge.path) {
+            *restored = remove_inserted_available_models(
+                merge.before,
+                merge.ours,
+                std::mem::take(restored),
+            );
+        }
     }
 }
 

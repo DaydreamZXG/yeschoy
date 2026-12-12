@@ -77,7 +77,7 @@ pub(crate) fn is_provider_settings(path: &Path) -> bool {
 /// 改回原样时，第一次接入建出来的 `providers` 会被整个拿走。用户之后自己在
 /// Cline 里加的别家不是我们的，留下；留下的文件补上 `version` 和 `providers`，
 /// 这两个少一个 Cline 就当整份文件是坏的。
-pub(crate) fn keep_what_is_not_ours(
+fn keep_what_is_not_ours(
     path: &Path,
     before: &Value,
     ours: &Value,
@@ -333,7 +333,7 @@ fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
 /// 改回原样之前：Cline 只是把 `updatedAt` 改成了它上次运行的时间，别的没动，
 /// 那就当它没改过。不这样做，三方合并会把这个时间当成「用户后来改的」留下，
 /// 剩一项只有时间、没有设置的空壳。
-pub(crate) fn forget_touch(path: &Path, ours: &Value, now: &mut Value) {
+fn forget_touch(path: &Path, ours: &Value, now: &mut Value) {
     if !is_provider_settings(path) {
         return;
     }
@@ -392,6 +392,21 @@ pub(crate) struct Recovery;
 impl super::recovery::ToolRecovery for Recovery {
     fn still_ours(&self, path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
         still_ours(path, ours, now)
+    }
+
+    fn forget_touch(&self, path: &Path, ours: &Value, now: &mut Value) {
+        forget_touch(path, ours, now);
+    }
+
+    fn settle(&self, merge: &super::recovery::Merge, restored: &mut Value, preserved: &mut bool) {
+        keep_what_is_not_ours(
+            merge.path,
+            merge.before,
+            merge.ours,
+            merge.now,
+            restored,
+            preserved,
+        );
     }
 }
 

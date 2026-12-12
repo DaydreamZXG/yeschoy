@@ -19,6 +19,7 @@ use tokio::{
 
 use crate::tool_adapters::{
     common::{self, ConfigFailure, FileTransaction},
+    recovery::WholeFile,
     AdapterFailure, ResolvedInstallation,
 };
 
@@ -117,6 +118,11 @@ impl DshRuntimeState {
 
 const PATCH_FILENAME: &str = "cordis.patch.yml";
 const CREDENTIALS_FILENAME: &str = ".credentials.yaml";
+
+/// 网页版的 `cordis.patch.yml`：一份按行排的列表，顶层是数组。
+pub(crate) fn is_profile_patch(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()) == Some(PATCH_FILENAME)
+}
 const KEY_REFERENCE: &str = "YESCHOY_DSH_API_KEY";
 const LLM_ENTRY: &str = "llm-pi-ai";
 const LLM_PLUGIN: &str = "@deepseek-ai/dsh-llm-pi-ai";
@@ -1043,7 +1049,7 @@ impl Prepared {
 ///
 /// Returns `None` when the path is not a DSH profile patch. The flag reports
 /// whether a value of ours was left in place because the user changed it.
-pub(crate) fn restore_profile_patch(
+fn restore_profile_patch(
     path: &Path,
     before: Option<&[u8]>,
     after: &[u8],
@@ -1237,7 +1243,7 @@ fn entry_rows<'a>(rows: &'a [JsonValue], id: &'a str) -> impl Iterator<Item = &'
 ///
 /// A default-model row selecting us is removed whole: its config replaces the
 /// entry's, and `provider` and `model` are required there.
-pub(crate) fn strip_owned_patch(bytes: &[u8]) -> Result<Vec<u8>, ()> {
+fn strip_owned_patch(bytes: &[u8]) -> Result<Vec<u8>, ()> {
     let mut rows = parse_patch(Some(bytes))?;
     let original = rows.clone();
     rows.retain_mut(|row| {
@@ -1324,7 +1330,7 @@ pub(crate) fn lock_for_restore(paths: &[PathBuf]) -> Result<impl Drop, AdapterFa
 /// Returns `None` when the path is not DSH's credentials file; otherwise the
 /// document to write back (`None` to delete it) and whether our key was left
 /// because it no longer holds the value we wrote.
-pub(crate) fn restore_credentials(
+fn restore_credentials(
     path: &Path,
     before: Option<&[u8]>,
     after: &[u8],
@@ -1587,15 +1593,69 @@ pub(crate) struct WebRecovery;
 /// 还原引擎向 DSH 桌面版要的东西。两个应用的文件和格式一脉相承，差异另见各方法。
 pub(crate) struct DesktopRecovery;
 
+/// 密钥文件和配置补丁都不能走通用的三方合并，见两个函数各自的说明。
+fn restore_whole(
+    path: &Path,
+    before: Option<&[u8]>,
+    ours: &[u8],
+    now: &[u8],
+) -> Option<Result<(WholeFile, bool), ()>> {
+    if let Some(restored) = restore_credentials(path, before, ours, now) {
+        return Some(
+            restored.map(|(document, preserved)| (WholeFile::Document(document), preserved)),
+        );
+    }
+    let restored = restore_profile_patch(path, before, ours, now)?;
+    Some(restored.map(|(rows, preserved)| {
+        // 补丁是我们新建的，剩下的行也不是用户的：整个文件拿走。
+        let leftover = !(rows.is_empty() && before.is_none());
+        let document = leftover.then_some(JsonValue::Array(rows));
+        (WholeFile::Document(document), preserved)
+    }))
+}
+
+/// DSH 0.2 把我们写的 `settings.yaml` 导入进补丁以后，那份拷贝不是用户的。
+fn without_imported_copy(path: &Path, bytes: &[u8]) -> Option<Result<Vec<u8>, ()>> {
+    is_profile_patch(path).then(|| strip_owned_patch(bytes))
+}
+
 impl super::recovery::ToolRecovery for WebRecovery {
     fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(path, bytes)
+    }
+
+    fn restore_whole(
+        &self,
+        path: &Path,
+        before: Option<&[u8]>,
+        ours: &[u8],
+        now: &[u8],
+    ) -> Option<Result<(WholeFile, bool), ()>> {
+        restore_whole(path, before, ours, now)
+    }
+
+    fn without_imported_copy(&self, path: &Path, bytes: &[u8]) -> Option<Result<Vec<u8>, ()>> {
+        without_imported_copy(path, bytes)
     }
 }
 
 impl super::recovery::ToolRecovery for DesktopRecovery {
     fn refreshed(&self, path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(path, bytes)
+    }
+
+    fn restore_whole(
+        &self,
+        path: &Path,
+        before: Option<&[u8]>,
+        ours: &[u8],
+        now: &[u8],
+    ) -> Option<Result<(WholeFile, bool), ()>> {
+        restore_whole(path, before, ours, now)
+    }
+
+    fn without_imported_copy(&self, path: &Path, bytes: &[u8]) -> Option<Result<Vec<u8>, ()>> {
+        without_imported_copy(path, bytes)
     }
 }
 

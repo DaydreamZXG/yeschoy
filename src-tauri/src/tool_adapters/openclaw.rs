@@ -436,7 +436,7 @@ fn drop_if_emptied(before: &Value, restored: &mut Value, path: &[&str]) {
 ///   也一并拿走。
 ///
 /// 别的都不动。
-pub(crate) fn settle_restored(
+fn settle_restored(
     before: &Value,
     ours: &Value,
     now: &Value,
@@ -681,6 +681,10 @@ impl super::recovery::ToolRecovery for Recovery {
 
     fn refreshed(&self, _path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
         refreshed(bytes)
+    }
+
+    fn settle(&self, merge: &super::recovery::Merge, restored: &mut Value, preserved: &mut bool) {
+        settle_restored(merge.before, merge.ours, merge.now, restored, preserved);
     }
 }
 
