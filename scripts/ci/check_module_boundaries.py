@@ -131,13 +131,8 @@ EXCEPTIONS = {
     ("credentials", "station"): ("station_origin::connect_origin_is_acceptable",),
 }
 
-# 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加。
-KNOWN_VIOLATIONS = frozenset(
-    {
-        "model_catalog -> connection_recovery",
-        "ui_language -> native_shell",
-    }
-)
+# 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加；P2 之后已经清零。
+KNOWN_VIOLATIONS: frozenset[str] = frozenset()
 
 # 允许存在的层内模块环（每项是环里全部模块）。
 INTRA_LAYER_CYCLES = frozenset(
@@ -152,8 +147,6 @@ INTRA_LAYER_CYCLES = frozenset(
                 "tool_discovery",
             }
         ),
-        frozenset({"model_catalog", "tool_model_profile"}),
-        frozenset({"open_connection", "tool_activation"}),
     }
 )
 

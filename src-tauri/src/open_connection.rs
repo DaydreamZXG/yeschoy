@@ -2,12 +2,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    claude_bridge::ClaudeTransport,
     connection_recovery::{self, Store},
     tool_activation::ACTIVATION_LOCK,
     tool_adapters::{
-        self, claude_code, claude_desktop, cline, codex_desktop, cursorpp, desktop_lifecycle,
-        dsh_web, hermes, openclaw, opencode, pi, terminal_launch, workbuddy, zcode, AdapterFailure,
+        self, claude_code, claude_desktop, codex_desktop, desktop_lifecycle, dsh_web,
+        terminal_launch, AdapterFailure,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential},
     tool_registry::ToolId,
@@ -60,167 +59,6 @@ fn valid_request(request: &OpenRequest) -> bool {
         && ToolId::from_slug(&request.tool_id).is_some()
 }
 
-pub(crate) fn validate_settings(
-    home: &std::path::Path,
-    tool: &str,
-    credential: &ToolCredential,
-) -> Result<(), AdapterFailure> {
-    if credential.has_model_set() {
-        let models = credential.model_ids();
-        // Each adapter owns its endpoint choice. Claude Code's catalog path
-        // resolves to its local compatibility pass-through inside prepare.
-        let origin = credential.origin.clone();
-        let local = credential.local_gateway_token.as_deref();
-        let ct = if credential.claude_transport.as_deref() == Some("chat_bridge") {
-            ClaudeTransport::ChatBridge
-        } else {
-            ClaudeTransport::DirectAnthropic
-        };
-        let xt = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-            tool_credentials::CodexTransport::ChatBridge
-        } else {
-            tool_credentials::CodexTransport::DirectResponses
-        };
-        return match tool {
-            "claude_code" => claude_code::prepare_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                ct,
-                local,
-                &models,
-            )?
-            .validate_existing(),
-            "claude_desktop" => {
-                claude_desktop::prepare_catalog(home, &credential.model_id, local, &models)?
-                    .validate_existing()
-            }
-            "codex_desktop" => codex_desktop::prepare_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                xt,
-                Some(credential.upstream_key()),
-                &models,
-            )?
-            .validate_existing(),
-            "pi" => pi::prepare_catalog(home, &origin, &credential.model_id, &models)?
-                .validate_existing(),
-            "opencode" => opencode::prepare_catalog(home, &credential.model_id, &models, local)?
-                .validate_existing(),
-            "cline" => cline::prepare(home, &credential.model_id, local)?.validate_existing(),
-            "hermes" => hermes::prepare(home, &credential.model_id, local)?.validate_existing(),
-            "openclaw" => openclaw::prepare_catalog(home, &credential.model_id, &models, local)?
-                .validate_existing(),
-            "dsh_web" => dsh_web::prepare_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                &dsh_web::routes(credential),
-            )?
-            .validate_existing(),
-            "dsh_desktop" => dsh_web::prepare_desktop_catalog(
-                home,
-                &origin,
-                &credential.model_id,
-                &dsh_web::routes(credential),
-            )?
-            .validate_existing(),
-            "workbuddy" => workbuddy::prepare_catalog(home, credential)?.validate_existing(),
-            "cursorpp" => cursorpp::prepare(home, credential)?.validate_existing(),
-            "zcode" => zcode::prepare(home, credential)?.validate_existing(),
-            _ => Err(AdapterFailure::UnsupportedProfile),
-        };
-    }
-    // Preparation stages bytes in memory only. Validation is read-only and
-    // shared with post-write readback, so it tolerates unrelated user settings.
-    match tool {
-        "claude_code" => {
-            let transport = if credential.claude_transport.as_deref() == Some("chat_bridge") {
-                if credential.local_gateway_token.is_none() {
-                    return Err(AdapterFailure::SecureStorageUnavailable);
-                }
-                ClaudeTransport::ChatBridge
-            } else {
-                ClaudeTransport::DirectAnthropic
-            };
-            claude_code::prepare(
-                home,
-                &credential.origin,
-                &credential.model_id,
-                transport,
-                credential.local_gateway_token.as_deref(),
-            )?
-            .validate_existing()
-        }
-        "pi" => pi::prepare(home, &credential.origin, &credential.model_id)?.validate_existing(),
-        "opencode" => opencode::prepare_catalog(
-            home,
-            &credential.model_id,
-            std::slice::from_ref(&credential.model_id),
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "cline" => cline::prepare(
-            home,
-            &credential.model_id,
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "hermes" => hermes::prepare(
-            home,
-            &credential.model_id,
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "openclaw" => openclaw::prepare_catalog(
-            home,
-            &credential.model_id,
-            std::slice::from_ref(&credential.model_id),
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "claude_desktop" => {
-            if credential.local_gateway_token.is_none() {
-                return Err(AdapterFailure::SecureStorageUnavailable);
-            }
-            claude_desktop::prepare(
-                home,
-                &credential.model_id,
-                credential.local_gateway_token.as_deref(),
-            )?
-            .validate_existing()
-        }
-        "codex_desktop" => {
-            let transport = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-                tool_credentials::CodexTransport::ChatBridge
-            } else {
-                tool_credentials::CodexTransport::DirectResponses
-            };
-            codex_desktop::prepare(home, &credential.origin, &credential.model_id, transport)?
-                .validate_existing()
-        }
-        "dsh_web" => dsh_web::prepare_catalog(
-            home,
-            &credential.origin,
-            &credential.model_id,
-            &dsh_web::routes(credential),
-        )?
-        .validate_existing(),
-        "dsh_desktop" => dsh_web::prepare_desktop_catalog(
-            home,
-            &credential.origin,
-            &credential.model_id,
-            &dsh_web::routes(credential),
-        )?
-        .validate_existing(),
-        "workbuddy" => workbuddy::prepare_catalog(home, credential)?.validate_existing(),
-        "cursorpp" => cursorpp::prepare(home, credential)?.validate_existing(),
-        "zcode" => zcode::prepare(home, credential)?.validate_existing(),
-        _ => Err(AdapterFailure::UnsupportedProfile),
-    }
-}
-
 fn existing_credential(tool: &str) -> Result<ToolCredential, &'static str> {
     let store = Store::open(false).map_err(|_| "secure_storage_unavailable")?;
     if let Some(store) = store {
@@ -265,7 +103,7 @@ pub async fn open_tool_connection_v1(
             .await
             .map_err(|_| st("busy"))?
             .map_err(|_| st("tool_not_found"))?;
-        validate_settings(&home, &request.tool_id, &credential)
+        tool_adapters::validate_settings(&home, &request.tool_id, &credential)
             .map_err(|_| st("settings_changed"))?;
         if permit.is_cancelled() {
             return Err(st("busy"));
@@ -537,12 +375,12 @@ mod tests {
         config["theme"] = "my-preference".into();
         let changed = serde_json::to_vec_pretty(&config).unwrap();
         std::fs::write(&normal, &changed).unwrap();
-        assert!(validate_settings(&home, "claude_desktop", &credential).is_ok());
+        assert!(tool_adapters::validate_settings(&home, "claude_desktop", &credential).is_ok());
         assert_eq!(std::fs::read(&normal).unwrap(), changed);
         config["deploymentMode"] = "consumer".into();
         let other_provider = serde_json::to_vec(&config).unwrap();
         std::fs::write(&normal, &other_provider).unwrap();
-        assert!(validate_settings(&home, "claude_desktop", &credential).is_err());
+        assert!(tool_adapters::validate_settings(&home, "claude_desktop", &credential).is_err());
         assert_eq!(std::fs::read(&normal).unwrap(), other_provider);
         std::fs::remove_dir_all(home).unwrap();
     }

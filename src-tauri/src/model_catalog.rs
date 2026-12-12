@@ -160,25 +160,24 @@ fn accept(text: &str, current_verified_at: &str) -> Option<Catalog> {
     serde_json::from_value(value).ok()
 }
 
-/// The catalog to start the process with: a cached revision when it still
-/// verifies and still beats the bundled one, otherwise the bundled copy.
+/// A cached revision that still verifies and still beats the bundled one.
 ///
 /// The cache is re-validated on every load rather than trusted because it sat
 /// on disk, where anything could have edited it.
-pub(crate) fn initial() -> &'static Catalog {
-    let bundled = tool_model_profile::bundled();
-    let Some(path) = cache_path() else {
-        return bundled;
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return bundled;
-    };
+fn cached() -> Option<Catalog> {
+    let text = std::fs::read_to_string(cache_path()?).ok()?;
     if text.len() > MAX_CATALOG_BYTES {
-        return bundled;
+        return None;
     }
-    match accept(&text, &bundled.verified_at) {
-        Some(catalog) => Box::leak(Box::new(catalog)),
-        None => bundled,
+    accept(&text, &tool_model_profile::bundled().verified_at)
+}
+
+/// 启动时调一次，赶在第一次查表之前：缓存还校验得过就换上它，否则一直用编进程序的那份。
+/// 读盘放在这里而不是 `tool_model_profile` 第一次查表时：查表那边不碰磁盘，也不用知道
+/// 目录从哪来。
+pub(crate) fn adopt_cached() {
+    if let Some(catalog) = cached() {
+        tool_model_profile::install(catalog);
     }
 }
 
@@ -227,8 +226,16 @@ async fn text(client: &Client, url: &str, limit: usize) -> Option<String> {
     (!body.is_empty() && body.len() <= limit).then_some(body)
 }
 
-#[tauri::command]
-pub async fn refresh_model_catalog_v1(request_id: String) -> Result<CatalogProjection, String> {
+impl CatalogProjection {
+    /// 这次拉到了更新的一版，并且已经换上。
+    pub(crate) fn installed(&self) -> bool {
+        self.status == "updated"
+    }
+}
+
+/// `refresh_model_catalog_v1` 的拉取和校验。命令本身在 `lib.rs`：换上新目录之后还要改写
+/// 已接好的应用，那是上层 `connection_recovery` 的事，目录这一层不认识它。
+pub(crate) async fn refresh(request_id: String) -> Result<CatalogProjection, String> {
     if request_id.is_empty()
         || request_id.len() > 100
         || !request_id
@@ -287,10 +294,6 @@ pub async fn refresh_model_catalog_v1(request_id: String) -> Result<CatalogProje
     }
     let payload = serde_json::from_str::<Value>(&body).ok();
     tool_model_profile::install(catalog);
-    // 启动时已经按旧目录刷过一遍，这里拉到了新的，已接好的应用再跟着改一次。
-    let _ =
-        tauri::async_runtime::spawn_blocking(crate::connection_recovery::refresh_model_profiles)
-            .await;
     Ok(CatalogProjection {
         request_id,
         schema_version: 1,
@@ -452,5 +455,30 @@ mod tests {
         assert_eq!(model.context_window, Some(1_048_576));
         assert_eq!(model.display_name, "Brand New Model");
         assert_eq!(model.tool_use, Some(true));
+    }
+
+    /// `lib.rs` 只在换上了新目录时才去改写已接好的应用：拉不到、校验不过、不比现在新，
+    /// 都不能触发。
+    #[test]
+    fn only_an_updated_projection_counts_as_installed() {
+        for reason in [
+            "fetch_failed",
+            "hash_unavailable",
+            "hash_mismatch",
+            "not_newer",
+            "invalid_payload",
+        ] {
+            assert!(!bundled_projection("r".into(), reason).installed());
+        }
+        let updated = CatalogProjection {
+            request_id: "r".into(),
+            schema_version: 1,
+            status: "updated",
+            reason_code: "updated",
+            verified_at: "2099-01-01".into(),
+            model_count: 1,
+            catalog: None,
+        };
+        assert!(updated.installed());
     }
 }

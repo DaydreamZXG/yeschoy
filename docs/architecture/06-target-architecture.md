@@ -78,12 +78,24 @@ src-tauri/
 | 客户端自装命令行工具的目录 | `app_installation::cli` | `storage`（数据目录的布局本来就归它管）：`OWN_CLI_TOOLS`、`cli_tools_dir`、`own_cli_directories` | `tool_discovery` → install |
 
 没挪的：`account_v2::shared_http_client`。调用方全在 station 层，不构成违规；挪走也拆不掉 `station_connect_exchange → account_v2` 这条边（它还要 `StationConnectAuthBundle`）。
+
+**PR-2.2、PR-2.3 之后**：违规 0、层间环 0，层内环 4 → 2，最大模块环 14 → 5（`module_graph.py`：215 条边）。四处改动：
+
+| 改了什么 | 原来 | 现在 | 拆掉的边 |
+|---|---|---|---|
+| `refresh_model_catalog_v1` 命令 | `model_catalog` 里，换上新目录后直接调 `connection_recovery::refresh_model_profiles` | 命令挪到 `lib.rs`：先 `model_catalog::refresh`，`installed()` 为真才改写已接应用，和启动时那一遍在同一处 | `model_catalog → connection_recovery`（违规） |
+| 启动时换上缓存的型号目录 | `tool_model_profile` 第一次查表时回头调 `model_catalog::initial()` 读盘 | `lib.rs::run()` 开日志后调 `model_catalog::adopt_cached()`；`tool_model_profile` 从编进程序的那份起步，自己不读盘 | `tool_model_profile → model_catalog`（层内环） |
+| `set_ui_language_v1` 命令 | `ui_language` 里，顺带调 `native_shell::refresh_menu` | `native_shell` 里；`ui_language` 只记住值 | `ui_language → native_shell`（违规） |
+| `validate_settings`（配置还是不是这份凭据该有的样子） | `open_connection`，`tool_activation` 的连接列表也调它 | `tool_adapters`，两边都往下调 | `tool_activation → open_connection`（层内环） |
+
+和研究阶段计划的出入：PR-2.2 原计划把编排放进 activation 用例，实际放进了组合根，因为启动时的同一步本来就在 `lib.rs`，放进 `tool_activation` 还会让最大的文件更大；`connection_recovery` 的函数名没改。PR-2.3 原计划把 `open_connection` 并入 activation，实际只挪了一个函数，环就没了。
+
 说明：
 
 - **唯一例外**：`bridges → station::upstream_auth`（即今天的 `account_v2::app_token`，`opencode_bridge.rs:143`、`claude_bridge.rs:532`、`claude_chat_bridge.rs:101`、`codex_responses_bridge.rs:347` 都在调）。P5 先用窄接口包住，P6 才移除这个例外。
-- **禁边举例**（研究时都存在）：platform → tools（`legacy`、`storage` 借用 `tool_adapters::user_home`）、station → activation（`account_finance` 借用 `tool_for_token_name`）、catalog → recovery（`model_catalog` 直接调还原）、bridges → tools 的适配器内部。除 catalog → recovery 外都已在 PR-2.1 修掉。
-- `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 platform，`native_shell` 归 app。
-- `open_connection` 和 `tool_activation` 同在 activation 层，互相调用是层内环，在脚本里白名单化，不合并文件（合并会让最大的文件更大）。
+- **禁边举例**（研究时都存在）：platform → tools（`legacy`、`storage` 借用 `tool_adapters::user_home`）、station → activation（`account_finance` 借用 `tool_for_token_name`）、catalog → recovery（`model_catalog` 直接调还原）、bridges → tools 的适配器内部。catalog → recovery 在 PR-2.2 修掉，其余在 PR-2.1。
+- `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 platform，`native_shell` 归 app，命令挪进 `native_shell`（PR-2.3）。
+- 还剩的两个层内环在脚本里点名：station 层的 `account_v2`/`station_connect`/`station_connect_exchange`/`station_trust`（站点连接和账户会话互相要对方的类型，P6 站点边界再拆），tools 层的 `desktop_app_discovery`/`manual_locations`/`shell_environment`/`tool_adapters`/`tool_discovery`（检测、手动位置和适配器互相借函数，P3 的 PR-3.3 收分派时一起看）。
 
 **目录暂不落地。** P2 决定文件原地不动：模块归层只记在检查脚本里，按层检查依赖方向。搬目录会改动几乎所有文件的路径和 `crate::` 引用、打断 git blame、让在途分支大量冲突，而拆环要的只是依赖方向。真要拆 crate（6.13 的触发条件）时再按层搬。下表是研究阶段的去处草案，和脚本有出入时以脚本为准。
 
@@ -103,7 +115,7 @@ src-tauri/
 | 各模块里的 `#[tauri::command]` | `ipc/` 薄包装，调领域函数 |
 | `shutdown_coordinator`、`exit_restore`、`data_purge`、`app_update`、`native_shell`、`feedback`（处理器）、`update_channel` | `app/` |
 
-**守卫**：`scripts/ci/check_module_boundaries.py`（P2 落地，`run-rust-tests.py` 最先调用它，不用编译、不到一秒）。它解析 `src-tauri/src` 下每个文件生产代码里的 `crate::` 引用（展开嵌套的 `use` 分组，注释、字符串和 `#[cfg(test)]` 条目不算），按上表判定。迁移期的棘轮是 `KNOWN_VIOLATIONS`：现存违规逐条点名，新增的失败，修掉了还留在名单里的也失败；层内环同样逐个点名（`INTRA_LAYER_CYCLES`）。新顶层模块不登记归属也失败。分层表和检查在同一个文件里，改分层必须改脚本。
+**守卫**：`scripts/ci/check_module_boundaries.py`（P2 落地，`run-rust-tests.py` 最先调用它，不用编译、不到一秒）。它解析 `src-tauri/src` 下每个文件生产代码里的 `crate::` 引用（展开嵌套的 `use` 分组，注释、字符串和 `#[cfg(test)]` 条目不算），按上表判定。迁移期的棘轮是 `KNOWN_VIOLATIONS`：现存违规逐条点名，新增的失败，修掉了还留在名单里的也失败（PR-2.3 之后名单为空）；层内环同样逐个点名（`INTRA_LAYER_CYCLES`，现在 2 个）。新顶层模块不登记归属也失败。分层表和检查在同一个文件里，改分层必须改脚本。
 
 ## 6.3 工具注册表
 

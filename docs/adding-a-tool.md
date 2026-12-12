@@ -28,6 +28,7 @@ OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI �
 - 编译器会指出要补的穷尽匹配：目前是 `open_connection.rs`（「打开使用」）。
 - `tool_adapters/desktop_lifecycle.rs`：桌面应用的退出与重开（只有桌面应用要改，例如 `requires_reload`）。
 - `tool_activation.rs`：`PreparedAdapter`、`prepare_adapter`、`start_local_adapter`、`open_configured_adapter`、`stop_helper_runtime`、`restore_after_failure`、`needs_background`、`legacy_paths`。这些还是按字符串 `match`，漏了不会编译失败，逐个搜一遍。
+- `tool_adapters/mod.rs` 的 `validate_settings`：两段 `match`（凭据带型号集的、只有一个型号的）都要补分支。漏了不会编译失败，但「打开使用」会一直报设置被改过，连接列表也不会显示已连接。
 - `connection_recovery.rs`：`refreshed_bytes`、`still_ours`/`configuration_matches`、还原钩子、`legacy_clean`。
 - `app_installation/catalog.rs`：安装引导链接（YesChoy 不负责安装的应用不用改，例如 Cursor++）。
 - 桌面应用：在 `desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS` 里加一项（名字和 bundle id 从注册表取，这里只决定参不参加检测、排第几），`desktop_app_discovery.rs` 里补各平台的查找；`manual_locations.rs` 里补 Windows 上的 exe 名。命令行工具的检测在 `tool_discovery*.rs`。

@@ -3419,7 +3419,7 @@ fn inspect_connection(
         if projection.state == "changed"
             && credential.has_model_set()
             && crate::platform::user_home().is_some_and(|home| {
-                crate::open_connection::validate_settings(&home, tool, credential).is_ok()
+                crate::tool_adapters::validate_settings(&home, tool, credential).is_ok()
             })
         {
             projection.state = "connected";

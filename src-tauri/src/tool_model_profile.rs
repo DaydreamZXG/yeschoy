@@ -263,8 +263,10 @@ pub(crate) fn bundled() -> &'static Catalog {
 /// refresh, and a refresh happens once per launch.
 static ACTIVE: OnceLock<RwLock<&'static Catalog>> = OnceLock::new();
 
+/// Starts as the bundled copy; `model_catalog::adopt_cached` swaps in a cached
+/// revision at startup, before the first lookup.
 fn active() -> &'static RwLock<&'static Catalog> {
-    ACTIVE.get_or_init(|| RwLock::new(crate::model_catalog::initial()))
+    ACTIVE.get_or_init(|| RwLock::new(bundled()))
 }
 
 /// Adopt a catalog that has already been verified. Callers must not pass

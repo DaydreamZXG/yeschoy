@@ -51,8 +51,8 @@
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
 | PR-2.1 | 挪错位函数：`user_home` → platform、`open_system_browser` → platform、`shared_http_client` → net、`connect_origin_is_acceptable` → 独立纯逻辑模块、`tool_for_token_name` → registry、`activation_line_id_is_valid` → 纯逻辑模块 | 每挪一个，环缩小；`module_graph.py` 输出贴进 PR | 已完成。违规 12 → 2（剩下的归 PR-2.2、PR-2.3），最大模块环 31 → 14，`station_probe`、`windows_cli_locations` 退出层内环。挪到哪见 06 · 6.2 的表；`activation_line_id_is_valid` 进了 `account_v2`（和线路 id 编解码在一起），`shared_http_client` 没挪（调用方全在 station 层，挪了也拆不掉那条边）。顺带收掉了另外 4 条违规：`CodexTransport`、`AdapterFailure`、`ModelBinding`、自装命令行工具的目录 |
-| PR-2.2 | 反转 `model_catalog → connection_recovery`：目录刷新的编排进 activation 用例，recovery 只暴露 `apply_model_profiles` | 调用方向单一；刷新行为回归测试 | 未开始 |
-| PR-2.3 | `open_connection` 并入 activation；`native_shell`（→app）与 `ui_language`（→platform）分层，消掉 2 模块环 | 2 模块环消失 | 未开始 |
+| PR-2.2 | 反转 `model_catalog → connection_recovery`：目录刷新的编排进 activation 用例，recovery 只暴露 `apply_model_profiles` | 调用方向单一；刷新行为回归测试 | 已完成，和 PR-2.3 同一次提交。编排放进了组合根 `lib.rs`（启动时的同一步本来就在那里），不是 activation；`refresh_model_profiles` 没改名。回归测试 `only_an_updated_projection_counts_as_installed` 守「只有换上新目录才改写已接应用」。顺带拆了 `model_catalog ↔ tool_model_profile`：缓存目录改在启动时由 `model_catalog::adopt_cached()` 换上 |
+| PR-2.3 | `open_connection` 并入 activation；`native_shell`（→app）与 `ui_language`（→platform）分层，消掉 2 模块环 | 2 模块环消失 | 已完成。`set_ui_language_v1` 挪进 `native_shell`；`open_connection` 没合并，只把 `validate_settings` 挪进 `tool_adapters`，环就没了。PR-2.1 到 PR-2.3 合计：违规 12 → 0，层间环 0，层内环 4 → 2，最大模块环 31 → 5。详见 06 · 6.2 |
 | PR-2.4 | `src-tauri` workspace + `crates/yeschoy-proxy`；sha256 清单随迁；`ci.yml`/`wsl2-nightly.yml` clippy/build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用；`build-local.mjs` dry-run 冒烟 | `--locked --offline` 可构建；发布脚本路径未变；CI 分钟不显著上涨 | 未开始 |
 | PR-2.5 | `check_module_boundaries.py` 导入扫描 + 棘轮（违规数不增；终态矩阵进 6.2） | 脚本单测；矩阵文件与脚本绑定 | 已完成，最先做（守卫先行）。分层表、例外、棘轮名单都在脚本里，`run-rust-tests.py` 最先调用；13 个单测。落地时的状态：12 条违规点名、4 个层内环点名。分层按实测修订过，见 06 · 6.2。`module_graph.py` 改用同一套解析，旧版漏算了 `app_installation/mod.rs` 和嵌套 `use` 分组 |
 | PR-2.6 | （可选，单独排期）vendored proxy 从上游 `06082e18` 再同步到当前版 | 桥接 golden fixtures 前后对比有差异说明 | 未开始 |
@@ -65,7 +65,7 @@
 |---|---|---|---|
 | PR-3.1 | `activation/plan.rs` + 执行器 + 计划结构断言（journal 先于 commit；无取消窗口；步骤皆带 undo 或注明理由）——此时旧函数不动 | 计划测试全绿；旧路径仍在线 | 未开始 |
 | PR-3.2 | `configure_desktop_tool_v2` 分三段迁到 plan：签发与准备 → 提交与启动 → 失败路径合并。每段先加特征测试（FakeTokens + Script 假 CLI 的完整接入/失败演练） | 每段迁移前后特征测试同结果；`delete_created_tokens` 调用点收敛到 1 | 未开始 |
-| PR-3.3 | `prepare` 分派统一进注册表（今天 3 份：`tool_activation.rs:1889` 附近、`open_connection.rs:98/151` 附近）；转发启动/应用拉起去重 | 分派只此一处 | 未开始 |
+| PR-3.3 | `prepare` 分派统一进注册表（今天 3 份：`tool_activation.rs` 的 `prepare_adapter`、`tool_adapters::validate_settings` 里的两段 `match`，后者 PR-2.3 从 `open_connection.rs` 挪来）；转发启动/应用拉起去重 | 分派只此一处 | 未开始 |
 | PR-3.4 | G1–G5、G6 换成行为测试（FakeAdapter 调用序列断言）后删文本守卫 | `exit_restore.rs` 不再 `include_str!` 源码做顺序断言（sha256 清单除外）；M11 达标 | 未开始 |
 
 **阶段退出**：M5（< 150 行）、M6、M7、M11 达标；`cargo test --lib exit_restore` 全绿。

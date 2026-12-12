@@ -102,6 +102,8 @@ pub fn run() {
     // 会让整个目录改不了名。
     legacy::move_in();
     logging::init();
+    // 缓存在数据目录里，所以在搬目录之后；在恢复转发、改写已接应用之前，它们都要查型号。
+    model_catalog::adopt_cached();
     log::info!("{FRONTEND_MODE_MARKER} selected={FRONTEND_MODE}");
     let claude_code_runtime = tool_adapters::claude_code::ClaudeCodeRuntimeState::default();
     let resume_claude_code_runtime = claude_code_runtime.clone();
@@ -276,9 +278,9 @@ pub fn run() {
             tool_discovery_v2::scan_tools_read_only_v2,
             manual_locations::manual_location_pick,
             manual_locations::manual_location_clear,
-            model_catalog::refresh_model_catalog_v1,
+            refresh_model_catalog_v1,
             window_appearance::set_window_appearance,
-            ui_language::set_ui_language_v1,
+            native_shell::set_ui_language_v1,
             connectivity::check_line_connectivity_read_only,
             service_catalog::read_public_service_catalog,
             config_reveal::open_config_folder,
@@ -322,6 +324,20 @@ pub fn run() {
             }
         }
     });
+}
+
+/// 拉远程型号目录。拉到新的一版时，已接好的应用跟着改一次：启动时那一遍用的还是旧目录。
+/// 两步在这里接起来，和启动时那一遍同在一处；`model_catalog` 在下层，不认识还原模块。
+#[tauri::command]
+async fn refresh_model_catalog_v1(
+    request_id: String,
+) -> Result<model_catalog::CatalogProjection, String> {
+    let projection = model_catalog::refresh(request_id).await?;
+    if projection.installed() {
+        let _ =
+            tauri::async_runtime::spawn_blocking(connection_recovery::refresh_model_profiles).await;
+    }
+    Ok(projection)
 }
 
 /// 托盘菜单里的「退出…」：和点窗口关闭按钮问的是同一个问题。
