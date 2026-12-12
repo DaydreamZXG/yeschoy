@@ -288,18 +288,18 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 ## 6.9 IPC 契约层
 
 - **Rust 侧**：`contracts/ipc-commands.golden.json` 记录注册命令清单（名称 + 一行职责 + 状态）。cargo 测试从 `lib.rs` 的 `generate_handler!` 侧断言与 golden 完全一致（防止注册了没写进 golden，或 golden 里删了没注册的）。
-- **前端侧**：新增 `src/ipc/`，每个命令组一个客户端模块。全前端**只剩一份** requestId 生成器、一份对象谓词库、一份精确键检查、一个 `reasonCode` 正则。`kaifan/` 界面组件不再直接 `import "@tauri-apps/api/core"`（今天有 6 个文件直接调用，见 01 · 1.5）。
+- **前端侧**：新增 `src/ipc/`，每个命令组一个客户端模块。全前端**只剩一份** requestId 生成器、一份对象谓词库、一份精确键检查、一个 `reasonCode` 正则。`kaifan/` 界面组件不再直接 `import "@tauri-apps/api/core"`（今天有 6 个文件直接调用，见 01 · 1.5）。**已做（PR-7.1，030bc92）**：`ipc/invoke.ts` 是全前端唯一认得原生 core 的文件，`ipc/desktop.ts` 收界面组件直接用的 9 个命令；领域模块各带解码器、命令名留在各自 api 文件里，没有再起「每个命令一个客户端」那一层。
 - **mockIpc 对齐**：缺 stub 的被调用命令 = 测试失败；从未被调用却 stub 了的 = 显式豁免名单，否则失败。golden 的「状态」字段承载豁免和理由。
 - **12 个注册但从未调用的命令**在 P0 盘点后逐个处置：删（如被 `scan_tools_read_only_v2` 取代的旧扫描命令），或在 golden 里写明保留理由（如 `station_trust_state_v1` 可能是 API 完整性）。处置记录进 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录。
 - **不引入 tauri-specta / ts-rs**（理由见 [ADR-0004](adr/0004-ipc-contract-fixtures.md)：rc 版本与 `--locked --offline` 策略冲突；手写解码器承担着 `requestId` 回显、`reasonCode` 语义、`deny_unknown_fields` 对齐这些代码生成覆盖不了的运行时校验）。ts-rs 作为后续可选项记录在 10 · Q7。
 
 ## 6.10 前端结构
 
-- `src/ipc/`（见 6.9）是唯一新增目录；领域文件夹（`account/`、`configuration/` 等）保留现有名字，不搞 FSD 式改名。
-- `KaifanApp.tsx`：20 个 `useState`、12 个 `useRef`、12 个 effect 归拢为**一个 `useReducer`**（层叠语义不变：phase、panel、overlay 的互斥与叠加规则写进 reducer）；`deriveStage` 仍是唯一阶段投影。不引入 XState/Redux/Zustand。
-- `Join.tsx`（1692 行）拆三块：`joinScan`、`joinPricing`、`joinActivate` 三个 hook + 一个薄编排组件。**DOM 结构与 `data-testid` 不动**——现有测试和它们解耦的依据都在查询选择器上。
-- `account ↔ configuration` 环定方向：`configuration` 可以 import `account`（接入协议消费会话），反向禁止。
-- CSS：`kaifan.css`（2899 行）拆成 `base / layout / components` 三份，类名一个不改；新增「全局类名 ≤ 3 字符」的棘轮（现存 88 个只减不增）。类名是测试的查询依据，改名是行为变更，不做。
+- `src/ipc/`（见 6.9）是唯一新增目录；领域文件夹（`account/`、`configuration/` 等）保留现有名字，不搞 FSD 式改名。**已做（PR-7.1，030bc92）。**
+- `KaifanApp.tsx`：20 个 `useState`、12 个 `useRef`、12 个 effect 归拢为**一个 `useReducer`**（层叠语义不变：phase、panel、overlay 的互斥与叠加规则写进 reducer）；`deriveStage` 仍是唯一阶段投影。不引入 XState/Redux/Zustand。**实际只做了叠放那一部分（PR-7.2c，5764b03）**：连接站点、名片、三个面板、接入、登场、登场没打开成的记号这六个状态有「必须一起变」的规矩，归进 `kaifan/overlay.ts` 的纯 reducer，规矩写在里面并有直接的测试；`phase`（开机、首页两态，由开机动画放完触发）作为参数传给 `coverage()`，没进 reducer。其余 14 个 `useState` 和 12 个 ref、12 个 effect 是各管各的数据和计时，彼此没有这类规矩，并进一个 reducer 只是换写法，还要动那些靠 ref 防重入的 effect 时序，没做。
+- `Join.tsx`（1692 行）拆三块：`joinScan`、`joinPricing`、`joinActivate` 三个 hook + 一个薄编排组件。**DOM 结构与 `data-testid` 不动**——现有测试和它们解耦的依据都在查询选择器上。**实际是三个 hook 加六个子组件**（PR-7.2a，f605d48）：`joinScan.ts`、`joinPricing.ts`、`joinActivate.ts`，子组件 `JoinPick`、`JoinApps`、`JoinAlong`、`JoinNotes`、`JoinFooter`、`JoinWork`；`Join.tsx` 剩 207 行。只拆 hook 的话 JSX 仍有 800 多行，所以组件也拆了。
+- `account ↔ configuration` 环定方向：`configuration` 可以 import `account`（接入协议消费会话），反向禁止。**已做（PR-7.2b，bea6523）**：线路 ID 类型归 `account/lineId.ts`，`src/importDirection.test.ts` 守这条方向；死代码 `configuration/preview.ts` 顺手删了。
+- CSS：`kaifan.css`（2899 行）拆成 `base / layout / components` 三份，类名一个不改；新增「全局类名 ≤ 3 字符」的棘轮（现存 88 个只减不增）。类名是测试的查询依据，改名是行为变更，不做。**实际按屏拆成 7 份、没按类型拆**（PR-7.3，9aeb4e4）：规则靠先后顺序覆盖，按类型重排会改层叠。`kaifan.css` 只剩按原顺序排的 `@import`，`kaifan/styles/{base,home,connect,join,ledger,settings,chrome}.css`，构建产物与拆前逐字节相同；棘轮在 `cssClassNames.test.ts`，基线实测 87 个。
 - `dev/mockIpc.ts` 与 golden 对齐（6.9）；uxaudit 场景保持可用。
 
 ## 6.11 测试与守卫策略

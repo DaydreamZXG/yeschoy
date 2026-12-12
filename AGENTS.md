@@ -44,7 +44,7 @@
 pnpm install
 pnpm dev                 # tauri dev；会先跑 dev:renderer（vite，127.0.0.1:1420）
 pnpm dev:renderer        # 只起前端；端口必须是 1420，vite.config.ts 默认的 3000 不是给 Tauri 用的
-pnpm typecheck           # tsc --noEmit
+pnpm typecheck           # tsc --noEmit；也检查 connect/ 和 download/
 pnpm test:unit           # vitest run src connect download（排除 tests/**、release/**、work/**）
 pnpm exec vitest run src/kaifan/Card.test.tsx   # 跑单个文件
 pnpm build:renderer      # 输出 dist/；Rust 编译需要它
@@ -84,11 +84,14 @@ python3 -B -m unittest discover -s scripts/ci
 src/                     React 渲染进程（Vite root = src/，入口 src/index.html → main.tsx）
   main.tsx               先 import "./legacyStorage"（必须第一），再 import "./kaifan/entry"
   kaifan/                当前全部界面（「开饭」）。KaifanApp.tsx 是唯一根组件，没有路由
-                         Stage/Boot/Connect/Join/Card/Ledger/News/Settings/Reveal/TrustAsk/Shutdown/WindowBar/Drawer/Fx
+                         Stage/Boot/Connect/Card/Ledger/News/Settings/Reveal/TrustAsk/Shutdown/WindowBar/Drawer/Fx
+                         Join.tsx（只做编排）+ JoinPick/JoinApps/JoinAlong/JoinNotes/JoinFooter/JoinWork（子组件）+ joinScan/joinPricing/joinActivate（三个 hook）
+                         overlay.ts（连接站点、名片、面板、接入、登场的叠放规矩，纯 reducer；`coverage()` 算首页被盖住的程度）
                          roster.ts（同学与模型识别规则）、stageState.ts、cardInfo.ts、undo.ts、sound.ts（WebAudio 合成）
-                         kaifan.css（唯一样式表，约 2800 行，深色）
-  account/               站点会话、账户投影、余额与用量、打开站点连接页；fixtures/ 也被 Rust 测试读取
-  configuration/         接入协议：activation.ts（ACTIVATION_TOOL_IDS）、connections.tsx、launchApi.ts、billing.ts、preview.ts
+                         kaifan.css 只有按层叠顺序排的 @import，样式在 styles/*.css（按屏拆成 7 份，深色）
+  ipc/                   前端调原生命令的唯一入口：invoke.ts（全前端唯一认得 @tauri-apps/api/core 的文件）、requestId.ts、contract.ts、desktop.ts（界面组件直接用的 9 个命令）
+  account/               站点会话、账户投影、余额与用量、打开站点连接页；lineId.ts（线路 ID 类型）；fixtures/ 也被 Rust 测试读取
+  configuration/         接入协议：activation.ts（ACTIVATION_TOOL_IDS）、connections.tsx、launchApi.ts、billing.ts
   installation/          安装 AI 应用、手动指定位置
   update/                应用自更新（UpdateProvider、api、contract、scheduling）
   model-profiles/        catalog.json（模型元数据）、remoteCatalog.ts
@@ -135,13 +138,15 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 ### 4.1 前端
 
 - **启动顺序固定**：`main.tsx` 先加载 `legacyStorage`（把旧的 `yeschoy*` localStorage 键迁到 `kaifan.*`），再加载 `kaifan/entry.tsx`。`entry.tsx` 先 import `../i18n`，再加载 UI。调换顺序会出现裸露的 i18n 键，或者漏掉迁移。
-- **没有路由**：`KaifanApp.tsx` 用本地 state（`phase`、`connectOpen`、`join`、`cardOpen`、`panel` 等）叠放各个层。界面状态由 `stageState.ts` 的 `deriveStage` 推导。
+- **没有路由**：`KaifanApp.tsx` 用本地 state 叠放各个层：`phase`（开机、首页）和一组叠放状态（连接站点、名片、面板、接入、登场，在 `overlay.ts` 的 reducer 里，抽屉只有一格、整屏的纸互相顶掉等规矩写在那里，有测试）。界面状态由 `stageState.ts` 的 `deriveStage` 推导。
 - **状态管理**：主要用自定义 hook 和 ref。React Query 只用了一处，而且**没有 `QueryClientProvider`**：`connections.tsx` 把共享的 `queryClient`（`src/lib/query/queryClient.ts`）作为 `useQuery` 的第二个参数显式传入。新代码要么照这个写法，要么有意识地加 Provider。
-- **调用原生命令**：没有统一封装。各模块直接 `invoke` `@tauri-apps/api/core`，惯用写法如下：
-  1. 请求带 `requestId`（模块级自增序号加时间戳）。
+- **调用原生命令**：全部经 `src/ipc/`。`ipc/invoke.ts` 是全前端唯一 import `@tauri-apps/api/core` 的文件，`ipc/boundary.test.ts` 守着：别处再 import 它、手拼 requestId、再抄 reasonCode 正则或「是不是对象」的谓词，测试都会红。界面组件调 `ipc/desktop.ts` 的具名函数；领域模块（account、configuration 等）从 `ipc/` 拿 `invoke`、`nextRequestId(前缀)`、`isRecord`/`hasExactKeys`/`isReasonCode`，各自带手写的严格解码器，命令名留在各自的 api 文件里。惯用写法如下：
+  1. 请求带 `requestId`（`nextRequestId`，序号全前端共用）。
   2. 返回值交给手写的严格解码器：校验键数量、`schemaVersion`、`requestId` 回显、枚举，`reasonCode` 必须匹配 `/^[a-z0-9_]{1,80}$/`。
   3. 出错时只抛固定错误码。
   4. 不引入 zod，照现有解码器写。
+
+  事件和窗口 API（`@tauri-apps/api/event`、`window`）没经过 `ipc/`，各模块自己用。
 - **localStorage**：键都用 `kaifan.` 前缀（例外：`kaifan-card-picks`）。每次读写都包在 try/catch 里，存储失败不能卡住界面。
 - **原生事件**：前端监听 `yeschoy://update-progress`、`yeschoy://activation-progress`、`yeschoy://station-connect-progress` 等，事件名在对应模块里有常量。
 - **发行版标记**：`VITE_YESCHOY_DISTRIBUTION=official` 开启官方包行为，默认是 `oss`（`src/distribution/identity.ts`）。
@@ -254,7 +259,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 - 前端：
   - `ACTIVATION_TOOL_IDS` 及 `activation.test.ts`（`toolRegistry.test.ts` 会核对）。
   - `appCatalog.ts`，图标放进 `src/assets/icons/`。
-  - `Join.tsx`、`Reveal.tsx`、`cardInfo.ts`、`undo.ts`。
+  - 接入面板 `Join*.tsx` 和 `join*.ts`（应用专属的分支在 `JoinNotes`、`JoinFooter`、`joinPricing`）、`Reveal.tsx`、`cardInfo.ts`、`undo.ts`。
   - `src/dev/mockIpc.ts`。
   - `zh.json` 和 `en.json`。
 - 文档：README 的应用表（中文表格和英文列表两处）。
@@ -311,12 +316,13 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - `src/i18n/i18n.test.ts` 要求：`en` 和 `zh` 的键集合完全一致；`en` 里不能有中文；`{{占位符}}` 两边一一对应。
   - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `set_ui_language_v1`（在 `native_shell.rs`，顺带重建菜单）记进 `src-tauri/src/ui_language.rs`。
 - **禁止在代码里写中文**：`src/i18n/noInlineChinese.test.ts` 规定，`src/**` 下非测试的 `.ts`/`.tsx` 文件去掉注释后，不能出现中文、CJK 标点（U+3000–303F）或全角字符（U+FF00–FFEF）。
-  - 豁免名单只有 5 个文件：`configuration/billing.ts`、`configuration/preview.ts`、`diagnostics/contract.ts`、`i18n/language.ts`、`dev/mockIpc.ts`。
+  - 豁免名单只有 4 个文件：`configuration/billing.ts`、`diagnostics/contract.ts`、`i18n/language.ts`、`dev/mockIpc.ts`。
   - 豁免不再需要时，测试同样会失败。
   - 注释里写中文没问题。
 - **组件**：具名函数组件（`export function X`），本地定义 `interface Props`，不用默认导出。用 `as const` 数组派生联合类型。
+- **依赖方向**：领域文件夹（`account/`、`configuration/` 等）不 import `kaifan/`；`account/` 不 import `configuration/`（线路 ID 在 `account/lineId.ts`）。`src/importDirection.test.ts` 守着。
 - **文件命名**：逻辑文件用 camelCase，组件用 PascalCase。导入一律用相对路径；`@/` 别名虽然配置了，但没人用。
-- **样式**：全部写在 `src/kaifan/kaifan.css`。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。只有深色主题。
+- **样式**：写在 `src/kaifan/styles/*.css`（按屏拆成 7 份），`kaifan.css` 只有按层叠顺序排的 `@import`；新增文件要在那里 import 一次（`cssClassNames.test.ts` 会查）。规则靠先后顺序覆盖，别按类型重排。全局短类名（≤ 3 字符）的清单在 `cssClassNames.test.ts`，只减不增，新类名取有意义的长名字。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。只有深色主题。
 - **TypeScript**：开启 `strict`、`noUnusedLocals`、`noUnusedParameters`。
 - **Prettier**：用默认配置（双引号、分号、尾逗号），仓库里没有 `.prettierrc`。
 - **注释**：解释「为什么」，多数用中文。
@@ -454,7 +460,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 - `download/yeschoyDownload.ts`：仍然走 ergou 和 official/partner，不支持 Linux。线上站点不用它，`public/` 直接链接 `/dl/*` 和 `/api/latest`。
 - 疑似已废弃、没有任何地方引用的脚本：`scripts/rewrite-updater-manifest.mjs`、`scripts/generate-download-manifest.mjs`。
-- `tests/work_packages/`：部分脚本引用了已删除的文件，而且写死了作者本机 x86_64 macOS 的工具链。它们不属于 CI。
+- `tests/work_packages/`：部分脚本引用了已删除的文件（含 P7 删掉的 `configuration/preview.test.ts`），而且写死了作者本机 x86_64 macOS 的工具链。它们不属于 CI。**别整目录删**：`ru041/fixtures/connectivity-native.json` 被 `src/diagnostics/contract.test.ts` 和 `connectivity.rs` 的测试读取（见 `docs/architecture/10-open-questions.md` Q13）。
 - `pnpm-workspace.yaml` 里的 `@tailwindcss/oxide`、`package.json` 里的 `sonner`，以及 `@tauri-apps/plugin-dialog`/`plugin-log`/`plugin-process`，都没有在 Rust 端注册或在代码中使用。
 
 容易出错的地方：

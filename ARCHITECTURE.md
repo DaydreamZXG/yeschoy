@@ -31,7 +31,8 @@ React 界面 src/kaifan ──invoke──▶ Tauri 命令（lib.rs 的 generate
 | 位置 | 负责什么 |
 |---|---|
 | `src/kaifan/` | 全部界面。`KaifanApp.tsx` 是唯一根组件，没有路由 |
-| `src/configuration/`、`src/account/` 等 | 调原生命令，严格解码返回值 |
+| `src/ipc/` | 前端调原生命令的唯一入口（只有 `invoke.ts` 认得 Tauri 的 core 包） |
+| `src/configuration/`、`src/account/` 等 | 经 `src/ipc/` 调原生命令，严格解码返回值 |
 | `src-tauri/src/lib.rs` | 启动顺序、插件、命令注册、关闭与退出 |
 | `src-tauri/src/tool_registry.rs` | 13 个接入应用的唯一清单：`ToolId` 枚举和 `TOOLS` 表，别处从它派生 |
 | `src-tauri/src/tool_activation.rs` | 「接入一个应用」的完整事务 |

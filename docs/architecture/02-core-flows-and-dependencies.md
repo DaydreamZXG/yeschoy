@@ -177,5 +177,5 @@ ZCode 是最近新增的应用，它的合并提交是 `eb89bfe`（PR #29）。`
 ### 前端依赖
 
 - 领域文件夹不依赖 `kaifan/`，方向正确。
-- `account/` 和 `configuration/` 互相 import。
+- `account/` 和 `configuration/` 互相 import。（P7 已定向：`account/` 不再 import `configuration/`，由 `src/importDirection.test.ts` 守着。）
 - 工具相关的知识分布在 `configuration/activation.ts`、`workbench/appCatalog.ts`、`kaifan/joinOutcome.ts`、`kaifan/cardInfo.ts`、`kaifan/undo.ts`、`kaifan/Join.tsx`、`kaifan/Reveal.tsx`、i18n 和 `dev/mockIpc.ts`。工具 ID 的类型是 `string`，编译器无法检查是否穷尽。

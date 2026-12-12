@@ -120,6 +120,8 @@ src/
 - **解码器。** 返回值用手写的严格解码器校验：键数量、`schemaVersion`、`requestId` 回显、`reasonCode` 格式。这些工具函数各模块各写一份，共有 10 个 requestId 生成器、9 个对象判断函数、9 个精确键检查。
 - **样式。** 只有一个样式表 `kaifan/kaifan.css`，2899 行。
 
+> **P7 之后，这一节的这几条变了**（上面是研究时的基线）：原生命令只经 `src/ipc/invoke.ts` 一个入口（非测试源码里只有它认得 `@tauri-apps/api/core`），界面组件调 `ipc/desktop.ts` 的具名函数；`account/` 不再 import `configuration/`，线路 ID 在 `account/lineId.ts`，`configuration/preview.ts` 已删；`Join.tsx` 207 行，其余在 `Join*.tsx` 和 `join{Scan,Pricing,Activate}.ts`；`kaifan.css` 只剩 `@import`，样式在 `kaifan/styles/*.css`；`KaifanApp` 里叠放状态在 `kaifan/overlay.ts`。见 [07 · 7.8](07-migration-roadmap.md)。
+
 ## 1.6 数据存放在哪里
 
 | 数据 | 位置 | 格式与保护 |

@@ -23,7 +23,7 @@
 
 ## 合规验证
 
-[09](../09-acceptance-criteria.md) M10 = 0/0；`rg '@tauri-apps/api/core' src/kaifan` 为 0（P7 后）；`src/dev` uxaudit 场景不抛 `unstubbed:*`。
+[09](../09-acceptance-criteria.md) M10 = 0/0；`rg '@tauri-apps/api/core' src/kaifan --glob '!*.test.*'` 为 0（P7 已达成，实际全前端非测试源码只剩 `src/ipc/invoke.ts`）；`src/dev` uxaudit 场景不抛 `unstubbed:*`。
 
 ## 附录：12 个未调用命令的处置（PR-0.4）
 

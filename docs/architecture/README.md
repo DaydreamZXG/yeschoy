@@ -1,8 +1,8 @@
 # YesChoy 架构研究与重构设计
 
-> 状态：**提案（Proposed）**，P0 到 P5 已实施并提交到本地 `main`（未推送）；P2 里的 proxy crate 拆分推迟（ADR-0002 补记）。**P5 有一项没完成：D9（Claude 桥 `/v1/models` 要本地令牌）代码已改，但 Claude Desktop 真机验证没做，见 [10 · Q12](10-open-questions.md)。**进度见 [07](07-migration-roadmap.md) 的状态列。
+> 状态：**提案（Proposed）**，P0 到 P5 和 P7 已实施并提交到本地 `main`（未推送）；P6 评估后不做（[07 · 7.7](07-migration-roadmap.md)）；P2 里的 proxy crate 拆分推迟（ADR-0002 补记）；P8 是持续治理，不结束。**有一项没完成：D9（Claude 桥 `/v1/models` 要本地令牌）代码已改，但 Claude Desktop 真机验证没做，见 [10 · Q12](10-open-questions.md)。**没完成和本机做不了的事集中列在下面的[「还没完成的事」](#还没完成的事)。进度见 [07](07-migration-roadmap.md) 的状态列。
 > 研究基线：`main@cb453d2`，外加作者工作区里当时未提交的改动（`storage.rs`、`data_purge.rs`、`feedback.rs` 等，后来提交为 `581f7fa`）。
-> 本目录只有文档和一个只读度量脚本。P0 的代码改动在目录之外，逐条列在 07 · 7.1。
+> 本目录只有文档和一个只读度量脚本。代码改动在目录之外，逐条列在 07 的各阶段表里。
 
 ## 一页结论
 
@@ -15,7 +15,7 @@
 3. **模块依赖成环。** 60 个顶层模块里有 30 个处在同一个依赖环中。
 4. **还原引擎夹带工具规则。** 通用还原引擎里混着约 50 条工具专属规则。（P4 已解决：规则搬进各适配器的 `impl ToolRecovery`，引擎生产代码里没有应用名。）
 5. **三座桥各抄一份请求样板。**（P5 已解决：共享步骤收进 `local_bridge/pipeline.rs`，三桥一致性契约测试守着。）
-6. **契约和前端缺少统一入口。** IPC 契约没有共享来源；前端有两个巨型组件，`Join.tsx` 1692 行。
+6. **契约和前端缺少统一入口。** IPC 契约没有共享来源；前端有两个巨型组件，`Join.tsx` 1692 行。（P0、P7 已解决：IPC golden 三件套钉住命令清单；原生命令只经 `src/ipc/` 一个入口；`Join.tsx` 拆到 207 行；`KaifanApp` 里有「必须一起变」规矩的叠放状态进了 `overlay.ts`，其余状态各管各的没合并；`kaifan.css` 按屏拆成 7 份。）
 
 **推荐方案。**
 
@@ -48,9 +48,26 @@
 ## 证据约定
 
 - 涉及代码的结论都给出 `路径:行号`。行号对应上面的基线；代码变动后行号会漂移，以符号名搜索为准。
-- 01 到 05 描述的是基线。P1 删掉了 `TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS`、`executable_for`、`desktop_id_for`、`display_name_for` 等符号，它们现在的对应物见 [06 · 6.3](06-target-architecture.md) 的派生表。
+- 01 到 05 描述的是基线（P7 对前端的改动在 01 · 1.5 末尾有一段说明）。P1 删掉了 `TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS`、`executable_for`、`desktop_id_for`、`display_name_for` 等符号，它们现在的对应物见 [06 · 6.3](06-target-architecture.md) 的派生表。
 - 「已核实」表示作者读过源码或运行过命令。「报告估计」表示数字来自调研或子代理汇总，没有逐条复核；文中会标出来。
 - 模块依赖的数字由 `python3 docs/architecture/tools/module_graph.py` 产生，口径见脚本开头的说明。
+
+## 还没完成的事
+
+下面这些要么本机做不了，要么要维护者拍板。每条都有出处，不要当成已完成。
+
+| 事项 | 为什么没完成 | 出处 |
+|---|---|---|
+| D9 的 Claude Desktop 真机验证（macOS、Windows 各一次） | 本机没法驱动真实 Claude Desktop 接入后看模型列表；代码和契约测试已落地，静态检索了 4.29.0 的发现逻辑，但不是真机结果 | [10 · Q12](10-open-questions.md)、[08](08-risks.md) R3 |
+| 推送后的 CI：Windows 原生编译、M15（CI 时长变化） | 提交都在本地 `main`，没推送；Windows 分支（如 D1 的旧日志目录清理）本机编译不了，D5 的 Linux 分支也没在 Linux 上跑过；P4 的往返守卫只在 unix 上跑 | [09 · 9.5](09-acceptance-criteria.md#p0-measurements) 各阶段的「没验证」 |
+| 真实旧版本落盘的 journal 样本 | 公开仓库历史只到 0.5.1，更早的版本取不到；`.sealed` 格式一个字节没动，靠既有的旧格式测试守着 | [07 · PR-4.3](07-migration-roadmap.md)、[08](08-risks.md) R4 |
+| 手工 QA 的真机路径（接入、还原、更新）和 Linux 打开浏览器 | 只做了 uxaudit 假数据下的浏览器目检 | [09 · 9.2](09-acceptance-criteria.md) 末条 |
+| 接入事务前半段、桌面应用重启、本机转发还原的演练 | 测试接缝覆盖不到，`run` 本身也测不到 | [06 · 6.15](06-target-architecture.md) |
+| 12 个已豁免、未被前端调用的 IPC 命令删不删 | 要连带删模块和 `lib.rs` 注册，由维护者逐条定 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
+| P2 的 proxy crate 拆分、PR-2.6（vendored proxy 再同步） | 前者推迟（维护者确认），后者未开始 | [ADR-0002 补记](adr/0002-modular-monolith-single-crate.md)、[07 · 7.3](07-migration-roadmap.md) |
+| 内容签名（Q3）、CODEOWNERS 与维护者备份（Q8）、发布门禁补 clippy 和 Rust 测试（Q9）、Q10 的型号查找分歧 | 要维护者决定 | [10](10-open-questions.md) |
+
+**评估后不做**（理由在对应章节，条件变了再议）：P6 站点边界（[07 · 7.7](07-migration-roadmap.md)）、转发运行时持有方式统一（[10 · Q11](10-open-questions.md)）、`Ownership` 数据声明与 `restore.rs`（[ADR-0005 补记](adr/0005-adapter-contract-and-ownership.md)）、journal 多文件单条目（07 · PR-4.3）、`KaifanApp` 的其余 14 个 `useState` 并进 reducer（07 · PR-7.2c）。
 
 ## 给后续开发者和 AI 代理
 

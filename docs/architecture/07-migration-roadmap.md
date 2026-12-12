@@ -109,21 +109,33 @@
 
 **触发条件**：[10](10-open-questions.md) Q2 的答案为「是」。内容：`StationTokens`/`StationSession` trait 化、`key_session` 独立成会话实现、`neutral` 契约测试、activation 只依赖 trait。不触发就跳过，直接 P7。
 
+**评估结果（P7 之后）：不做。** Q2 没有触发：没人提出第二类站点或纯直连版，代码里也没有第二个会话实现等着 trait 去装（`key_session` 和授权登录都在 `account_v2` 里，共用同一套会话记录）。依赖面实测如下，真要做时这就是 trait 的面积：
+
+- `account_v2` 之外有 13 个文件提到它（含注释）。大头是组合根 `lib.rs`（注册账户相关命令）、站点连接流程（`station_connect*`）、`connectivity`、`data_purge`，它们本来就属于站点层或组合根。
+- 接入编排碰到的符号只有十来个：`tool_activation.rs` 用 6 个函数（`ensure_session_epoch`、`native_session_access`、`native_session_epoch`、`native_account_json`、`line_id_for_station_connect_origin`、`activation_line_id_is_valid`）加 `AccountV2State`、`ModelBinding`、`NativeSessionFailure` 三个类型；`configure.rs` 用 `NativeSessionEpoch` 和 `key_session::KeyAccess`；`tool_activation/models.rs`、`tool_activation_key.rs` 各用一次 `shared_http_client`。
+- 转发桥只经 `upstream_auth` 一个入口（P5 已收）。`check_module_boundaries.py` 的例外只留这一条。
+
+没有第二个实现就抽 trait，是纯成本（[06 · 6.15](06-target-architecture.md) 第 6 条）。重新评估的时机：出现第二类站点或纯直连版；或要给 `account_v2`（P4 时 3180 生产行，全仓库第二大）瘦身。
+
 ## 7.8 P7 前端（约 2 人周；可与 P4/P5 并行）
 
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
-| PR-7.1 | `src/ipc/` 客户端层；先迁 `kaifan/` 6 个直接 invoke 的文件，再迁领域模块 | `rg '@tauri-apps/api/core' src/kaifan` 为 0 | 未开始 |
-| PR-7.2 | `Join.tsx` 三拆（DOM/testid 不动）；`KaifanApp` 单 reducer；`account ← configuration` 定向 | 现有测试不改选择器仍绿；Join < 500 行 | 未开始 |
-| PR-7.3 | CSS 三分（类名不改）+ 短类名棘轮 | 88 个短类名不增 | 未开始 |
-| PR-7.4 | （可选）`tsconfig` 纳入 `connect/`、`download/`，修暴露的类型错误 | `pnpm typecheck` 覆盖两目录 | 未开始 |
+| PR-7.1 | `src/ipc/` 客户端层；先迁 `kaifan/` 6 个直接 invoke 的文件，再迁领域模块 | `rg '@tauri-apps/api/core' src/kaifan --glob '!*.test.*'` 为 0 | 已完成（030bc92）。`ipc/invoke.ts` 成为全前端唯一认得 `@tauri-apps/api/core` 的文件（此前 18 个）；`requestId.ts`、`contract.ts` 收掉 10 处 requestId 各自拼的写法、9 份「是不是对象」、4 份键恰好相等、3 份 reasonCode 正则；`desktop.ts` 只收界面组件直接用的 9 个命令。领域模块（account、configuration 等）仍各自带解码器，命令名仍留在各自的 api 文件里，没有为「每个命令一个客户端」再起一层。`@tauri-apps/api/event`、`window` 没动；夹在长条件里的内联 `!Array.isArray` 不抽。`ipc/boundary.test.ts` 守着，三类违规各做过变异验证。顺带修了 P2 留下的一个漏网：`connect/stationConnectPage.test.ts` 去读已搬走的名单，从 P2 起一直是红的（P2 到 P5 只跑了 Rust 侧） |
+| PR-7.2a | `Join.tsx` 拆分（DOM/testid 不动） | 现有测试不改选择器仍绿；Join < 500 行 | 已完成（f605d48）。`Join.tsx` 1692 → 207 行，只剩编排。三个 hook：`joinScan.ts`（扫描、选中应用、安装份）164 行、`joinPricing.ts`（谁来干、型号、方案、分组）368 行、`joinActivate.ts`（安装、接入、撤销，定义 `Joined`）398 行；六个组件：`JoinPick`、`JoinApps`、`JoinAlong`、`JoinNotes`、`JoinFooter`（「选」屏）和 `JoinWork`（「办」屏），最大 311 行。`Join.test.tsx` 原 100 条一条没改选择器；顺手补 1 条「用户在找应用时先点了一个，晚到的扫描结果不把它换掉」。变异验证：`choose` 里去掉 `claim()` 让它变红；`restart` 不按 `initialApp` 认领让 34 条变红。应用专属的分支（`cursorpp`、`workbuddy`）现在在 `JoinNotes`、`JoinFooter`、`joinPricing` 里，不在一个文件里了 |
+| PR-7.2b | `account ← configuration` 定向 | account 不再 import configuration，由测试守着 | 已完成（bea6523）。线路 ID 类型和判断挪到 `account/lineId.ts`（原 `ConfigurationLineId` 改名 `CatalogLineId`），21 个文件的 import 改指新位置。删死代码 `configuration/preview.ts` 及其测试（全仓库只有它自己的测试在用），`noInlineChinese` 豁免名单 5 → 4。`src/importDirection.test.ts` 守「领域文件夹不 import `kaifan/`」「`account/` 不 import `configuration/`」，带自检用例，两种违规都做过变异验证。account → configuration 0 处 |
+| PR-7.2c | `KaifanApp` 的叠放规矩进 reducer | `KaifanApp.test.tsx` 与 flow 测试不改仍绿；规矩有直接的测试 | 已完成（5764b03），**范围比原计划小**。原计划是 20 个 `useState` 并成一个 `useReducer`；实测发现只有六个状态之间有「必须一起变」的规矩：连接站点、名片、三个面板、接入、登场、登场没打开成的记号。它们归进 `kaifan/overlay.ts` 的纯 reducer，规矩写在里面：抽屉只有一格（名片和面板互相顶掉）；连接站点和接入一打开，抽屉收起；连接站点打开时接入收起；接好后接入收起、换成登场。盖住首页的程度（`covered`/`drawer`）收成 `coverage()`。`KaifanApp` 的 `useState` 20 → 14，775 → 735 行。**其余 14 个 `useState`、12 个 ref、12 个 effect 没动**：它们是站点台词、连接重试、体检、账本读取中等各管各的数据和计时，彼此没有「必须一起变」的规矩，并进一个 reducer 只是换写法，却要动 12 个 effect 的触发时序（`greeted`、`reread`、`told`、`heralded`、`checkRun`、`ledgerRead` 这些 ref 防重入的写法都得跟着改）。`overlay.test.ts` 12 条；三种变异（面板不收名片、连接不收接入、接好不清记号）各让对应测试变红。行为不变：原来成对出现的 setter 里多收的那一步，在现有界面上走不到（盖住首页时别的入口是 `inert`）。uxaudit 里点过账本、公告、设置来回切、名片里点「让她去接入」、站点条打开连接 |
+| PR-7.3 | CSS 拆分 + 短类名棘轮 | 短类名清单只减不增 | 已完成（9aeb4e4）。**没按 base/layout/components 三类分**：这份样式靠规则先后顺序覆盖，按类型重排会改层叠，等于改行为。改为按屏切，保持原来的顺序：`kaifan.css` 2899 → 14 行，只剩按层叠顺序排的 `@import`；`kaifan/styles/{base,home,connect,join,ledger,settings,chrome}.css` 共 2900 行。构建产物 `dist/assets/*.css` 与拆前逐字节相同（sha256 一致）。`cssClassNames.test.ts`：短类名（≤ 3 字符，不含 keyframes）清单只减不增，新增会红并点名，减少要求从清单划掉；`styles/` 下每个文件必须被 `kaifan.css` import 一次。两条都做过变异验证。基线数是 87，不是研究时估的 88（那是估算，postcss 实测 87） |
+| PR-7.4 | `tsconfig` 纳入 `connect/`、`download/`，修暴露的类型错误 | `pnpm typecheck` 覆盖两目录 | 已完成（7cae2ac）。暴露 9 处类型错误：`connect/yeschoy-connect.ts` 的 `win` 参数类型补 `Partial<Pick<Window, "removeEventListener">>`；测试里的假窗口加 `asWindow` 转换、假 fetch 改 `as unknown as typeof fetch`。`pnpm build:connect` 后 `public/connect.js` 没有差异；变异验证（`download/entry.ts` 里加个类型错误，`pnpm typecheck` 会红） |
 
-**阶段退出**：M3 维持；kaifan 零直接 invoke；`pnpm typecheck` + `pnpm test:unit` 全绿。
+**阶段退出**：M3 维持；kaifan 零直接 invoke（不含测试）；`pnpm typecheck` + `pnpm test:unit` 全绿。
+
+**P7 实际退出状态**：M3 维持（`toolRegistry.test.ts` 绿）；`rg '@tauri-apps/api/core' src --glob '!*.test.*'` 只剩 `src/ipc/invoke.ts`；`Join.tsx` 207 行；短类名 87 个，棘轮生效；`kaifan.css` 14 行加 7 份 `styles/*.css`，产物字节相同；`account` 不 import `configuration`；`pnpm typecheck` 覆盖 `connect/`、`download/`；`pnpm test:unit` 66 个文件、722 个测试通过（P0 时 59 个、682 个）。**没做**：原计划里「`KaifanApp` 全部 state 并成一个 reducer」只做了叠放那一部分（理由见 PR-7.2c）；CSS 没按三类分（理由见 PR-7.3）。**没验证**：只在浏览器里用 uxaudit 假数据目检了叠放和接入，没在真机上点过；`@tauri-apps/api/event`、`window` 的调用没经过 `src/ipc`。实测见 09 · 9.5。
 
 ## 7.9 P8 持续治理（不结束）
 
 - 季度文档巡检（M14 保持 0 已知过期项）；决策变化写 ADR，被取代的 ADR 标状态。
-- S11 清单逐项消化：死代码（`request_diagnostics`、`configuration/preview.ts`）、未用依赖（`sonner`、四个 Tauri 插件）、official/partner 代码处置（Q4）、README 应用表补 ZCode/Cursor++。
+- S11 清单逐项消化：死代码（`request_diagnostics`；`configuration/preview.ts` 已在 PR-7.2b 删除）、未用依赖（`sonner`、四个 Tauri 插件）、official/partner 代码处置（Q4）、README 应用表补 ZCode/Cursor++。
 - 发布门禁补 clippy 与 Rust 测试（`release.yml` gate 步骤，小成本，见 Q9）。
 - Rust 1.94/1.95 双版本统一评估（跟进上游 MSRV 与交叉编译矩阵）。
 - `tools/station-connect-mock` 接进 nightly（Q6）或明确废弃。

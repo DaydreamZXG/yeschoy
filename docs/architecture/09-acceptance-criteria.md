@@ -30,7 +30,7 @@
 - **P3**：M5、M7、M11 达标；M6 的 activation 部分达标（`tool_activation.rs` 与 `configure.rs` 各 < 1500 生产行，全仓库最大文件归 P4）；`cargo test --lib exit_restore` 全绿。
 - **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal 格式仍可读（`.sealed` 格式没动，既有的旧格式测试保持绿，没有新建旧版本 fixture：真实旧版本落盘样本取不到，见 07 · PR-4.3）。
 - **P5**：M9 达标；三桥一致性契约测试进 CI；D9 代码已改，**关闭还要真实 Claude Desktop 的手工验证记录（macOS + Windows，08 · R3），这一条没有完成，所以 D9 不算关闭**；T8 脚本绿。
-- **P7**：`rg '@tauri-apps/api/core' src/kaifan` 为 0；`Join.tsx` < 500 行；短类名棘轮生效。
+- **P7**：`rg '@tauri-apps/api/core' src/kaifan --glob '!*.test.*'` 为 0（实际全前端非测试源码只剩 `src/ipc/invoke.ts`）；`Join.tsx` < 500 行；短类名棘轮生效；`pnpm typecheck` 覆盖 `connect/`、`download/`。
 - **每阶段**：挑 3 条用户路径手工 QA（uxaudit 场景 + 至少一条真机路径：接入、还原、更新）。
 
 ## 9.3 反指标（防止为指标而指标）
@@ -70,6 +70,12 @@ python3 scripts/ci/run-rust-tests.py                    # 名单与忽略集
 cargo test --lib ipc_contract                            # golden 对齐（P0 落地后）
 cargo test --lib tool_registry                           # 注册表快照（P1）
 pnpm exec vitest run src/configuration/toolRegistry.test.ts src/model-profiles/lookupVectors.test.ts src/workbench   # 前端对齐（P1）
+
+# P7：前端
+rg -l '@tauri-apps/api/core' src --glob '!*.test.*'     # 只剩 src/ipc/invoke.ts（P7 前 18 个文件）
+wc -l src/kaifan/Join.tsx                                # 207
+pnpm exec vitest run src/ipc src/importDirection.test.ts src/kaifan/cssClassNames.test.ts src/kaifan/overlay.test.ts   # P7 的四组守卫
+pnpm build:renderer && sha256sum dist/assets/*.css       # 前缀 da61b109…，拆分 CSS 前后相同
 ```
 
 <a id="p0-measurements"></a>
@@ -171,3 +177,24 @@ P3 之后补了后半段演练（07 · PR-3.5）：`configure.rs` 加 6 个测�
 **D9 的静态证据（不是真机验证）。** 本机装有 Claude Desktop 4.29.0。检索它的 `app.asar`，模型发现函数 `opn(baseUrl, bearer, authScheme, headers)` 对 `GET ${base}/v1/models?limit=1000` 的做法是：auth scheme 是 `x-api-key` 就发 `x-api-key`，否则发 `Authorization: Bearer <key>`，并带 `anthropic-version`；key 是 profile 里写的 `inferenceGatewayApiKey`，也就是我们写进去的本地令牌，scheme 默认 bearer。所以预期两种写法都过得了新的门。这是读代码的结论：**没有**在真机上接入、重启 Claude Desktop、看模型列表是否照常出现。万一 Desktop 发现模型时不带凭据，桥会记一行 `claude_bridge stage=model_discovery_unauthorized surface=desktop`，从 `~/.yeschoy/logs/yeschoy.log` 就能看出来。
 
 **没验证**：Claude Desktop 真机（macOS、Windows）；Windows 分支本机编译不了，要靠推送后 CI 的 Windows 任务；M15（CI 时长）要推送后才能测。P5 没改前端、`connect/` 和 deploy 脚本，前端测试、Python 单测没有重跑。
+
+<a id="p7-measurements"></a>
+
+### P7 之后（本机 macOS arm64）
+
+| # | 基线 | P7 后实测 | 怎么测的 |
+|---|---|---|---|
+| M3 | ≥ 8 处 | 维持 1 处强制（`toolRegistry.test.ts` 绿）。`Join` 拆开后，应用专属的分支（`cursorpp`、`workbuddy`）散在 `JoinNotes`、`JoinFooter`、`joinPricing` 里，仍是展示，不在强制范围 | `pnpm exec vitest run src/configuration/toolRegistry.test.ts` |
+| — | 直接 import `@tauri-apps/api/core` 的前端文件 | 18 → 1。非测试源码里只剩 `src/ipc/invoke.ts`，`src/kaifan/` 里 0 个；`ipc/boundary.test.ts` 守着，别处再碰、手拼 requestId、再抄 reasonCode 正则或对象谓词都会红 | 9.4 的 P7 第一条 |
+| — | `Join.tsx` | 1692 → 207 行；三个 hook 共 930 行，六个子组件最大 311 行 | `wc -l` |
+| — | `KaifanApp.tsx` | 775 → 735 行；`useState` 20 → 14，ref、effect 各 12 不变；叠放规矩在 `overlay.ts`（91 行），`overlay.test.ts` 12 条 | `rg -o 'useState[<(]' src/kaifan/KaifanApp.tsx \| wc -l` |
+| — | `kaifan.css` | 2899 → 14 行（只剩 `@import`）；`styles/*.css` 7 份共 2900 行；构建产物 `dist/assets/*.css` 与拆前逐字节相同 | `wc -l`、9.4 的 sha256 |
+| — | 全局短类名（≤ 3 字符） | 87 个（研究时估 88，postcss 实测 87），清单只减不增 | `cssClassNames.test.ts` |
+| — | `account/` → `configuration/` 的 import | 有 → 0；线路 ID 在 `account/lineId.ts`；死代码 `configuration/preview.ts` 已删 | `importDirection.test.ts` |
+| — | `pnpm typecheck` 覆盖范围 | 加上 `connect/`、`download/`，修了 9 处类型错误 | `pnpm typecheck` |
+
+同一次检查里的测试结果（P7 全部提交之后）：`pnpm typecheck` 通过；`pnpm test:unit` 66 个测试文件、722 个测试通过（P0 时 59 个、682 个）；`pnpm format:check` 只报 `src/installation/installerLocalization.test.ts`（`cb453d2` 上就不合格式，没碰）；`pnpm build:renderer` 通过；`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1038 个测试通过、4 个声明过的忽略（和 P5 之后一样，P7 没改 Rust）；`check_module_boundaries.py`：64 个模块、违规 0、层间环 0、层内环 2；`scripts/ci` 26 个 Python 单测通过。每个 P7 提交后各跑过自己那一部分，这是最后一遍全量复验。
+
+**变异验证**（改一处、跑测试、还原并确认 `git status` 干净）：`Join` 的 `choose` 去掉 `claim()`、`restart` 不按 `initialApp` 认领、短类名清单里加一个新类名、`styles/` 里多一个没被 import 的文件、领域文件夹里加一条 `import … kaifan`、`account` 里加一条 `import … configuration`、别处 import 原生 core、手拼 requestId、再抄 reasonCode 正则或对象谓词（`ipc/boundary.test.ts` 的三类）、`download/entry.ts` 里加一个类型错误、`overlay.ts` 里面板不收名片、连接不收接入、接好不清记号，每一种都让对应的守卫变红。
+
+**没验证**：真机上没点过新前端，只在浏览器里用 uxaudit 假数据目检了叠放（账本、公告、设置、名片、接入、连接站点的相互顶掉）和接入流程，页面无报错；手工 QA 的三条真机路径（接入、还原、更新）没做；M15 要推送后才能测。

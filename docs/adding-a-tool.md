@@ -43,12 +43,12 @@ OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI �
 - `configuration/activation.ts` 的 `ACTIVATION_TOOL_IDS`，以及 `activation.test.ts`。顺序要和 `TOOLS` 一样。
 - `workbench/appCatalog.ts`，图标放进 `assets/icons/`。应用名要和注册表的 `display_name` 一字不差。
 - 上面两条由 `configuration/toolRegistry.test.ts` 对着 `contracts/tool-registry.golden.json` 检查；`appCatalog.test.ts` 另外检查 `WORKBENCH_APPS` 和 `ACTIVATION_TOOL_IDS` 一致。
-- `kaifan/Join.tsx`（和 `Join.test.tsx`）、`kaifan/Reveal.tsx`、`kaifan/Settings.tsx`、`kaifan/cardInfo.ts`、`kaifan/undo.ts`（和 `undo.test.ts`）。
+- 接入面板：`kaifan/Join*.tsx`、`kaifan/join*.ts`（和 `Join.test.tsx`）；应用专属的分支在 `JoinNotes`、`JoinFooter`、`joinPricing`。另有 `kaifan/Reveal.tsx`、`kaifan/Settings.tsx`、`kaifan/cardInfo.ts`、`kaifan/undo.ts`（和 `undo.test.ts`）。
 - `configuration/connections.test.tsx`。
 - `dev/mockIpc.ts`：浏览器预览用的假数据。
 - `i18n/locales/zh.json` 和 `en.json`：两边的键必须一致。
 
-不用改：`configuration/preview.ts`。它的 `CONFIGURATION_TOOLS` 是早期的只读预览，界面已经不用，别的文件只从它引用线路类型。
+不用改：`account/lineId.ts`。它只持有线路 ID 的类型和判断，和具体应用无关。
 
 ## 官网和文档
 
