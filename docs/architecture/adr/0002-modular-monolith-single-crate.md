@@ -27,4 +27,8 @@
 
 ## 合规验证
 
-`check_module_boundaries.py` 违规数为 0（终态白名单矩阵）；[09](../09-acceptance-criteria.md) M4（跨目录环 0）达标；`build-local.mjs` dry-run 在 workspace 化后通过。
+`check_module_boundaries.py` 违规数为 0（终态白名单矩阵）；[09](../09-acceptance-criteria.md) M4（跨层环 0）达标；`build-local.mjs` dry-run 在 workspace 化后通过。
+
+## 补记（P2）
+
+决策第 1 条的「按 11 个域目录收拢」改为**目录暂不落地**：模块归层只记在 `scripts/ci/check_module_boundaries.py` 的 `LAYERS` 里，检查按层判定依赖方向，文件原地不动。理由：拆环要的是依赖方向，不是目录；搬目录会改动几乎所有文件的路径和 `crate::` 引用、打断 git blame、让在途分支大量冲突。真到 [06](../06-target-architecture.md) §6.13 的拆 crate 条件时再按层搬。分层本身也按实测做了修订（适配器在转发之上等），见 06 §6.2。维护者已确认这一取舍。

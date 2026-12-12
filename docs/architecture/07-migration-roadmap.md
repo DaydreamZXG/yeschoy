@@ -54,7 +54,7 @@
 | PR-2.2 | 反转 `model_catalog → connection_recovery`：目录刷新的编排进 activation 用例，recovery 只暴露 `apply_model_profiles` | 调用方向单一；刷新行为回归测试 | 未开始 |
 | PR-2.3 | `open_connection` 并入 activation；`native_shell`（→app）与 `ui_language`（→platform）分层，消掉 2 模块环 | 2 模块环消失 | 未开始 |
 | PR-2.4 | `src-tauri` workspace + `crates/yeschoy-proxy`；sha256 清单随迁；`ci.yml`/`wsl2-nightly.yml` clippy/build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用；`build-local.mjs` dry-run 冒烟 | `--locked --offline` 可构建；发布脚本路径未变；CI 分钟不显著上涨 | 未开始 |
-| PR-2.5 | `check_module_boundaries.py` 导入扫描 + 棘轮（违规数不增；终态矩阵进 6.2） | 脚本单测；矩阵文件与脚本绑定 | 未开始 |
+| PR-2.5 | `check_module_boundaries.py` 导入扫描 + 棘轮（违规数不增；终态矩阵进 6.2） | 脚本单测；矩阵文件与脚本绑定 | 已完成，最先做（守卫先行）。分层表、例外、棘轮名单都在脚本里，`run-rust-tests.py` 最先调用；13 个单测。落地时的状态：12 条违规点名、4 个层内环点名。分层按实测修订过，见 06 · 6.2。`module_graph.py` 改用同一套解析，旧版漏算了 `app_installation/mod.rs` 和嵌套 `use` 分组 |
 | PR-2.6 | （可选，单独排期）vendored proxy 从上游 `06082e18` 再同步到当前版 | 桥接 golden fixtures 前后对比有差异说明 | 未开始 |
 
 **阶段退出**：M4 达标（跨目录环 0；目录内环 ≤ 2 且白名单化）；基线 30 → 复测。

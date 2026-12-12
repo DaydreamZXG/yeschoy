@@ -1,0 +1,479 @@
+"""Rust 模块分层边界检查：生产代码里的 `crate::` 引用只许往下层走。
+
+分层见 docs/architecture/06-target-architecture.md 6.2。文件原地不动，分层先落在
+这张表里（搬目录会打断 git blame 和在途分支）；表和检查在同一个文件里，改分层就
+得改这个脚本，文档改了脚本没改的情况不会发生。
+
+规则：
+- 每个顶层模块（`src/<name>.rs` 或 `src/<name>/`）都要在 LAYERS 里登记；新模块
+  不登记、登记的模块已不存在，都失败。
+- 同层随便引用；跨层只能引用 ALLOWED 里列出的层。EXCEPTIONS 把一条跨层边限定到
+  具体路径前缀（例如转发只许碰 `account_v2::app_token`）。
+- KNOWN_VIOLATIONS 是迁移期的棘轮：现存违规逐条点名。新增的失败；已经修掉却还
+  留在名单里的也失败，名单只会变短。
+- 层内的模块环只许是 INTRA_LAYER_CYCLES 点名的那几个，同样双向核对。
+- ALLOWED 本身必须无环，所以违规清零之后层与层之间就不可能成环。
+
+只看生产代码：`#[cfg(test)]` 标注的条目、`tests.rs`、只在测试里编译的顶层模块都
+不算；注释和字符串里的 `crate::` 不算。口径基于词法，不做名字解析：
+`use crate::a; a::b()` 记作对 `a` 的引用。
+
+用法：python3 scripts/ci/check_module_boundaries.py [--json]
+"""
+
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src-tauri" / "src"
+
+# 由下往上。每层能依赖哪些层写在 ALLOWED 里，不靠这个顺序推断；顺序只用来排版。
+LAYERS = {
+    # 工具注册表：纯数据，不引用任何模块，谁都能用。
+    "registry": {"tool_registry"},
+    # 平台原语：HOME、数据目录、钥匙串、日志、界面语言、窗口外观、退出闸门。
+    "platform": {
+        "legacy",
+        "linux_renderer",
+        "logging",
+        "shutdown_coordinator",
+        "storage",
+        "ui_language",
+        "window_appearance",
+    },
+    "net": {"net_route"},
+    "catalog": {"model_catalog", "provider_presets", "tool_model_profile"},
+    # 原样拷贝的 CC Switch 代码（provider.rs 是它的数据结构，字段必须与上游一致）。
+    "proxy": {"provider", "proxy"},
+    "station": {
+        "account_finance",
+        "account_v2",
+        "connectivity",
+        "connectivity_core",
+        "oauth_pkce",
+        "probe_marks",
+        "request_diagnostics",
+        "service_catalog",
+        "service_catalog_core",
+        "station_connect",
+        "station_connect_exchange",
+        "station_connect_loopback",
+        "station_probe",
+        "station_trust",
+    },
+    # 钥匙串里的应用凭据。转发要读它，所以单独一层、在转发之下。
+    "credentials": {"tool_credentials"},
+    "bridges": {
+        "claude_bridge",
+        "cline_bridge",
+        "codex_bridge",
+        "codex_responses_bridge",
+        "hermes_bridge",
+        "local_bridge",
+        "openclaw_bridge",
+        "opencode_bridge",
+        "token_estimate",
+    },
+    # 适配器在转发之上：适配器负责起停自己的转发、把转发地址写进应用配置。
+    "tools": {
+        "config_reveal",
+        "desktop_app_discovery",
+        "desktop_app_discovery_core",
+        "manual_locations",
+        "shell_environment",
+        "tool_adapters",
+        "tool_discovery",
+        "tool_discovery_core",
+        "tool_discovery_v2",
+        "tool_selection_core",
+        "windows_cli_locations",
+    },
+    "recovery": {"connection_recovery"},
+    "install": {"app_installation"},
+    "activation": {
+        "claude_login_takeover",
+        "codex_history_takeover",
+        "exit_restore",
+        "open_connection",
+        "tool_activation",
+    },
+    # 组合根一侧：lib.rs/main.rs 不在表里，它们本来就依赖一切。
+    "app": {"app_update", "data_purge", "feedback", "native_shell", "update_channel"},
+}
+
+_BASE = {"registry", "platform"}
+ALLOWED = {
+    "registry": set(),
+    "platform": {"registry"},
+    "net": _BASE,
+    "catalog": _BASE | {"net"},
+    "proxy": set(),
+    "station": _BASE | {"net", "catalog"},
+    "credentials": _BASE,
+    "bridges": _BASE | {"net", "catalog", "proxy", "credentials"},
+    "tools": _BASE | {"net", "catalog", "credentials", "bridges"},
+    "recovery": _BASE | {"catalog", "credentials", "bridges", "tools"},
+    "install": _BASE | {"net", "catalog", "station", "credentials", "tools"},
+    "activation": _BASE
+    | {"net", "catalog", "station", "credentials", "bridges", "tools", "recovery", "install"},
+    "app": set(LAYERS) - {"app"},
+}
+
+# 跨层边只放行到这些路径前缀（层不在 ALLOWED 里也可以靠这里放行一部分）。
+EXCEPTIONS = {
+    # 转发给上游请求贴站点令牌；P5 收成 station::upstream_auth 窄接口。
+    ("bridges", "station"): ("account_v2::app_token",),
+    # 存下来的凭据只认合规的站点地址，和连接时同一条规则。
+    ("credentials", "station"): ("station_connect::connect_origin_is_acceptable",),
+}
+
+# 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加。
+KNOWN_VIOLATIONS = frozenset(
+    {
+        "account_finance -> tool_activation",
+        "app_installation -> tool_activation",
+        "codex_responses_bridge -> tool_adapters",
+        "legacy -> tool_adapters",
+        "legacy -> tool_credentials",
+        "local_bridge -> tool_adapters",
+        "model_catalog -> connection_recovery",
+        "model_catalog -> tool_adapters",
+        "provider_presets -> account_v2",
+        "storage -> tool_adapters",
+        "tool_discovery -> app_installation",
+        "ui_language -> native_shell",
+    }
+)
+
+# 允许存在的层内模块环（每项是环里全部模块）。
+INTRA_LAYER_CYCLES = frozenset(
+    {
+        frozenset({"account_v2", "station_connect", "station_connect_exchange", "station_probe", "station_trust"}),
+        frozenset(
+            {
+                "desktop_app_discovery",
+                "manual_locations",
+                "shell_environment",
+                "tool_adapters",
+                "tool_discovery",
+                "windows_cli_locations",
+            }
+        ),
+        frozenset({"model_catalog", "tool_model_profile"}),
+        frozenset({"open_connection", "tool_activation"}),
+    }
+)
+
+
+class BoundaryError(RuntimeError):
+    pass
+
+
+_TOKEN = re.compile(
+    r"""(?P<line>//[^\n]*)
+    |(?P<block>/\*)
+    |(?P<raw>(?<![\w])b?r(?P<hashes>\#*)")
+    |(?P<string>(?<![\w])b?")
+    |(?P<char>(?<![\w])b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])')
+    |(?P<other>[^/"'br]+|.)""",
+    re.S | re.X,
+)
+_STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+
+
+def _keep_lines(text: str) -> str:
+    return "\n" * text.count("\n")
+
+
+def blank(src: str) -> str:
+    """去掉注释和字符串/字符字面量，只留换行（行号不变）。"""
+    out, i, n = [], 0, len(src)
+    while i < n:
+        m = _TOKEN.match(src, i)
+        kind = m.lastgroup if m.lastgroup != "hashes" else "raw"
+        if kind == "line":
+            i = m.end()
+        elif kind == "block":
+            depth, j = 1, m.end()
+            while j < n and depth:
+                if src.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif src.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(_keep_lines(src[i:j]))
+            i = j
+        elif m.group("raw") is not None:
+            close = src.find('"' + m.group("hashes"), m.end())
+            j = n if close < 0 else close + 1 + len(m.group("hashes"))
+            out.append('""' + _keep_lines(src[i:j]))
+            i = j
+        elif kind == "string":
+            body = _STRING_BODY.match(src, m.end())
+            j = body.end() if body else n
+            out.append('""' + _keep_lines(src[i:j]))
+            i = j
+        elif kind == "char":
+            out.append("' '")
+            i = m.end()
+        else:
+            out.append(m.group())
+            i = m.end()
+    return "".join(out)
+
+
+_CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
+
+
+def production(text: str) -> str:
+    """去掉 `#[cfg(test)]` 标注的条目（已经过 blank）。"""
+    out, i = [], 0
+    for m in _CFG_TEST.finditer(text):
+        if m.start() < i:
+            continue
+        out.append(text[i : m.start()])
+        j = m.end()
+        semicolon, brace = text.find(";", j), text.find("{", j)
+        if brace < 0 or (0 <= semicolon < brace):
+            end = len(text) if semicolon < 0 else semicolon + 1
+        else:
+            depth, end = 0, brace
+            while end < len(text):
+                if text[end] == "{":
+                    depth += 1
+                elif text[end] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end += 1
+                        break
+                end += 1
+        out.append(_keep_lines(text[m.start() : end]))
+        i = end
+    out.append(text[i:])
+    return "".join(out)
+
+
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SPACE = re.compile(r"\s*")
+
+
+def _use_tree(text: str, i: int) -> tuple[list[list[str]], int]:
+    segments: list[str] = []
+    while True:
+        i = _SPACE.match(text, i).end()
+        if i < len(text) and text[i] == "{":
+            i += 1
+            paths: list[list[str]] = []
+            while True:
+                i = _SPACE.match(text, i).end()
+                if i >= len(text) or text[i] == "}":
+                    return paths, i + 1
+                inner, i = _use_tree(text, i)
+                paths += [segments + [s for s in path if s != "self"] for path in inner]
+                while i < len(text) and text[i] not in ",}":
+                    i += 1  # `as alias`
+                if i < len(text) and text[i] == ",":
+                    i += 1
+        if i < len(text) and text[i] == "*":
+            return [segments], i + 1
+        ident = _IDENT.match(text, i)
+        if not ident:
+            return [segments], i
+        segments.append(ident.group())
+        i = _SPACE.match(text, ident.end()).end()
+        if not text.startswith("::", i):
+            return [segments], i
+        i += 2
+
+
+_CRATE = re.compile(r"(?<![\w$])crate::")
+
+
+def crate_paths(text: str) -> list[tuple[int, str]]:
+    """`crate::` 之后的每条路径（展开 `{}` 分组），带行号。"""
+    found = []
+    for m in _CRATE.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        paths, _ = _use_tree(text, m.end())
+        found += [(line, "::".join(p)) for p in paths if p]
+    return found
+
+
+_MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+_PATH_MOUNT = re.compile(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;')
+
+
+def top_modules(lib_rs: str) -> tuple[set[str], set[str]]:
+    """lib.rs 声明的顶层模块，以及其中只在测试里编译的。"""
+    modules, test_only = set(), set()
+    for attrs, name in _MOD.findall(blank(lib_rs)):
+        modules.add(name)
+        if _CFG_TEST.search(attrs):
+            test_only.add(name)
+    return modules, test_only
+
+
+def collect(src: Path) -> tuple[dict[str, list[tuple[str, int, str]]], set[str]]:
+    """每个顶层模块的生产代码引用：模块 -> [(文件, 行, 路径)]。"""
+    modules, test_only = top_modules((src / "lib.rs").read_text(encoding="utf-8"))
+    files = {
+        p.relative_to(src).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(src.rglob("*.rs"))
+    }
+    owner = {}
+    for rel in files:
+        head = rel.split("/", 1)[0]
+        owner[rel] = head[:-3] if head.endswith(".rs") else head
+    for rel, text in files.items():
+        for target in _PATH_MOUNT.findall(text):
+            mounted = (Path(rel).parent / target).as_posix()
+            if mounted in owner:
+                owner[mounted] = owner[rel]
+    refs: dict[str, list[tuple[str, int, str]]] = {m: [] for m in modules - test_only}
+    for rel, text in files.items():
+        module = owner[rel]
+        if module not in refs or rel.endswith("/tests.rs"):
+            continue
+        for line, path in crate_paths(production(blank(text))):
+            target = path.split("::", 1)[0]
+            if target in modules and target != module:
+                refs[module].append((rel, line, path))
+    return refs, modules - test_only
+
+
+def layer_of() -> dict[str, str]:
+    owners: dict[str, str] = {}
+    for layer, members in LAYERS.items():
+        for module in members:
+            if module in owners:
+                raise BoundaryError(f"{module} is listed in two layers")
+            owners[module] = layer
+    return owners
+
+
+def permitted(source_layer: str, target_layer: str, path: str) -> bool:
+    if source_layer == target_layer or target_layer in ALLOWED[source_layer]:
+        return True
+    prefixes = EXCEPTIONS.get((source_layer, target_layer), ())
+    return any(path == p or path.startswith(p + "::") for p in prefixes)
+
+
+def _cycles(edges: dict[str, set[str]]) -> list[tuple[str, ...]]:
+    index, low, stack, on, found, counter = {}, {}, [], set(), [], [0]
+
+    def visit(node: str) -> None:
+        index[node] = low[node] = counter[0]
+        counter[0] += 1
+        stack.append(node)
+        on.add(node)
+        for nxt in sorted(edges.get(node, ())):
+            if nxt not in index:
+                visit(nxt)
+                low[node] = min(low[node], low[nxt])
+            elif nxt in on:
+                low[node] = min(low[node], index[nxt])
+        if low[node] == index[node]:
+            component = []
+            while True:
+                top = stack.pop()
+                on.discard(top)
+                component.append(top)
+                if top == node:
+                    break
+            if len(component) > 1:
+                found.append(tuple(sorted(component)))
+
+    sys.setrecursionlimit(max(1000, 10 * len(edges)))
+    for node in sorted(edges):
+        if node not in index:
+            visit(node)
+    return sorted(found, key=lambda c: (-len(c), c))
+
+
+def analyse(refs: dict[str, list[tuple[str, int, str]]], modules: set[str]) -> dict:
+    owners = layer_of()
+    unmapped = sorted(modules - set(owners))
+    missing = sorted(set(owners) - modules)
+    violations: dict[str, list[str]] = {}
+    module_edges: dict[str, set[str]] = {m: set() for m in modules}
+    layer_edges: dict[str, set[str]] = {layer: set() for layer in LAYERS}
+    for module, items in refs.items():
+        if module not in owners:
+            continue
+        for rel, line, path in items:
+            target = path.split("::", 1)[0]
+            if target not in owners:
+                continue
+            module_edges[module].add(target)
+            source_layer, target_layer = owners[module], owners[target]
+            if source_layer != target_layer:
+                layer_edges[source_layer].add(target_layer)
+            if not permitted(source_layer, target_layer, path):
+                violations.setdefault(f"{module} -> {target}", []).append(f"{rel}:{line} crate::{path}")
+    intra = {
+        m: {t for t in targets if owners.get(t) == owners.get(m)}
+        for m, targets in module_edges.items()
+    }
+    return {
+        "modules": len(modules),
+        "unmapped": unmapped,
+        "missing": missing,
+        "violations": violations,
+        "layer_cycles": _cycles(layer_edges),
+        "module_cycles": _cycles(module_edges),
+        "intra_layer_cycles": _cycles(intra),
+    }
+
+
+def problems(report: dict, known=None, cycles=None) -> list[str]:
+    known = KNOWN_VIOLATIONS if known is None else known
+    cycles = INTRA_LAYER_CYCLES if cycles is None else cycles
+    found = []
+    if report["unmapped"]:
+        found.append(f"Modules missing from LAYERS: {report['unmapped']}")
+    if report["missing"]:
+        found.append(f"LAYERS lists modules that no longer exist: {report['missing']}")
+    new = sorted(set(report["violations"]) - known)
+    for key in new:
+        found.append(f"New boundary violation {key}: " + "; ".join(report["violations"][key][:3]))
+    stale = sorted(known - set(report["violations"]))
+    if stale:
+        found.append(f"Fixed violations still listed in KNOWN_VIOLATIONS (remove them): {stale}")
+    actual = {frozenset(c) for c in report["intra_layer_cycles"]}
+    for cycle in sorted(actual - cycles, key=sorted):
+        found.append(f"New intra-layer cycle: {sorted(cycle)}")
+    for cycle in sorted(cycles - actual, key=sorted):
+        found.append(f"Intra-layer cycle no longer exists (remove it): {sorted(cycle)}")
+    return found
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+    try:
+        report = analyse(*collect(SRC))
+        errors = problems(report)
+    except (BoundaryError, OSError) as error:
+        print(f"Module boundary check failed: {error}", file=sys.stderr)
+        return 1
+    if "--json" in argv:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"modules={report['modules']} violations={len(report['violations'])} "
+            f"layer_cycles={len(report['layer_cycles'])} "
+            f"largest_module_cycle={len(report['module_cycles'][0]) if report['module_cycles'] else 0} "
+            f"intra_layer_cycles={len(report['intra_layer_cycles'])}"
+        )
+    for error in errors:
+        print(error, file=sys.stderr)
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

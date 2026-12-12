@@ -39,26 +39,40 @@ src-tauri/
     lib.rs / main.rs    # 不变
 ```
 
-**依赖白名单**（crate 内 `use crate::…` 的允许方向；「✓」表示允许）：
+**依赖白名单**（P2 起以 `scripts/ci/check_module_boundaries.py` 里的 `LAYERS`、`ALLOWED`、`EXCEPTIONS` 为准，下表是它的摘要；层由下往上排）：
 
-| ↓ 依赖 \ 被依赖 → | platform | net | catalog | tools | recovery | station | bridges | install |
-|---|---|---|---|---|---|---|---|---|
-| net | ✓ | | | | | | | |
-| catalog | ✓ | ✓ | | | | | | |
-| tools | ✓ | | ✓ | | | | | |
-| recovery | ✓ | | | ✓（仅注册表与 Ownership 数据） | | | | |
-| station | ✓ | ✓ | ✓ | | | | | |
-| bridges | ✓ | ✓ | | ✓ | | 仅 `upstream_auth`（唯一例外，见 6.8） | | |
-| activation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| install | ✓ | ✓ | ✓ | ✓ | | | | |
-| ipc / app | 依赖所有层；没有任何模块依赖它们 | | | | | | | | |
+| 层 | 可以依赖 |
+|---|---|
+| registry（`tool_registry`） | 无 |
+| platform | registry |
+| net | registry、platform |
+| catalog | registry、platform、net |
+| proxy（vendored） | 无（P2 拆成独立 crate） |
+| station | registry、platform、net、catalog |
+| credentials（`tool_credentials`） | registry、platform；station 只许 `station_connect::connect_origin_is_acceptable` |
+| bridges | registry、platform、net、catalog、proxy、credentials；station 只许 `account_v2::app_token`（唯一例外，见 6.8） |
+| tools | registry、platform、net、catalog、credentials、bridges |
+| recovery | registry、platform、catalog、credentials、bridges、tools |
+| install | registry、platform、net、catalog、station、credentials、tools |
+| activation | 除 app 以外的所有层 |
+| app | 所有层；`lib.rs`、`main.rs` 是组合根，不在表里 |
+
+**P2 实测后对研究阶段草案的修订**（证据是逐条引用统计，脚本可复现）：
+
+- **适配器在转发之上，不是反过来。** 草案让 bridges 依赖 tools、禁止 tools 依赖 bridges。代码正好相反：适配器负责起停自己的转发、把转发地址写进应用配置，`tool_adapters → *_bridge` 有 29 处引用；反方向只有 3 处（`local_bridge` 用 `AdapterFailure`、`codex_responses_bridge` 用 `CodexTransport`）。照草案拆，要先把转发的起停搬出适配器，那是 P3 的 PR-3.3；照实际方向拆，只需挪走这 3 处。
+- **凭据单独一层，在转发之下。** 转发要读 `ToolCredential`，而凭据只依赖钥匙串和站点地址规则。
+- **注册表单独一层，谁都能用。** 草案只给 recovery 开了口子；实际上 station 的登出清理、activation、`exit_restore` 都在读它，而它不引用任何模块。
+- **几个模块的归属按实际用途改了**：`shutdown_coordinator` 归 platform（不依赖任何模块，是全进程的退出闸门，station 和 activation 都要问它）；`exit_restore` 归 activation（只依赖注册表，被接入流程调用）；`shell_environment` 归 tools（只有适配器和发现在用，而且它要知道各应用的环境变量名）；`connectivity(+_core)` 归 station（它读账户状态）。
+- **转发和还原可以依赖 catalog**：转发要按型号档案改写请求，还原要认出我们写过的厂商地址。**install 可以依赖 station**：装应用前要校验登录会话。
 
 说明：
 
-- **唯一例外**：`bridges → station::upstream_auth`（即今天的 `account_v2::app_token::attach`，`opencode_bridge.rs:143`、`claude_bridge.rs:532`、`claude_chat_bridge.rs:101`、`codex_responses_bridge.rs:347` 都在调）。P5 先用窄接口包住，P6 才移除这个例外。
-- **禁边举例**（今天都存在，拆完后消失）：`tools → station`、`tools → activation`、`recovery → activation`、`bridges → tools::adapters`（只允许用注册表数据，不允许调适配器内部）。
-- `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 `platform/`，`native_shell` 归 `app/`。
-- `open_connection` 并入 `activation/`（它和 `tool_activation` 互相调用，本就是一个域）。
+- **唯一例外**：`bridges → station::upstream_auth`（即今天的 `account_v2::app_token`，`opencode_bridge.rs:143`、`claude_bridge.rs:532`、`claude_chat_bridge.rs:101`、`codex_responses_bridge.rs:347` 都在调）。P5 先用窄接口包住，P6 才移除这个例外。
+- **禁边举例**（研究时都存在）：platform → tools（`legacy`、`storage` 借用 `tool_adapters::user_home`）、station → activation（`account_finance` 借用 `tool_for_token_name`）、catalog → recovery（`model_catalog` 直接调还原）、bridges → tools 的适配器内部。
+- `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 platform，`native_shell` 归 app。
+- `open_connection` 和 `tool_activation` 同在 activation 层，互相调用是层内环，在脚本里白名单化，不合并文件（合并会让最大的文件更大）。
+
+**目录暂不落地。** P2 决定文件原地不动：模块归层只记在检查脚本里，按层检查依赖方向。搬目录会改动几乎所有文件的路径和 `crate::` 引用、打断 git blame、让在途分支大量冲突，而拆环要的只是依赖方向。真要拆 crate（6.13 的触发条件）时再按层搬。下表是研究阶段的去处草案，和脚本有出入时以脚本为准。
 
 **现模块 → 去处**（提案；阶段内可微调，但 11 个顶层域不变）：
 
@@ -76,7 +90,7 @@ src-tauri/
 | 各模块里的 `#[tauri::command]` | `ipc/` 薄包装，调领域函数 |
 | `shutdown_coordinator`、`exit_restore`、`data_purge`、`app_update`、`native_shell`、`feedback`（处理器）、`update_channel` | `app/` |
 
-**守卫**：新增 `scripts/ci/check_module_boundaries.py`（约 100 行，随 `run-rust-tests.py` 一起跑）：解析 `src/` 下每个文件的 `use crate::…`，按上面的矩阵判定；迁移期以「违规数不增」为棘轮，终态为白名单。矩阵与脚本同处一个文件，改动矩阵必须改脚本（防手改文档不改守卫）。
+**守卫**：`scripts/ci/check_module_boundaries.py`（P2 落地，`run-rust-tests.py` 最先调用它，不用编译、不到一秒）。它解析 `src-tauri/src` 下每个文件生产代码里的 `crate::` 引用（展开嵌套的 `use` 分组，注释、字符串和 `#[cfg(test)]` 条目不算），按上表判定。迁移期的棘轮是 `KNOWN_VIOLATIONS`：现存违规逐条点名，新增的失败，修掉了还留在名单里的也失败；层内环同样逐个点名（`INTRA_LAYER_CYCLES`）。新顶层模块不登记归属也失败。分层表和检查在同一个文件里，改分层必须改脚本。
 
 ## 6.3 工具注册表
 

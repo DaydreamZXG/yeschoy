@@ -15,7 +15,9 @@
 """
 import json
 import os
+from pathlib import Path
 import re
+import runpy
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "src-tauri", "src")
@@ -23,7 +25,8 @@ ROOT = os.path.normpath(ROOT)
 if "--src" in sys.argv:
     ROOT = os.path.abspath(sys.argv[sys.argv.index("--src") + 1])
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "contracts", "tool-registry.golden.json")
-TEST_MOD = re.compile(r"^#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))?\s+)?mod tests", re.M)
+CHECKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "ci", "check_module_boundaries.py")
+TEST_MOD = re.compile(r"^#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))?\s+)?mod tests\s*\{", re.M)
 PATH_MOUNT = re.compile(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;')
 
 
@@ -70,14 +73,10 @@ def main():
         prod = src[: m.start()] if m else src
         sizes[rel] = (src.count("\n"), prod.count("\n"))
         mods.setdefault(top, []).append(prod)
-    names = set(mods)
-    edges = {m: set() for m in names}
-    for m, srcs in mods.items():
-        for s in srcs:
-            refs = re.findall(r"crate::(\w+)", s)
-            for grp in re.findall(r"crate::\{([^}]*)\}", s):
-                refs += re.findall(r"\b(\w+)\b", grp)
-            edges[m].update(r for r in refs if r in names and r != m)
+    boundaries = runpy.run_path(CHECKER)
+    refs, names = boundaries["collect"](Path(ROOT))
+    edges = {m: {path.split("::", 1)[0] for _, _, path in refs[m]} for m in names}
+    layering = boundaries["analyse"](refs, names)
     sys.setrecursionlimit(10000)
     index, low, stack, on, sccs, counter = {}, {}, [], set(), [], [0]
 
@@ -119,6 +118,9 @@ def main():
         "edges": sum(len(e) for e in edges.values()),
         "largest_cycle": len(cycles[0]) if cycles else 0,
         "cycles": cycles,
+        "layer_cycles": layering["layer_cycles"],
+        "layer_violations": len(layering["violations"]),
+        "intra_layer_cycles": layering["intra_layer_cycles"],
         "fan_in_top": sorted(fan_in.items(), key=lambda x: -x[1])[:12],
         "fan_out_top": sorted(((m, len(e)) for m, e in edges.items()), key=lambda x: -x[1])[:12],
         "lines_total": total,
@@ -134,6 +136,12 @@ def main():
     print(f"modules={report['modules']} edges={report['edges']} largest_cycle={report['largest_cycle']}")
     for c in cycles:
         print(f"cycle({len(c)}): {' '.join(c)}")
+    print(
+        f"layers: violations={report['layer_violations']} layer_cycles={len(report['layer_cycles'])} "
+        f"intra_layer_cycles={len(report['intra_layer_cycles'])}"
+    )
+    for c in report["layer_cycles"]:
+        print(f"layer_cycle({len(c)}): {' '.join(c)}")
     print("fan_in:", report["fan_in_top"])
     print("fan_out:", report["fan_out_top"])
     print(f"lines total={total} production={prod} vendored_proxy={vendored}")

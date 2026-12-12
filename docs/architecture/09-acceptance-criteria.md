@@ -9,7 +9,7 @@
 | M1 | 新增一个工具，Rust 侧适配器之外必改的文件数 | 12（ZCode，[02 · 2.8](02-core-flows-and-dependencies.md#tool-change-surface)） | ≤ 1（registry） | P1 | 下一个真实工具接入时，对照 02 · 2.8 的 ZCode 清单逐项打勾 |
 | M2 | 完整 13 项工具列表的手写副本 | 6 | 0 | P1 | `rg '&str; 13]' src-tauri/src` 无结果；列表全部派生 |
 | M3 | 前端工具知识散布点 | ≥ 8 处（activation、appCatalog、joinOutcome、cardInfo、undo、Join、Reveal、mockIpc） | golden 对齐测试 1 处强制，其余只做展示 | P1 | vitest golden 对齐测试绿；`rg` 抽查 |
-| M4 | 跨顶层目录的依赖环 | 30 个模块一个大环 | 0（目录内白名单 ≤ 2 环） | P2 | `python3 docs/architecture/tools/module_graph.py --json`（按目录口径读 `cycles`） |
+| M4 | 跨层的依赖环（P2 起按检查脚本的 `LAYERS` 归层，不按目录） | 30 个模块一个大环 | 0（层内环白名单 ≤ 2） | P2 | `python3 scripts/ci/check_module_boundaries.py`（`layer_cycles`、`intra_layer_cycles`）；`module_graph.py` 同样输出 |
 | M5 | `configure_desktop_tool_v2` 生产行数 | 929 | < 150 | P3 | `awk '/^pub async fn configure_desktop_tool_v2/,/^}$/' src-tauri/src/activation/*.rs \| wc -l` |
 | M6 | 最大单文件生产行数 | `tool_activation.rs` 3894 | 单文件 < 1500 | P3/P4 | `module_graph.py` 的 `largest_files` |
 | M7 | `delete_created_tokens` 调用点 | 22 | 1（mint 步骤的 undo） | P3 | `rg -c 'delete_created_tokens' src-tauri/src` |
@@ -26,7 +26,7 @@
 
 - **P0**：M10 = 0/0；M12 = 0；D1–D8、D11、D12 关闭；基线列全部有实测值。
 - **P1**：M2 = 0；M3 对齐测试绿；M1 的清单类子项（六列表、bundle id、token_code）清零。
-- **P2**：M4 达标（跨目录环 0）；`--locked --offline` 冒烟通过；M15 达标。
+- **P2**：M4 达标（跨层环 0）；`--locked --offline` 冒烟通过；M15 达标。
 - **P3**：M5、M6、M7、M11（G1–G6 部分）达标；`cargo test --lib exit_restore` 全绿。
 - **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal fixture 仍可还原。
 - **P5**：M9 = 1；D9 关闭（含真实 Claude Desktop 手工验证记录）；T8 脚本绿。
@@ -44,8 +44,9 @@
 
 ```bash
 # M4 / M6 的模块与规模度量
+python3 scripts/ci/check_module_boundaries.py            # 分层违规、层间环、层内环（CI 同款）
 python3 docs/architecture/tools/module_graph.py          # 人读
-python3 docs/architecture/tools/module_graph.py --json   # 机器读（cycles / largest_files）
+python3 docs/architecture/tools/module_graph.py --json   # 机器读（cycles / layer_cycles / largest_files）
 
 # M7 / M8 / M2 的漂移计数
 rg -c 'delete_created_tokens' src-tauri/src

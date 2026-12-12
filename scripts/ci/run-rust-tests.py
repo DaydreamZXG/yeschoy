@@ -180,6 +180,10 @@ def verify_test_summary(output: str, expected_count: int, ignored_count: int) ->
 
 
 def verify(root: Path = ROOT) -> int:
+    # 分层边界检查不用编译、不到一秒，放在最前面：违规时不必先等一轮编译。
+    run_command(
+        [sys.executable, "scripts/ci/check_module_boundaries.py"], root, timeout=120
+    )
     artifacts = run_command(
         [
             "cargo",
