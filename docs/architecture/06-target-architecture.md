@@ -4,7 +4,7 @@
 
 ## 6.1 方案与论证
 
-**单 crate 模块化单体，以工具注册表为脊柱；接入编排改为「显式计划 + 补偿步骤」；还原规则跟着适配器走（所有权即数据）；本地转发共用一条请求管线；IPC 与工具清单用 golden 文件钉住；vendored proxy 拆成唯一一个新 crate。**
+**单 crate 模块化单体，以工具注册表为脊柱；接入编排改为「显式计划 + 补偿步骤」；还原规则跟着适配器走（所有权即数据）；本地转发共用一条请求管线；IPC 与工具清单用 golden 文件钉住；vendored proxy 拆成唯一一个新 crate（P2 实测后推迟，见 6.12）。**
 
 对照 [03](03-problems-and-tech-debt.md) 的三条根因：
 
@@ -20,10 +20,10 @@
 
 ```
 src-tauri/
-  Cargo.toml            # 定义 workspace：members = [".", "crates/yeschoy-proxy"]
-  Cargo.lock            # 位置不变（workspace 根在 src-tauri），发布门禁不用改
+  Cargo.toml            # 原计划在这里定义 workspace（PR-2.4 推迟，见 6.12）
+  Cargo.lock            # 位置不变
   crates/
-    yeschoy-proxy/      # vendored 协议转换，唯一的新 crate（见 6.12）
+    yeschoy-proxy/      # 原计划的 vendored 协议转换 crate；推迟，今天仍在 src/proxy/
   src/
     platform/           # 平台原语：只依赖标准库和外部 crate
     net/                # 线路与 HTTP
@@ -47,7 +47,7 @@ src-tauri/
 | platform | registry |
 | net | registry、platform |
 | catalog | registry、platform、net |
-| proxy（vendored） | 无（P2 拆成独立 crate） |
+| proxy（vendored，`proxy`、`provider`） | 无；只有两个桥接文件可以引用（测试守着）。拆 crate 推迟，见 6.12 |
 | station | registry、platform、net、catalog |
 | credentials（`tool_credentials`） | registry、platform；station 只许 `station_origin::connect_origin_is_acceptable` |
 | bridges | registry、platform、net、catalog、proxy、credentials；station 只许 `account_v2::app_token`（唯一例外，见 6.8） |
@@ -306,8 +306,8 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 | `run-rust-tests.py` 按完整模块路径点名测试 | 改按**唯一测试函数名**点名（脚本断言名单内无重名）；模块怎么搬都不红 CI | P0（PR-0.5） |
 | `exit_restore.rs` G1–G5（含 8 文件逐字节相等的源码断言） | 计划结构断言（6.5 的三条）+ FakeAdapter 端到端：假适配器记录调用序列，断言退出路径调了 `restore`、更新路径只调 `drain` 不调 `restore` | P3（PR-3.4） |
 | `terminal_launch.rs` G6（函数相邻性断言） | 行为测试：`Script` 假 CLI 跑真实启动路径，断言命令行内容 | P3 |
-| `proxy::tests::vendored_files_are_unmodified`（sha256 清单） | **保留**，随文件搬进 `yeschoy-proxy` crate，由脚本的第二个 cargo 调用执行 | P2 |
-| `only_the_bridges_reach_into_the_vendored_code` | crate 私有性 + 导入扫描（bridges 之外不得 `use yeschoy_proxy`） | P2 |
+| `proxy::tests::vendored_files_are_unmodified`（sha256 清单） | **保留**原样，留在 `src/proxy/mod.rs`（crate 拆分推迟） | — |
+| `only_the_bridges_reach_into_the_vendored_code` | **保留**原样。即使将来拆 crate，编译器也只管得到 crate 级的依赖，「只许两个文件」仍要靠它 | — |
 | `contracts/desktop-bootstrap/*.json` 的 `include_str!` fixtures | 保留原样（路径不动） | — |
 
 - 新增：`check_module_boundaries.py`（6.2）；`prepare 写 ⊆ Ownership` 守卫（6.6）；golden 对齐三件套（工具清单 6.3、IPC 命令 6.9、mockIpc）。
@@ -315,6 +315,8 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 - CI 接线：python 守卫随 `run-rust-tests.py` 跑（ubuntu 也跑，原生 job 不加分钟）。
 
 ## 6.12 vendored proxy 的 crate 化与再同步
+
+**P2 结论：推迟拆 crate。** 桥接要用的 4 个上游入口是 `pub(crate)`，拆出去得在新 crate 里自写一层门面；要守的两条规矩已经有测试；CI 和发布路径的改动本机验证不了。依据和重新评估的时机见 [ADR-0002](adr/0002-modular-monolith-single-crate.md) 的补记。下面前三条是重新启动时的做法，届时再加一条：新 crate 里放一个我们自己的门面文件，把这 4 个入口转成 `pub`。
 
 - **workspace 定义在 `src-tauri/Cargo.toml`**：`members = [".", "crates/yeschoy-proxy"]`。`Cargo.lock` 留在 `src-tauri/`，发布门禁「检查 `src-tauri/Cargo.lock` 里 `yeschoy-desktop` 的版本」不用改；`build-local.mjs` 和交叉编译脚本传的 `--manifest-path src-tauri/Cargo.toml` 不用改。刻意**不**把 workspace 放仓库根（那会移动 lock 文件、牵动所有脚本）。
 - crate 内：vendored 文件 + `VENDOR.md` + sha256 清单测试；对外只暴露桥接需要的最小 API。

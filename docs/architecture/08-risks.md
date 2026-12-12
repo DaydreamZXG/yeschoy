@@ -28,7 +28,7 @@
 | R3 | 安全 | `/v1/models` 加鉴权（D9）可能挡住 Claude Desktop 的正常流程 | 中：桌面版打不开模型列表 | PR-5.2 先在真实接入的 Claude Desktop（macOS + Windows）手工验证再合并 | P5 |
 | R4 | 兼容 | journal 多文件条目（PR-4.3）写坏版本兼容 | 高：还原失败 | 新版本号 + 旧读取路径保留 + 用真实旧格式样本做 fixture；灰度观察一个版本后再删旧路径 | P4 |
 | R5 | 迁移 | P3 计划/补偿重构引入顺序回归 | 高：半截接入、令牌泄漏 | 三段式 PR；每段特征测试先行；G1–G5 文本守卫最后删；FakeTokens + Script 假 CLI 端到端演练成功与失败两条路 | P3 |
-| R6 | 构建 | workspace 化牵动 CI/发布脚本（clippy 需要 `--workspace`；proxy 测试需要第二个 cargo 调用；lock 文件位置） | 中：CI 红或漏跑 | PR-2.4 一个 PR 内同步改 `ci.yml`、`wsl2-nightly.yml`、`run-rust-tests.py` 及其单测；`build-local.mjs` dry-run 冒烟；lock 留在 `src-tauri/`（06 · 6.12 的刻意选择） | P2 |
+| R6 | 构建 | workspace 化牵动 CI/发布脚本（clippy 需要 `--workspace`；proxy 测试需要第二个 cargo 调用；lock 文件位置） | 中：CI 红或漏跑 | PR-2.4 一个 PR 内同步改 `ci.yml`、`wsl2-nightly.yml`、`run-rust-tests.py` 及其单测；`build-local.mjs` dry-run 冒烟；lock 留在 `src-tauri/`（06 · 6.12 的刻意选择） | P2（PR-2.4 推迟，暂不适用） |
 | R7 | 构建 | `--locked --offline` 被新依赖破坏 | 中：社区构建失败 | 不新增任何 registry 依赖；proxy crate 是 path 依赖 | P2 |
 | R8 | 迁移 | 模块搬家破坏被 `include_str!`/`CARGO_MANIFEST_DIR` 引用的路径（`contracts/`、`src/account/fixtures/`） | 中：测试编译失败 | 这些路径不挪（06 · 6.11）；搬家 PR 必须全绿才合并 | P2–P5 |
 | R9 | 流程 | 文本守卫删早了（替代测试没跟上） | 高：失去安全不变量保护 | 「先加新的、再删旧的」硬顺序；新旧并存期间双断言 | P3/P4 |

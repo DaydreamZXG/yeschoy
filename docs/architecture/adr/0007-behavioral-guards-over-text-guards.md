@@ -13,7 +13,7 @@
 1. 顺序永远是「先加行为/结构测试进 CI，后删文本守卫」，不允许空窗（[06](../06-target-architecture.md) §6.11）。
 2. `run-rust-tests.py` 改按唯一测试函数名点名（P0，PR-0.5）；名单内重名即失败。
 3. 事务顺序类守卫（G1–G5）→ 计划结构断言 + FakeAdapter 调用序列断言（P3）；启动命令行类（G6）→ `Script` 假 CLI 行为测试（P3）。
-4. **保留**的文本类守卫：vendored proxy 的 sha256 清单（它守的就是字节，随 PR-2.4 搬进 proxy crate）；`contracts/` 的 `include_str!` fixtures。
+4. **保留**的文本类守卫：vendored proxy 的 sha256 清单（它守的就是字节；PR-2.4 推迟，留在 `src/proxy/mod.rs`）；`contracts/` 的 `include_str!` fixtures。
 5. 新增结构守卫：导入扫描（ADR-0002 的边界矩阵）、`prepare ⊆ ownership`（ADR-0005）、golden 对齐（ADR-0003/0004）。
 
 ## 理由

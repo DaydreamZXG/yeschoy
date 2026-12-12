@@ -97,3 +97,18 @@ pnpm exec vitest run src/configuration/toolRegistry.test.ts src/model-profiles/l
 | — | slug 字面量（生产代码） | 644 → 428。降得多的：`tool_activation.rs` 195 → 117、`tool_adapters/mod.rs` 53 → 3、`open_connection.rs` 52 → 26、`tool_credentials.rs` 23 → 7、`lib.rs` 16 → 8、`desktop_lifecycle.rs` 11 → 3、`exit_restore.rs` 与 `account_v2.rs` 各 13 → 0；新增 `tool_registry.rs` 19。没动的：`app_installation/catalog.rs` 49、`desktop_app_discovery.rs` 40、`manual_locations.rs` 13、`app_installation/cli.rs` 14 等。`tool_activation.rs` 的 117 里有 13 个在只给测试用的 `token_name` 里 | `module_graph.py` 的 `tool_literals`；基线用 `git archive cb453d2` 的源码加 `--src` 测 |
 
 同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 999 个测试通过、4 个声明过的忽略；`pnpm typecheck` 通过；`pnpm test:unit` 61 个测试文件、702 个测试通过；`pnpm format:check` 只报 `src/installation/installerLocalization.test.ts`，这个文件在 `cb453d2` 上就不合格式，P1 没碰它。P1 没改 Python 脚本和 `connect/`，Python 单测和 T8 脚本没有重跑。Windows 分支本机编译不了，要靠 CI 的 Windows 任务。
+
+<a id="p2-measurements"></a>
+
+### P2 之后（本机 macOS arm64）
+
+| # | 基线 | P2 后实测 | 怎么测的 |
+|---|---|---|---|
+| M4 | 30 个模块一个大环 | 达标。分层违规 12 → 0（PR-2.5 落地时点名的 12 条），层间环 0。层内环 2 个，都在 `INTRA_LAYER_CYCLES` 点名：station 层 4 个模块，tools 层 5 个模块。63 个模块、215 条边，最大模块环 5 | `check_module_boundaries.py`、`module_graph.py` |
+| M6 | `tool_activation.rs` 3894 | 3787 | `module_graph.py` 的 `largest_files` |
+| — | slug 字面量（生产代码） | 428 → 425。`validate_settings` 从 `open_connection.rs` 挪进 `tool_adapters/mod.rs`，后者 3 → 29，前者掉出前 15 名。PR-3.3 收分派时再降 | `module_graph.py` 的 `tool_literals` |
+| M15 | 记录于 P0 | 没测：提交都在本地，没有推送 | — |
+
+P2 退出条件里的 `--locked --offline` 冒烟：`cargo check --locked --offline --all-targets` 通过。crate 拆分推迟，所以没有 workspace 可测。
+
+同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1000 个测试通过、4 个声明过的忽略（P2 新增 `only_an_updated_projection_counts_as_installed`）；`scripts/ci` 26 个 Python 单测通过。P2 没改前端、`connect/` 和 deploy 脚本，前端测试、T8 脚本、`deploy/yeschoy-app` 单测没有重跑。Windows 分支（例如 `platform.rs` 里 Windows 版的 `open_system_browser`）本机编译不了，要靠 CI 的 Windows 任务。

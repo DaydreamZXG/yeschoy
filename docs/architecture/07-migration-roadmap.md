@@ -53,11 +53,13 @@
 | PR-2.1 | 挪错位函数：`user_home` → platform、`open_system_browser` → platform、`shared_http_client` → net、`connect_origin_is_acceptable` → 独立纯逻辑模块、`tool_for_token_name` → registry、`activation_line_id_is_valid` → 纯逻辑模块 | 每挪一个，环缩小；`module_graph.py` 输出贴进 PR | 已完成。违规 12 → 2（剩下的归 PR-2.2、PR-2.3），最大模块环 31 → 14，`station_probe`、`windows_cli_locations` 退出层内环。挪到哪见 06 · 6.2 的表；`activation_line_id_is_valid` 进了 `account_v2`（和线路 id 编解码在一起），`shared_http_client` 没挪（调用方全在 station 层，挪了也拆不掉那条边）。顺带收掉了另外 4 条违规：`CodexTransport`、`AdapterFailure`、`ModelBinding`、自装命令行工具的目录 |
 | PR-2.2 | 反转 `model_catalog → connection_recovery`：目录刷新的编排进 activation 用例，recovery 只暴露 `apply_model_profiles` | 调用方向单一；刷新行为回归测试 | 已完成，和 PR-2.3 同一次提交。编排放进了组合根 `lib.rs`（启动时的同一步本来就在那里），不是 activation；`refresh_model_profiles` 没改名。回归测试 `only_an_updated_projection_counts_as_installed` 守「只有换上新目录才改写已接应用」。顺带拆了 `model_catalog ↔ tool_model_profile`：缓存目录改在启动时由 `model_catalog::adopt_cached()` 换上 |
 | PR-2.3 | `open_connection` 并入 activation；`native_shell`（→app）与 `ui_language`（→platform）分层，消掉 2 模块环 | 2 模块环消失 | 已完成。`set_ui_language_v1` 挪进 `native_shell`；`open_connection` 没合并，只把 `validate_settings` 挪进 `tool_adapters`，环就没了。PR-2.1 到 PR-2.3 合计：违规 12 → 0，层间环 0，层内环 4 → 2，最大模块环 31 → 5。详见 06 · 6.2 |
-| PR-2.4 | `src-tauri` workspace + `crates/yeschoy-proxy`；sha256 清单随迁；`ci.yml`/`wsl2-nightly.yml` clippy/build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用；`build-local.mjs` dry-run 冒烟 | `--locked --offline` 可构建；发布脚本路径未变；CI 分钟不显著上涨 | 未开始 |
+| PR-2.4 | `src-tauri` workspace + `crates/yeschoy-proxy`；sha256 清单随迁；`ci.yml`/`wsl2-nightly.yml` clippy/build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用；`build-local.mjs` dry-run 冒烟 | `--locked --offline` 可构建；发布脚本路径未变；CI 分钟不显著上涨 | 推迟（维护者确认）。上游把桥接要用的 4 个入口标成了 `pub(crate)`，拆出去要在新 crate 里自写门面；要守的两条规矩已有测试；CI 和发布路径的改动本机验证不了。依据和重新评估的时机见 ADR-0002 补记 |
 | PR-2.5 | `check_module_boundaries.py` 导入扫描 + 棘轮（违规数不增；终态矩阵进 6.2） | 脚本单测；矩阵文件与脚本绑定 | 已完成，最先做（守卫先行）。分层表、例外、棘轮名单都在脚本里，`run-rust-tests.py` 最先调用；13 个单测。落地时的状态：12 条违规点名、4 个层内环点名。分层按实测修订过，见 06 · 6.2。`module_graph.py` 改用同一套解析，旧版漏算了 `app_installation/mod.rs` 和嵌套 `use` 分组 |
 | PR-2.6 | （可选，单独排期）vendored proxy 从上游 `06082e18` 再同步到当前版 | 桥接 golden fixtures 前后对比有差异说明 | 未开始 |
 
 **阶段退出**：M4 达标（跨目录环 0；目录内环 ≤ 2 且白名单化）；基线 30 → 复测。
+
+**P2 实际退出状态**：M4 达标，层间环 0，层内环 2 个且都已点名，最大模块环 31 → 5（按 PR-2.5 的解析口径）。`cargo check --locked --offline --all-targets` 通过。M15 要推送后才能测。实测见 09 · 9.5。
 
 ## 7.4 P3 接入编排（约 2.5 人周）
 
