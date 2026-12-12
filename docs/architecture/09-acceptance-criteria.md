@@ -77,7 +77,7 @@ pnpm exec vitest run src/configuration/toolRegistry.test.ts src/model-profiles/l
 | M7 | 22 | 22 | `rg -c` 计 24 行：定义 1 行、`configure_desktop_tool_v2` 内 22 处、`restore_after_failure` 内 1 处。基线的 22 指函数内的调用点 |
 | M10 | 12 / 8 | 0 / 0：golden 共 46 条，34 条 active，12 条 exempted 且都写了理由；mockIpc 缺 stub 0 | `cargo test --lib ipc_contract`、`pnpm exec vitest run src/dev/ipcContract.test.ts` |
 | M12 | 1 | 0 | D4 修复和 `device_scope_at` 的测试；真实 `~/.yeschoy/device-id` 未被改动 |
-| M13 | D1–D12 | D2–D8、D11、D12 已修；D1 等作者；D9 归 P5；D10 待决 | 07 · 7.1 状态列 |
+| M13 | D1–D12 | D1–D8、D11、D12 已修（D1 于 P3 之后关闭，见 03 · D1 的处理行）；D9 归 P5；D10 待决 | 07 · 7.1 状态列 |
 | M14 | > 15 | `AGENTS.md` §13「文档与代码不一致」原有 8 条，其中 4 条文档类已修。剩下 4 条是代码或仓库卫生问题（`download/yeschoyDownload.ts`、两个疑似废弃的脚本、`tests/work_packages/`、未使用的依赖），改文档解决不了，仍留在 §13 | 逐条对照 |
 | M15 | 记录于 P0 | 基线：`cb453d2` 的 CI 运行共 4 分 42 秒，其中 Windows 原生 4 分 32 秒、macOS 原生 3 分 01 秒、前端 51 秒。同一天 main 上另两次运行：Windows 5 分 03 秒～7 分 47 秒，macOS 2 分 06 秒～3 分 02 秒。P0 之后的时长要推送后才能测 | `gh run view <id> --json jobs` |
 

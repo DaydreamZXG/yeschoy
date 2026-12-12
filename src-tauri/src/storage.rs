@@ -69,13 +69,21 @@ pub(crate) fn legacy_log_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let local = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(local).join("YesChoy"))
+        Some(windows_legacy_log_dir(&PathBuf::from(local)))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let home = std::env::var_os("HOME")?;
         Some(PathBuf::from(home).join(".local/state/YesChoy"))
     }
+}
+
+/// Windows 的旧日志在 `%LOCALAPPDATA%\YesChoy\logs`。曾经漏拼最后的
+/// `logs`，清理目标直指 `%LOCALAPPDATA%\YesChoy` 本身 —— 那也是 Tauri
+/// 按用户安装的默认目录，于是每次启动都在删自己的安装目录（D1）。
+#[cfg(any(target_os = "windows", test))]
+fn windows_legacy_log_dir(local_app_data: &Path) -> PathBuf {
+    local_app_data.join("YesChoy").join("logs")
 }
 
 /// 启动时把旧版本散在系统目录里的东西收回数据目录。
@@ -234,6 +242,18 @@ mod tests {
         assert!(!cache.join("installers-v2").exists());
         assert!(cache.join("WebKit").is_dir());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn windows_legacy_log_dir_points_at_logs_not_the_install_root() {
+        // D1：清理目标曾经少拼了 logs，remove_dir_all 每次启动都在删
+        // %LOCALAPPDATA%\YesChoy —— 按用户安装时那也是安装目录本身。
+        let local = Path::new(r"C:\Users\someone\AppData\Local");
+        assert_eq!(
+            windows_legacy_log_dir(local),
+            local.join("YesChoy").join("logs")
+        );
+        assert_ne!(windows_legacy_log_dir(local), local.join("YesChoy"));
     }
 
     #[test]

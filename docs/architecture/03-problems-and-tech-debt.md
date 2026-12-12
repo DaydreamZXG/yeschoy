@@ -4,7 +4,7 @@
 
 ## 3.1 已核实的缺陷（建议在 P0 修掉）
 
-> 状态（P0 之后）：D2–D8、D11、D12 已修，对应 [07 · 7.1](07-migration-roadmap.md) 的 PR-0.1～0.7。D1 等作者处理；D9 归 P5；D10 待决。P1 之后：S1 的六份工具列表改为从注册表派生，D2、D3、D7 改用注册表；D6 的「注册表声明环境变量」没做，理由见 D6。下面各条保留研究时的原文和行号，处理情况另起一行写。
+> 状态（P3 之后）：D1–D8、D11、D12 已修（D1 见下）；D9 归 P5；D10 待决。P1 之后：S1 的六份工具列表改为从注册表派生，D2、D3、D7 改用注册表；D6 的「注册表声明环境变量」没做，理由见 D6。下面各条保留研究时的原文和行号，处理情况另起一行写。
 
 <a id="d1"></a>
 ### D1【高】Windows 启动时可能删除安装目录（作者提交 `581f7fa` 中的代码）
@@ -15,6 +15,7 @@
   - `installer-hooks.nsh:118-122` 把 `$LOCALAPPDATA\YesChoy` 列为「现在的安装位置（Tauri 生成的安装包）」。Tauri NSIS 按当前用户安装时，默认目录就是 `%LOCALAPPDATA%\<productName>`。
 - **影响。** 用户如果是用 Tauri 生成的安装包装的，启动时会删掉安装目录里能删的文件。正在运行的 exe 被系统锁住，删不掉，所以部分删除已经发生，`remove_dir_all` 才返回错误。下次启动还会再删一次。
 - **建议。** 改成 `PathBuf::from(local).join("YesChoy").join("logs")`。同时检查 `data_purge.rs` 对这个目录的处理。补一个 Windows 路径的单元测试。这是作者的工作（研究时未提交，现为 `581f7fa`），由作者本人修改。
+- **处理（P3 之后）。** Windows 分支改为拼到 `…\YesChoy\logs`，路径构造抽成 `windows_legacy_log_dir`（`#[cfg(any(target_os = "windows", test))]`），配单元测试断言清理目标是 `logs` 而不是安装目录本身。`data_purge.rs` 查过：它删 `%LOCALAPPDATA%\YesChoy` 是「彻底卸载」的刻意行为（用户点了卸载，且受 `named_for_us` 守卫），不用改。Windows 分支本身本机编译不了，靠 CI 的 Windows 任务做类型检查。
 
 ### D2【低】Windows 还原失败对话框把未知工具都叫成「DSH web」
 

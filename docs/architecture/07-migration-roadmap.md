@@ -23,7 +23,7 @@
 
 **阶段退出**：D1–D8、D11、D12 关闭；M10/M12 达标；09 基线表全部填上实测值。
 
-**当前进度**：D2–D8、D11、D12 已修；M10、M12 达标；实测值见 [09 · 9.5](09-acceptance-criteria.md#p0-measurements)。还差 D1（作者提交 `581f7fa` 里的 `storage.rs`，路线图不碰），所以 P0 还不能打 `arch-p0-done`。
+**当前进度**：D1–D8、D11、D12 全部关闭（D1 于 P3 之后修复：Windows 旧日志目录拼到 `…\YesChoy\logs`，配单元测试）；M10、M12 达标；实测值见 [09 · 9.5](09-acceptance-criteria.md#p0-measurements)。
 
 ## 7.2 P1 工具注册表（约 1.5 人周）
 
