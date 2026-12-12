@@ -184,6 +184,21 @@ pub(crate) fn is_reserved(name: &str) -> bool {
             .any(|issued| issued.header.eq_ignore_ascii_case(name))
 }
 
+/// Installs a credential as if the station had issued it, so tests need neither
+/// the OS credential store nor a station.
+#[cfg(test)]
+pub(crate) fn issue_for_test(origin: &str, header: &str, token: &str) {
+    remember(
+        &mut state(),
+        Issued {
+            origin: origin.to_owned(),
+            header: header.to_owned(),
+            token: token.to_owned(),
+            device_id: "test-device".to_owned(),
+        },
+    );
+}
+
 /// The credential in a station's reply, if it is one we can send in a header.
 fn issued_token(status: u16, value: &Value) -> Option<String> {
     if !(200..300).contains(&status) || value.get("success").and_then(Value::as_bool) != Some(true)

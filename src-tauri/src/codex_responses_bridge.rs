@@ -167,7 +167,7 @@ pub(crate) fn codex_runtime(address: &'static str, prefix: &'static str) -> Loca
     LocalBridgeRuntime::new(address, prefix, router)
 }
 
-fn router(state: SharedState) -> Router {
+pub(crate) fn router(state: SharedState) -> Router {
     Router::new().fallback(any(dispatch)).with_state(state)
 }
 

@@ -22,6 +22,12 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     crate::account_v2::app_token::is_reserved(name)
 }
 
+/// 测试里装一份「站点签发过」的设备凭据，不碰系统钥匙串，也不要真的站点。
+#[cfg(test)]
+pub(crate) fn issue_for_test(origin: &str, header: &str, token: &str) {
+    crate::account_v2::app_token::issue_for_test(origin, header, token);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
