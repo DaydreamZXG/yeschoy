@@ -72,7 +72,7 @@ describe("resolveDesktopDownloads", () => {
         return { ok: true, json: async () => ({ version: "0.5.1", platforms: {} }) };
       }
       throw new Error(`unexpected ${url}`);
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     const result = await resolveDesktopDownloads({
       variant: "official",
@@ -104,7 +104,7 @@ describe("resolveDesktopDownloads", () => {
         };
       }
       return { ok: false, json: async () => null };
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     const result = await resolveDesktopDownloads({
       variant: "partner",
@@ -146,7 +146,7 @@ describe("resolveDesktopDownloads", () => {
         };
       }
       throw new Error(`unexpected ${url}`);
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     const result = await resolveDesktopDownloads({
       variant: "official",
@@ -168,7 +168,7 @@ describe("resolveDesktopDownloads", () => {
         return { ok: false, json: async () => null };
       }
       throw new Error(`unexpected ${url}`);
-    }) as typeof fetch;
+    }) as unknown as typeof fetch;
 
     const result = await resolveDesktopDownloads({
       variant: "official",

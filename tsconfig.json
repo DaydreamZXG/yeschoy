@@ -20,6 +20,6 @@
     },
     "types": ["vitest/globals"]
   },
-  "include": ["src/**/*", "tests/**/*"],
+  "include": ["src/**/*", "tests/**/*", "connect/**/*", "download/**/*"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

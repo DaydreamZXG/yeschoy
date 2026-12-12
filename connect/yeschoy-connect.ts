@@ -142,7 +142,11 @@ export interface NavigateDeepLinkOptions {
 export function navigateDeepLinkWithDownloadFallback(
   deepLink: string,
   downloadUrl: string,
-  win: Pick<Window, "location" | "addEventListener" | "setTimeout" | "clearTimeout">,
+  win: Pick<
+    Window,
+    "location" | "addEventListener" | "setTimeout" | "clearTimeout"
+  > &
+    Partial<Pick<Window, "removeEventListener">>,
   options: NavigateDeepLinkOptions,
 ): void {
   let fallbackScheduled = true;

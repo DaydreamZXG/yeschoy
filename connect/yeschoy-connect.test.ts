@@ -111,6 +111,10 @@ describe("issueConnectCode", () => {
   });
 });
 
+// 只带用到的那几个成员的假窗口。
+const asWindow = (fake: object) =>
+  fake as unknown as Parameters<typeof navigateDeepLinkWithDownloadFallback>[2];
+
 describe("navigateDeepLinkWithDownloadFallback", () => {
   it("opens deep link immediately", () => {
     const location = { href: "", assign: vi.fn() };
@@ -124,7 +128,7 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "https://yeschoy.app/download",
-      win,
+      asWindow(win),
       { missingAppTimeoutMs: 2000 },
     );
 
@@ -148,7 +152,7 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "https://yeschoy.app/download",
-      win,
+      asWindow(win),
       { missingAppTimeoutMs: 100 },
     );
 
@@ -177,7 +181,7 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "https://yeschoy.app/download",
-      win,
+      asWindow(win),
       { missingAppTimeoutMs: 100 },
     );
 
