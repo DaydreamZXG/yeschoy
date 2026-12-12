@@ -545,6 +545,17 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+impl Store {
+    /// 别的模块的测试用：临时目录里的一份日志，固定钥匙，不碰钥匙串。
+    pub(crate) fn at(root: PathBuf) -> Self {
+        Self {
+            root,
+            key: [42; 32],
+        }
+    }
+}
+
 /// Whether a new activation may take over the previous record's files.
 ///
 /// The rule is "the same files", so that switching never silently abandons an

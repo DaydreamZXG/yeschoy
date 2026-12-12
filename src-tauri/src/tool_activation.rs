@@ -372,6 +372,7 @@ fn bounded_plain_text(value: &str, maximum: usize) -> bool {
         })
 }
 
+mod configure;
 mod connections;
 mod models;
 #[path = "tool_activation_key.rs"]
@@ -424,131 +425,6 @@ fn valid_model_bindings(models: &[ModelBinding], default: &str, group: &str) -> 
             .any(|m| m.model_id == default && m.billing_group == group)
 }
 
-/// 跳过失败的分组之后，谁还留下 —— 以及谁把整单挡住。
-///
-/// 抽成纯函数，是因为外层那个 async fn 要 Tauri handle、钥匙串和真网络，测不了；
-/// 而这里每一条分支都会让用户看到完全不同的结果。`resume_if_configured` 上一轮
-/// 就是这么找出一个静默 bug 的。
-///
-/// 两种情况仍然整单失败，各有各的理由：
-///
-/// - **一个分组都没成**：没有任何东西可写，"接入完成" 会是假话。
-/// - **默认模型所在的分组没成**：默认模型是用户不选时应用实际会用的那个，价格
-///   也跟着它。悄悄换成另一个幸存模型，等于替他改了计费对象 —— 那比失败更糟。
-///   所以这里失败，但**点名是谁**，界面据此给出「移除它」的出路。
-fn surviving_bindings(
-    bindings: Vec<ModelBinding>,
-    transports: Vec<Option<ModelTransport>>,
-    leased_groups: &[String],
-    skipped: &[SkippedBinding],
-    default_model_id: &str,
-) -> Result<(Vec<ModelBinding>, Vec<Option<ModelTransport>>), SkippedBinding> {
-    if let Some(blocker) = skipped
-        .iter()
-        .find(|s| s.model_id == default_model_id)
-        .or_else(|| leased_groups.is_empty().then(|| skipped.first()).flatten())
-    {
-        return Err(blocker.clone());
-    }
-    // 绑定和 transport 一起过滤 —— 两个 Vec 按下标配对，分开过滤迟早错位，
-    // 而错位的后果是某个模型带着别人的 transport 被写进应用。
-    Ok(bindings
-        .into_iter()
-        .zip(transports)
-        .filter(|(binding, _)| {
-            leased_groups
-                .iter()
-                .any(|group| group == &binding.billing_group)
-        })
-        .unzip())
-}
-
-fn credential_for_models(
-    request: &ToolActivationRequest,
-    origin: &str,
-    // 存活下来的绑定，不是 `request.bindings()`：铸不出密钥的分组已经在上面被
-    // 跳过了，这里再取一遍请求里的全量，就会要求一个不存在的 lease。
-    bindings: &[ModelBinding],
-    transports: &[Option<ModelTransport>],
-    leases: &[(String, TokenLease)],
-    previous: Option<&ToolCredential>,
-) -> Result<ToolCredential, ActivationFailure> {
-    let models = bindings
-        .iter()
-        .zip(transports)
-        .map(|(m, transport)| {
-            let lease = leases
-                .iter()
-                .find(|(group, _)| group == &m.billing_group)
-                .ok_or(ActivationFailure::ConfigurationFailed("invalid_request"))?;
-            Ok(ToolModelRoute {
-                model_id: m.model_id.clone(),
-                billing_group: m.billing_group.clone(),
-                origin: origin.into(),
-                api_key: lease.1.key.clone(),
-                claude_transport: match transport {
-                    Some(ModelTransport::Claude(t)) => Some(t.credential_value().into()),
-                    _ => None,
-                },
-                codex_transport: match transport {
-                    Some(ModelTransport::Codex(t)) => Some(t.credential_value().into()),
-                    _ => None,
-                },
-            })
-        })
-        .collect::<Result<Vec<_>, ActivationFailure>>()?;
-    let default = models
-        .iter()
-        .find(|m| m.model_id == request.model_id)
-        .ok_or(ActivationFailure::ConfigurationFailed("invalid_request"))?;
-    let local_token = match previous
-        .and_then(|p| p.local_gateway_token.as_ref())
-        .filter(|v| v.starts_with("ycg-") && v.len() == 68)
-    {
-        Some(v) => v.clone(),
-        None => {
-            let mut bytes = [0u8; 32];
-            getrandom::fill(&mut bytes).map_err(|_| {
-                ActivationFailure::Adapter(AdapterFailure::SecureStorageUnavailable)
-            })?;
-            format!(
-                "ycg-{}",
-                bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-            )
-        }
-    };
-    Ok(ToolCredential {
-        pasted_key: false,
-        model_id: default.model_id.clone(),
-        api_key: default.api_key.clone(),
-        origin: origin.into(),
-        claude_transport: default.claude_transport.clone(),
-        codex_transport: default.codex_transport.clone(),
-        local_gateway_token: Some(local_token),
-        models,
-    })
-}
-
-fn prepare_adapter(
-    request: &ToolActivationRequest,
-    credential: &ToolCredential,
-    model_transport: Option<ModelTransport>,
-    codex_provider_hint: Option<&str>,
-) -> Result<PreparedAdapter, AdapterFailure> {
-    let home = crate::platform::user_home()
-        .filter(|path| path.is_absolute() && path.is_dir())
-        .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
-    let tool = ToolId::from_slug(&request.tool_id)
-        .ok_or(AdapterFailure::ConfigurationFailed("invalid_request"))?;
-    tool_adapters::prepare_catalog(
-        &home,
-        tool,
-        credential,
-        model_transport,
-        codex_provider_hint,
-    )
-}
-
 /// 本机转发和桥各自的运行状态。Tauri 分别注入，接入、打开和回滚用的是同一组。
 #[derive(Clone, Copy)]
 pub(crate) struct Runtimes<'a> {
@@ -593,35 +469,6 @@ pub(crate) async fn start_runtime(
         | ToolId::Cursorpp
         | ToolId::Zcode => Ok(()),
     }
-}
-
-async fn start_local_adapter(
-    tool: ToolId,
-    credential: &ToolCredential,
-    runtimes: Runtimes<'_>,
-) -> Result<(), AdapterFailure> {
-    start_runtime(tool, credential, runtimes).await?;
-    if tool == ToolId::CodexDesktop {
-        codex_desktop::ensure_credential_ready(credential).await?;
-    }
-    Ok(())
-}
-/// 是否要先向用户要一次「挪走 claude.ai 登录态」的同意。
-///
-/// 抽成函数是因为它曾经被写死在 `if desktop_lifecycle::requires_reload(..)`
-/// 里面：那个条件只对 `claude_desktop` / `codex_desktop` 为真，里面再判
-/// `claude_code` 是两个互斥条件相与 —— 整段代码一次都没执行过，而当时的测试
-/// 直接 mock 了 `configure_desktop_tool_v2` 的返回，走的是界面契约，根本没到
-/// 这里。判定独立出来才有东西可测。
-///
-/// `present` 是惰性的：探测要 shell 出去查钥匙串，只有 claude_code 且尚未
-/// 同意时才值得付这个代价。
-fn needs_claude_login_consent(
-    tool_id: &str,
-    already_consented: bool,
-    present: impl FnOnce() -> bool,
-) -> bool {
-    tool_id == "claude_code" && !already_consented && present()
 }
 
 /// 接好的应用怎么交到用户手上。抽成纯函数，才能不真开终端就核对每个应用走哪条路。
@@ -680,45 +527,6 @@ pub(crate) async fn open_configured_adapter(
         Handoff::Nothing => Ok(()),
     }
 }
-struct DesktopReloadGuard {
-    tool_id: String,
-    path: PathBuf,
-    closed: bool,
-}
-
-impl DesktopReloadGuard {
-    fn new(request: &ToolActivationRequest, installation: &ResolvedInstallation) -> Self {
-        Self {
-            tool_id: request.tool_id.clone(),
-            path: installation.path.clone(),
-            closed: false,
-        }
-    }
-
-    fn record_normal_quit(&mut self, closed: bool) {
-        self.closed |= closed;
-    }
-
-    fn disarm(&mut self) {
-        self.closed = false;
-    }
-}
-
-impl Drop for DesktopReloadGuard {
-    fn drop(&mut self) {
-        if !self.closed {
-            return;
-        }
-        let result = match self.tool_id.as_str() {
-            "claude_desktop" => claude_desktop::launch(&self.path),
-            "codex_desktop" => codex_desktop::launch(&self.path),
-            _ => Ok(()),
-        };
-        if result.is_err() {
-            log::warn!("desktop_reload stage=rollback_reopen result=failed");
-        }
-    }
-}
 
 async fn stop_helper_runtime(tool: &str, runtimes: Runtimes<'_>) {
     match tool {
@@ -732,239 +540,6 @@ async fn stop_helper_runtime(tool: &str, runtimes: Runtimes<'_>) {
         "openclaw" => crate::openclaw_bridge::global().stop().await,
         // Pi connects straight to the relay origin.
         _ => {}
-    }
-}
-
-async fn codex_history_on_worker<T: Send + 'static>(
-    operation: impl FnOnce() -> Result<T, AdapterFailure> + Send + 'static,
-) -> Result<T, AdapterFailure> {
-    tokio::task::spawn_blocking(operation)
-        .await
-        .map_err(|_| AdapterFailure::ConfigurationFailed("codex_history_takeover_failed"))?
-}
-
-/// 把接入时挪走的 claude.ai 登录态还回去，作为回滚的一部分。
-///
-/// 接管发生在凭据和配置落盘之前；之后每一条失败或取消的出口都会把文件和
-/// 凭据还原，唯独钥匙串里那份以前没人管 —— 用户在 Claude Code 里发现自己
-/// 被登出了，而 YesChoy 显示「未接入」，也没有任何入口能把它搬回来（restore
-/// 分支要有回执，而回执已经被 abandon 了）。
-///
-/// 还不回去只记一行 warn，不改变回滚的结论：登录态仍在备份位，下一次接入
-/// 或 restore 还能搬。真钥匙串没法在单元测试里模拟，所以这里只是把「什么
-/// 时候调」收成一个点，调用方按 `Outcome::Displaced` 传 `displaced`。
-async fn restore_displaced_login(displaced: bool) {
-    if !displaced {
-        return;
-    }
-    match tokio::task::spawn_blocking(crate::claude_login_takeover::restore).await {
-        Ok(Ok(())) => log::info!("activation stage=claude_login_restored"),
-        Ok(Err(failure)) => {
-            log::warn!("activation stage=claude_login_restore_failed reason={failure:?}")
-        }
-        Err(_) => log::warn!("activation stage=claude_login_restore_failed reason=worker_failed"),
-    }
-}
-
-#[allow(clippy::too_many_arguments)] // Explicit transaction/runtime inputs; no hidden mutable global rollback context.
-async fn restore_after_failure(
-    request: &ToolActivationRequest,
-    prepared: &mut PreparedAdapter,
-    recovery_record: &connection_recovery::Record,
-    credential_before: Option<&str>,
-    previous_record: Option<ToolCredential>,
-    origin: &str,
-    access_token: &str,
-    leases: &[(String, TokenLease)],
-    claude_code_runtime: &claude_code::ClaudeCodeRuntimeState,
-    claude_runtime: &claude_desktop::ClaudeDesktopRuntimeState,
-    codex_runtime: &codex_desktop::CodexRuntimeState,
-    dsh_runtime: &dsh_web::DshRuntimeState,
-    permit: &shutdown_coordinator::OperationPermit,
-    codex_history: &mut Option<crate::codex_history_takeover::Takeover>,
-    login_displaced: bool,
-) -> Option<AdapterFailure> {
-    let rollback_failed = if desktop_lifecycle::requires_reload(&request.tool_id) {
-        connection_recovery::restore_attempt(recovery_record).is_err()
-    } else {
-        prepared.rollback().is_err()
-    };
-    if rollback_failed {
-        // The live files may still reference the new key. Keep both keys and
-        // the encrypted pending checkpoint until recovery really succeeds.
-        return restoration_failure(true, false);
-    }
-    if let Some(history) = codex_history.as_mut() {
-        if history.rollback().is_err() {
-            return restoration_failure(true, false);
-        }
-    }
-    let credential_failure = tool_credentials::restore(&request.tool_id, credential_before).err();
-    if credential_failure.is_some() {
-        return restoration_failure(false, true);
-    }
-    // 文件和凭据都还原了，登录态也要还。放在这两步之后：它们失败时回执仍是
-    // pending，用户之后点 restore 会连登录态一起搬回去。
-    restore_displaced_login(login_displaced).await;
-    let runtime_result = permit
-        .cancel_safe(async {
-            if request.tool_id == "dsh_web" {
-                dsh_runtime.stop().await;
-            }
-            if request.tool_id == "claude_code" {
-                claude_code_runtime.stop().await;
-                if let Some(previous) = previous_record.clone().filter(|credential| {
-                    credential.has_model_set() && !shutdown_coordinator::global().is_shutting_down()
-                }) {
-                    claude_code_runtime.start(previous).await?;
-                }
-            }
-            if request.tool_id == "codex_desktop" {
-                codex_runtime.stop().await;
-                if let Some(previous) = previous_record
-                    .clone()
-                    .filter(|_| !shutdown_coordinator::global().is_shutting_down())
-                {
-                    codex_runtime.start(previous).await?;
-                }
-            }
-            if request.tool_id == "claude_desktop" {
-                claude_runtime.stop().await;
-                if let Some(previous) = previous_record
-                    .clone()
-                    .filter(|_| !shutdown_coordinator::global().is_shutting_down())
-                {
-                    claude_runtime.start(previous).await?;
-                }
-            }
-            // 设置已经还回去了，仍指着这座桥、用的还是同一把本机令牌；桥里装的
-            // 却是这次没成的站点和型号。换回上一次的，没有上一次就停掉。
-            let bridge = match request.tool_id.as_str() {
-                "opencode" => Some(crate::opencode_bridge::global()),
-                "cline" => Some(crate::cline_bridge::global()),
-                "hermes" => Some(crate::hermes_bridge::global()),
-                "openclaw" => Some(crate::openclaw_bridge::global()),
-                _ => None,
-            };
-            if let Some(bridge) = bridge {
-                restore_bridge(
-                    bridge,
-                    previous_record
-                        .clone()
-                        .filter(|_| !shutdown_coordinator::global().is_shutting_down()),
-                )
-                .await;
-            }
-            Ok::<(), AdapterFailure>(())
-        })
-        .await;
-    if matches!(runtime_result, Ok(Err(_))) {
-        return Some(AdapterFailure::ConfigurationFailed(
-            "previous_connection_runtime_failed",
-        ));
-    }
-    delete_created_tokens(origin, access_token, leases).await;
-    None
-}
-
-/// 接入没成之后，把本机桥换回上一次接好的那份；没有上一次就停掉。
-/// `start` 对正在跑的桥是原地换，不断开正在进行的请求。
-///
-/// 换不回去（端口被别的程序占着）不算这次回滚失败：设置和密钥已经还原，
-/// 桥起不来是接入之前就有的状况，下次打开应用时照常再起。要是算失败，
-/// 这次接入会一直挂着，再点一次就把原来好好的那份接入清掉了。
-/// 只保证一件事：桥里不留这次没成的线路。
-async fn restore_bridge(
-    bridge: &crate::local_bridge::LocalBridgeRuntime,
-    previous: Option<ToolCredential>,
-) {
-    let restored = match previous {
-        Some(previous) => bridge.start(previous).await.is_ok(),
-        None => false,
-    };
-    if !restored {
-        bridge.stop().await;
-    }
-}
-
-// Codex history must be committed after its provider config but before Codex
-// starts and reads the old provider bucket. The durable receipt still follows
-// startup observation. Kept separate so fixtures exercise the exact ordering.
-async fn finalize_after_start<BeforeStart, Start>(
-    configured: Result<(), AdapterFailure>,
-    before_start: BeforeStart,
-    start: Start,
-    finish: impl FnOnce() -> Result<(), AdapterFailure>,
-) -> Result<(), AdapterFailure>
-where
-    BeforeStart: std::future::Future<Output = Result<(), AdapterFailure>>,
-    Start: std::future::Future<Output = Result<(), AdapterFailure>>,
-{
-    configured?;
-    before_start.await?;
-    start.await?;
-    finish()
-}
-
-/// 已经改回原样的失败。`launch_failed` 在界面上是「设置写好了，只是没打开」，
-/// 所以本机桥没起来这种回滚过的失败不能再用它报。
-fn rolled_back(error: AdapterFailure) -> ActivationFailure {
-    match error {
-        AdapterFailure::LaunchFailed => {
-            ActivationFailure::ConfigurationFailed("local_bridge_start_failed")
-        }
-        AdapterFailure::LaunchError(reason) => ActivationFailure::ConfigurationFailed(reason),
-        other => ActivationFailure::Adapter(other),
-    }
-}
-
-async fn commit_codex_history_on_worker(
-    history: &mut Option<crate::codex_history_takeover::Takeover>,
-) -> Result<(), AdapterFailure> {
-    let Some(mut takeover) = history.take() else {
-        return Ok(());
-    };
-    let (takeover, result) = codex_history_on_worker(move || {
-        let result = takeover.commit();
-        Ok((takeover, result))
-    })
-    .await?;
-    *history = Some(takeover);
-    result
-}
-
-// Never restore files or revoke credentials while an attempted launch might
-// still be using them. A refused/unknown stop leaves the checkpoint intact.
-async fn recover_after_stop<Stop, Restore, RestoreFuture>(
-    stopped: Stop,
-    restore: Restore,
-) -> Option<AdapterFailure>
-where
-    Stop: std::future::Future<Output = Result<(), AdapterFailure>>,
-    Restore: FnOnce() -> RestoreFuture,
-    RestoreFuture: std::future::Future<Output = Option<AdapterFailure>>,
-{
-    if stopped.await.is_err() {
-        return Some(AdapterFailure::ConfigurationFailed(
-            "desktop_recovery_waiting_for_exit",
-        ));
-    }
-    restore().await
-}
-
-// A failed restoration happens after writes. Keep it distinct from an initial
-// secure-storage failure so the UI cannot claim the settings were untouched.
-fn restoration_failure(files_failed: bool, credential_failed: bool) -> Option<AdapterFailure> {
-    if files_failed {
-        Some(AdapterFailure::ConfigurationFailed(
-            "configuration_rollback_failed",
-        ))
-    } else if credential_failed {
-        Some(AdapterFailure::ConfigurationFailed(
-            "credential_restore_failed",
-        ))
-    } else {
-        None
     }
 }
 
@@ -1024,905 +599,16 @@ pub async fn configure_desktop_tool_v2(
     let registration = activation_state
         .begin(&request.request_id)
         .map_err(|_| "activation_already_running")?;
-    let cancelled = || {
-        ActivationFailure::ConfigurationFailed(if registration.cancellation.is_requested() {
-            "activation_cancelled"
-        } else {
-            "assistant_shutting_down"
-        })
-        .projection(&request)
-    };
-    emit_activation_progress(&app, &request, "queued", 0);
-    // 排障时间线：只记录阶段与耗时，不记录请求内容、密钥或路径。
-    let started = std::time::Instant::now();
-    macro_rules! stage {
-        ($name:literal) => {
-            log::info!(
-                "activation stage={} tool={} restart={} elapsed_ms={}",
-                $name,
-                request.tool_id,
-                request.restart_running_app,
-                started.elapsed().as_millis()
-            );
-        };
-    }
-    stage!("enter");
-    let permit = match shutdown_coordinator::global().admit_operation() {
-        Ok(p) => p,
-        Err(_) => return Ok(cancelled()),
-    };
-    let is_cancelled = || permit.is_cancelled() || registration.cancellation.is_requested();
-    let session_epoch = if let Some(id) = request.installation_job_id.as_deref() {
-        let intent = crate::app_installation::Intent {
-            line_id: request.line_id.clone(),
-            model_id: request.model_id.clone(),
-            billing_group: request.billing_group.clone(),
-            models: request.bindings(),
-        };
-        match installation_state.claim(
-            id,
-            &request.tool_id,
-            &request.installation_id,
-            &intent,
-            &account_state,
-        ) {
-            Ok(epoch) => epoch,
-            Err(reason) => {
-                return Ok(ActivationFailure::ConfigurationFailed(reason).projection(&request))
-            }
-        }
-    } else {
-        match native_session_epoch(&account_state) {
-            Ok(epoch) => epoch,
-            Err(_) => return Ok(ActivationFailure::ServerUnavailable.projection(&request)),
-        }
-    };
-    let _activation_guard = match permit.cancel_safe(ACTIVATION_LOCK.lock()).await {
-        Ok(g) => g,
-        Err(_) => return Ok(cancelled()),
-    };
-    stage!("lock");
-    if is_cancelled() {
-        return Ok(cancelled());
-    }
-    emit_activation_progress(&app, &request, "checking_application", 1);
-    let _process_guard = match connection_recovery::operation_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            return Ok(
-                ActivationFailure::ConfigurationFailed("recovery_pending").projection(&request)
-            )
-        }
-    };
-    let installation = match permit
-        .cancel_safe(tool_adapters::resolve_installation(
-            &request.tool_id,
-            &request.installation_id,
-        ))
-        .await
-    {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return Ok(ActivationFailure::Adapter(e).projection(&request)),
-        Err(_) => return Ok(cancelled()),
-    };
-    // claude.ai 的登录态存在钥匙串里，写配置文件碰不到它。两份凭据并存时
-    // Claude Code 用 claude.ai 那份，中转从头到尾没被用上 —— YesChoy 显示
-    // 「设置已完成」，用户在 Claude Code 里看到的却是账号被限制。
-    //
-    // 探测不弹窗（只查属性不查数据），所以没登录 claude.ai 的人不会平白
-    // 收到任何东西。真要挪它才会弹系统授权框，而那个框必须先有解释，
-    // 所以这里先回一个待确认状态，由界面把话说清楚。
-    if needs_claude_login_consent(
-        &request.tool_id,
-        request.displace_claude_login,
-        crate::claude_login_takeover::present,
-    ) {
-        return Ok(ToolActivationProjection::new(
-            &request,
-            "application_running",
-            "claude_login_conflict",
-        ));
-    }
-    if desktop_lifecycle::requires_reload(&request.tool_id) {
-        match desktop_lifecycle::is_running(&request.tool_id, &installation.path).await {
-            Ok(true) if !request.restart_running_app => {
-                return Ok(ToolActivationProjection::new(
-                    &request,
-                    "application_running",
-                    "save_work_before_restart",
-                ))
-            }
-            Ok(_) => {}
-            Err(error) => return Ok(ActivationFailure::Adapter(error).projection(&request)),
-        }
-    }
-    let mut reload_guard = DesktopReloadGuard::new(&request, &installation);
-    let mut recovery = match Store::open(false) {
-        Ok(store) => store,
-        Err(_) => {
-            return Ok(
-                ActivationFailure::ConfigurationFailed("recovery_storage_unavailable")
-                    .projection(&request),
-            )
-        }
-    };
-    if let Some(store) = recovery.as_ref() {
-        let pending = match store.load(&request.tool_id) {
-            Ok(record) => record.filter(|record| record.pending),
-            Err(_) => {
-                return Ok(
-                    ActivationFailure::ConfigurationFailed("recovery_storage_unavailable")
-                        .projection(&request),
-                )
-            }
-        };
-        if let Some(pending) = pending {
-            // A pending record may restore application files. Desktop apps
-            // must be stopped before that local mutation, using the same
-            // explicit save-work consent as a normal update.
-            if desktop_lifecycle::requires_reload(&request.tool_id) {
-                if request.restart_running_app {
-                    match permit
-                        .cancel_safe(desktop_lifecycle::quit_for_reconfigure(
-                            &request.tool_id,
-                            &installation.path,
-                        ))
-                        .await
-                    {
-                        Ok(Ok(closed)) => reload_guard.record_normal_quit(closed),
-                        Ok(Err(AdapterFailure::LaunchError("graceful_restart_required"))) => {
-                            return Ok(ToolActivationProjection::new(
-                                &request,
-                                "application_running",
-                                "graceful_restart_required",
-                            ));
-                        }
-                        Ok(Err(error)) => {
-                            return Ok(ActivationFailure::Adapter(error).projection(&request));
-                        }
-                        Err(_) => return Ok(cancelled()),
-                    }
-                } else {
-                    match desktop_lifecycle::is_running(&request.tool_id, &installation.path).await
-                    {
-                        Ok(true) => {
-                            return Ok(ToolActivationProjection::new(
-                                &request,
-                                "application_running",
-                                "save_work_before_restart",
-                            ));
-                        }
-                        Ok(false) => {}
-                        Err(error) => {
-                            return Ok(ActivationFailure::Adapter(error).projection(&request));
-                        }
-                    }
-                }
-            }
-            let reopen_after_recovery = reload_guard.closed;
-            reload_guard.disarm();
-            if permit
-                .cancel_safe(stop_helper_runtime(&request.tool_id, runtimes))
-                .await
-                .is_err()
-            {
-                return Ok(cancelled());
-            }
-            let previous = pending.rollback_credential().cloned();
-            match store.recover_pending(&request.tool_id, || match previous.as_ref() {
-                Some(credential) => tool_credentials::store(&request.tool_id, credential).is_ok(),
-                None => tool_credentials::restore(&request.tool_id, None).is_ok(),
-            }) {
-                Ok(true) => {
-                    if request.tool_id == "codex_desktop" {
-                        let Some(home) = crate::platform::user_home() else {
-                            return Ok(ActivationFailure::ConfigurationFailed(
-                                "codex_history_takeover_recovery_failed",
-                            )
-                            .projection(&request));
-                        };
-                        if crate::codex_history_takeover::restore(&home).is_err() {
-                            return Ok(ActivationFailure::ConfigurationFailed(
-                                "codex_history_takeover_recovery_failed",
-                            )
-                            .projection(&request));
-                        }
-                    }
-                    crate::request_diagnostics::clear(&request.tool_id);
-                    if request.tool_id == "claude_code" {
-                        if let Some(previous) =
-                            previous.clone().filter(ToolCredential::has_model_set)
-                        {
-                            if claude_code_runtime.start(previous).await.is_err() {
-                                reload_guard.disarm();
-                                return Ok(ActivationFailure::ConfigurationFailed(
-                                    "previous_connection_runtime_failed",
-                                )
-                                .projection(&request));
-                            }
-                        }
-                    } else if request.tool_id == "claude_desktop" {
-                        if let Some(previous) = previous {
-                            if claude_runtime.start(previous).await.is_err() {
-                                reload_guard.disarm();
-                                return Ok(ActivationFailure::ConfigurationFailed(
-                                    "previous_connection_runtime_failed",
-                                )
-                                .projection(&request));
-                            }
-                        }
-                    }
-                    reload_guard.record_normal_quit(reopen_after_recovery);
-                }
-                Ok(false) => {}
-                Err(failure) => {
-                    use connection_recovery::PendingRecoveryFailure as RecoveryFailure;
-                    let reason = match failure {
-                        RecoveryFailure::Load => "recovery_storage_unavailable",
-                        RecoveryFailure::Files => "configuration_rollback_failed",
-                        RecoveryFailure::Credential => "credential_restore_failed",
-                        RecoveryFailure::Receipt => "recovery_receipt_failed",
-                    };
-                    return Ok(ActivationFailure::ConfigurationFailed(reason).projection(&request));
-                }
-            }
-        }
-    }
-    // Session refresh and token issuance may mutate the account. Never drop
-    // these futures on shutdown; finish the bounded request then clean up.
-    if is_cancelled() {
-        return Ok(cancelled());
-    }
-    emit_activation_progress(&app, &request, "authenticating", 2);
-    // 粘贴密钥的线路没有账户会话：密钥本身就是凭据。此时 `access_token`
-    // 留空 —— 后面只有「删我们铸的密钥」会用到它，而这条路上一把也没铸。
-    use crate::account_v2::key_session::{self, KeyAccess};
-    let user_key = match key_session::access(&request.line_id) {
-        Ok(KeyAccess::NotKeyLine) => None,
-        Ok(KeyAccess::Ready { origin, key }) => Some((origin, key)),
-        Ok(KeyAccess::SignedOut) => return Ok(ActivationFailure::SignedOut.projection(&request)),
-        Err(()) => {
-            return Ok(
-                ActivationFailure::Adapter(AdapterFailure::SecureStorageUnavailable)
-                    .projection(&request),
-            )
-        }
-    };
-    let (origin, access_token) = match &user_key {
-        Some((origin, _)) => (origin.clone(), String::new()),
-        None => {
-            match native_session_access(&account_state, &request.line_id, session_epoch).await {
-                Ok(v) => v,
-                Err(NativeSessionFailure::SignedOut) => {
-                    return Ok(ActivationFailure::SignedOut.projection(&request))
-                }
-                Err(NativeSessionFailure::ServerUnavailable) => {
-                    return Ok(ActivationFailure::ServerUnavailable.projection(&request))
-                }
-                Err(NativeSessionFailure::AccountChanged) => {
-                    return Ok(ActivationFailure::ConfigurationFailed("account_changed")
-                        .projection(&request))
-                }
-            }
-        }
-    };
-    if !crate::provider_presets::allows_tool(&origin, &request.tool_id) {
-        return Ok(
-            ActivationFailure::ConfigurationFailed("provider_tool_unsupported")
-                .projection(&request),
-        );
-    }
-    let bindings = request.bindings();
-    if is_cancelled() {
-        return Ok(cancelled());
-    }
-    emit_activation_progress(&app, &request, "checking_models", 3);
-    let validated = permit
-        .cancel_safe(async {
-            match &user_key {
-                Some((_, key)) => {
-                    pasted_key::validate_models(&origin, key, &bindings, &request.tool_id).await
-                }
-                None => validate_models(&origin, &access_token, &bindings, &request.tool_id).await,
-            }
-        })
-        .await;
-    let transports = match validated {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => return Ok(e.projection(&request)),
-        Err(_) => return Ok(cancelled()),
-    };
-    let credential_before = match tool_credentials::snapshot(&request.tool_id) {
-        Ok(v) => v,
-        Err(_) => {
-            return Ok(
-                ActivationFailure::Adapter(AdapterFailure::SecureStorageUnavailable)
-                    .projection(&request),
-            )
-        }
-    };
-    let previous_record = match tool_credentials::load(&request.tool_id) {
-        Ok(v) => Some(v),
-        Err(CredentialFailure::Missing) if credential_before.is_none() => None,
-        Err(_) => {
-            return Ok(
-                ActivationFailure::Adapter(AdapterFailure::SecureStorageUnavailable)
-                    .projection(&request),
-            )
-        }
-    };
-    stage!("credentials");
-    let mut leases = Vec::new();
-    // 铸不出密钥的分组。**不再拖垮整单** —— 以前第一个失败的分组就让整次接入
-    // 回滚，用户只看到一句「暂时无法从野菜API获取接入信息」，而那句话背后有
-    // 十七个不同的原因，日志里也没有任何一行说是哪个分组。于是重试一百次还是
-    // 同一个分组失败，人就卡在这儿了。
-    let mut skipped: Vec<SkippedBinding> = Vec::new();
-    emit_activation_progress(&app, &request, "securing_access", 4);
-    if let Some((_, key)) = &user_key {
-        leases = pasted_key::leases(&bindings, key);
-    }
-    for binding in &bindings {
-        if leases
-            .iter()
-            .any(|(group, _)| group == &binding.billing_group)
-            || skipped
-                .iter()
-                .any(|s| s.billing_group == binding.billing_group)
-        {
-            continue;
-        }
-        if is_cancelled() || ensure_session_epoch(&account_state, session_epoch).is_err() {
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(if is_cancelled() {
-                cancelled()
-            } else {
-                ActivationFailure::ConfigurationFailed("account_changed").projection(&request)
-            });
-        }
-        let mut group_model_ids = bindings
-            .iter()
-            .filter(|candidate| candidate.billing_group == binding.billing_group)
-            .map(|candidate| candidate.model_id.clone())
-            .collect::<Vec<_>>();
-        group_model_ids.sort_unstable();
-        match acquire_token(
-            &origin,
-            &access_token,
-            &request.tool_id,
-            &binding.billing_group,
-            &group_model_ids,
-        )
-        .await
-        {
-            Ok(lease) => leases.push((binding.billing_group.clone(), lease)),
-            // 会话没了 / 助手在退出：不是这个分组的事，停下来，把已经铸出的
-            // 密钥删掉，按整单失败报 —— 而不是记成一个「跳过」。
-            Err(e) if token_failure_is_global(&e) => {
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(e.projection(&request));
-            }
-            Err(e) => {
-                // 记下来，其余分组照常。分组名是中转返回的数据，不进日志；
-                // 哈希（密钥名里本来就带这一截）足够把日志和后台的密钥对上，
-                // 模型 id 与 `codex_probe` 那几行的口径一致。
-                let reason = e.projection(&request).reason_code;
-                log::warn!(
-                    "activation stage=token_group_skipped tool={} group_hash={:08x} models={} reason={reason}",
-                    request.tool_id,
-                    group_hash(&binding.billing_group),
-                    group_model_ids.join(","),
-                );
-                skipped.extend(
-                    bindings
-                        .iter()
-                        .filter(|candidate| candidate.billing_group == binding.billing_group)
-                        .map(|candidate| SkippedBinding {
-                            model_id: candidate.model_id.clone(),
-                            billing_group: candidate.billing_group.clone(),
-                            reason_code: reason,
-                        }),
-                );
-            }
-        }
-    }
-    let leased_groups = leases
-        .iter()
-        .map(|(group, _)| group.clone())
-        .collect::<Vec<_>>();
-    let (bindings, transports) = match surviving_bindings(
-        bindings,
-        transports,
-        &leased_groups,
-        &skipped,
-        &request.model_id,
-    ) {
-        Ok(pair) => pair,
-        Err(blocker) => {
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(ToolActivationProjection::new(
-                &request,
-                "server_unavailable",
-                blocker.reason_code,
-            )
-            .with_skipped(skipped));
-        }
-    };
-    let mut transports = transports;
-    if is_cancelled() || ensure_session_epoch(&account_state, session_epoch).is_err() {
-        delete_created_tokens(&origin, &access_token, &leases).await;
-        return Ok(if is_cancelled() {
-            cancelled()
-        } else {
-            ActivationFailure::ConfigurationFailed("account_changed").projection(&request)
-        });
-    }
-    // 云厂商说哪种格式已经从表里查好了（`pasted_key::preset_transport`），不探。
-    let probe = crate::provider_presets::for_origin(&origin).is_none();
-    let probe_started = crate::probe_marks::now_ms();
-    if probe && request.tool_id == "codex_desktop" {
-        // 接入时探一次真实请求，把结论落进凭据 —— 桥之后按模型读它。
-        // 放在这里是因为要用 lease 铸出来的受限 key：`/v1/*` 不收账户令牌，
-        // 而 lease 到上一步才存在。
-        //
-        // 不另发进度事件：这一步用的就是刚铸出来的 key，本来就属于
-        // `securing_access`（上一条已经发过）。为它复用 `checking_models`
-        // 会让界面从「获取访问权限」倒退回「检查模型」，看着像出错了。
-        if permit
-            .cancel_safe(apply_codex_probes(
-                &origin,
-                &bindings,
-                &leases,
-                &mut transports,
-            ))
-            .await
-            .is_err()
-        {
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(cancelled());
-        }
-    }
-    if probe && matches!(request.tool_id.as_str(), "claude_code" | "claude_desktop") {
-        // 授权登录的站也要问：站点说某个型号支持 Anthropic 格式，分组背后的
-        // 线路不一定真的收。
-        if permit
-            .cancel_safe(pasted_key::apply_claude_probes(
-                &origin,
-                &request.tool_id,
-                &bindings,
-                &leases,
-                &mut transports,
-            ))
-            .await
-            .is_err()
-        {
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(cancelled());
-        }
-    }
-    if probe
-        && matches!(
-            request.tool_id.as_str(),
-            "codex_desktop" | "claude_code" | "claude_desktop"
-        )
-    {
-        crate::probe_marks::record(
-            &request.tool_id,
-            bindings.iter().map(|b| b.model_id.clone()).collect(),
-            probe_started,
-            crate::probe_marks::now_ms(),
-        );
-    }
-    stage!("tokens_start");
-    let credential = match credential_for_models(
+    Ok(configure::run(
+        &app,
         &request,
-        &origin,
-        &bindings,
-        &transports,
-        &leases,
-        previous_record.as_ref(),
-    ) {
-        Ok(v) => v,
-        Err(e) => {
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(e.projection(&request));
-        }
-    };
-    let credential = ToolCredential {
-        pasted_key: user_key.is_some(),
-        ..credential
-    };
-    stage!("tokens_ready");
-    let default_transport = bindings
-        .iter()
-        .position(|m| m.model_id == request.model_id)
-        .and_then(|i| transports[i]);
-    let recovery = match recovery.take() {
-        Some(store) => store,
-        None => match Store::open(true) {
-            Ok(Some(store)) => store,
-            _ => {
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(
-                    ActivationFailure::ConfigurationFailed("recovery_storage_unavailable")
-                        .projection(&request),
-                );
-            }
-        },
-    };
-    if desktop_lifecycle::requires_reload(&request.tool_id) {
-        if request.restart_running_app {
-            match permit
-                .cancel_safe(desktop_lifecycle::quit_for_reconfigure(
-                    &request.tool_id,
-                    &installation.path,
-                ))
-                .await
-            {
-                Ok(Ok(closed)) => reload_guard.record_normal_quit(closed),
-                Ok(Err(AdapterFailure::LaunchError("graceful_restart_required"))) => {
-                    delete_created_tokens(&origin, &access_token, &leases).await;
-                    return Ok(ToolActivationProjection::new(
-                        &request,
-                        "application_running",
-                        "graceful_restart_required",
-                    ));
-                }
-                Ok(Err(error)) => {
-                    delete_created_tokens(&origin, &access_token, &leases).await;
-                    return Ok(ActivationFailure::Adapter(error).projection(&request));
-                }
-                Err(_) => {
-                    delete_created_tokens(&origin, &access_token, &leases).await;
-                    return Ok(cancelled());
-                }
-            }
-        } else {
-            match desktop_lifecycle::is_running(&request.tool_id, &installation.path).await {
-                Ok(true) => {
-                    delete_created_tokens(&origin, &access_token, &leases).await;
-                    return Ok(ToolActivationProjection::new(
-                        &request,
-                        "application_running",
-                        "save_work_before_restart",
-                    ));
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    delete_created_tokens(&origin, &access_token, &leases).await;
-                    return Ok(ActivationFailure::Adapter(error).projection(&request));
-                }
-            }
-        }
-    }
-    stage!("lifecycle");
-    // Desktop apps can flush their own config while closing. Snapshot only
-    // after the graceful shutdown has completed; otherwise the transaction
-    // mistakes that legitimate final write for a competing configuration
-    // tool and sends the user into a false "higher precedence" failure.
-    emit_activation_progress(&app, &request, "preparing_settings", 5);
-    // A pre-0.4.19 receipt may currently show `yeschoy`, while its encrypted
-    // original snapshot still records the previous provider identifier. Reuse
-    // that identifier so upgrading users get the compatibility fix without
-    // first restoring or touching config.toml themselves.
-    let codex_provider_hint = if request.tool_id == "codex_desktop" {
-        match recovery.load(&request.tool_id) {
-            Ok(Some(record)) if record.original_known && !record.pending => record
-                .files
-                .iter()
-                .find(|file| {
-                    file.path
-                        .file_name()
-                        .is_some_and(|name| name == "config.toml")
-                })
-                .and_then(|file| codex_desktop::provider_id_from_snapshot(file.before.as_deref())),
-            Ok(_) => None,
-            Err(_) => {
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(
-                    ActivationFailure::ConfigurationFailed("recovery_storage_unavailable")
-                        .projection(&request),
-                );
-            }
-        }
-    } else {
-        None
-    };
-    let mut prepared = match prepare_adapter(
-        &request,
-        &credential,
-        default_transport,
-        codex_provider_hint.as_deref(),
-    ) {
-        Ok(v) => v,
-        Err(e) => {
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(ActivationFailure::Adapter(e).projection(&request));
-        }
-    };
-    stage!("prepared");
-    let receipt = Receipt {
-        tool_id: request.tool_id.clone(),
-        model_id: request.model_id.clone(),
-        line_id: request.line_id.clone(),
-        billing_group: request.billing_group.clone(),
-        updated_at_epoch_ms: now_epoch_ms(),
-        requires_background: needs_background(&request.tool_id, &credential),
-    };
-    let mut recovery_record =
-        match recovery.begin(receipt, prepared.changes(), previous_record.as_ref()) {
-            Ok(v) => v,
-            Err(e) => {
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(ActivationFailure::ConfigurationFailed(
-                    if e == connection_recovery::Failure::Changed {
-                        "recovery_pending"
-                    } else {
-                        "recovery_storage_unavailable"
-                    },
-                )
-                .projection(&request));
-            }
-        };
-    // 同意已经拿到了（`displace_claude_login`），这里才真的动钥匙串 —— 系统
-    // 会弹一次授权框。挪走而不是删掉，`manage_tool_connections_v1` 的 restore
-    // 分支会把它搬回去；在那之前若接入失败或被取消，回滚时就得搬回去
-    // （`restore_displaced_login`），所以记住这次到底有没有挪。
-    let mut login_displaced = false;
-    if request.tool_id == "claude_code" && request.displace_claude_login {
-        match tokio::task::spawn_blocking(crate::claude_login_takeover::take_over).await {
-            Ok(Ok(outcome)) => {
-                login_displaced = outcome == crate::claude_login_takeover::Outcome::Displaced;
-            }
-            // 用户在系统框上点了拒绝。不能当成成功继续 —— 那样会写完配置宣布
-            // 「设置已完成」，而 Claude Code 依旧走 claude.ai，正是这次要修的
-            // 那个不报错的错误。
-            Ok(Err(crate::claude_login_takeover::Failure::NotPermitted)) => {
-                let _ = recovery.abandon(&recovery_record);
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(
-                    ActivationFailure::ConfigurationFailed("claude_login_not_released")
-                        .projection(&request),
-                );
-            }
-            Ok(Err(_)) | Err(_) => {
-                let _ = recovery.abandon(&recovery_record);
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(
-                    ActivationFailure::ConfigurationFailed("claude_login_takeover_failed")
-                        .projection(&request),
-                );
-            }
-        }
-    }
-    let mut codex_history = if request.tool_id == "codex_desktop" {
-        let Some(home) = crate::platform::user_home() else {
-            let _ = recovery.abandon(&recovery_record);
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(
-                ActivationFailure::ConfigurationFailed("home_unavailable").projection(&request)
-            );
-        };
-        let Some(provider_id) = prepared.codex_provider_id() else {
-            let _ = recovery.abandon(&recovery_record);
-            delete_created_tokens(&origin, &access_token, &leases).await;
-            return Ok(
-                ActivationFailure::ConfigurationFailed("codex_history_takeover_failed")
-                    .projection(&request),
-            );
-        };
-        let provider_id = provider_id.to_owned();
-        match codex_history_on_worker(move || {
-            crate::codex_history_takeover::Takeover::begin(&home, &provider_id)
-        })
-        .await
-        {
-            Ok(history) => Some(history),
-            Err(error) => {
-                let _ = recovery.abandon(&recovery_record);
-                delete_created_tokens(&origin, &access_token, &leases).await;
-                return Ok(ActivationFailure::Adapter(error).projection(&request));
-            }
-        }
-    } else {
-        None
-    };
-    // Helper-owned runtimes are started by `start_local_adapter` only after
-    // both the credential and settings commits have succeeded.
-    if is_cancelled() {
-        if let Some(history) = codex_history.as_mut() {
-            let _ = history.rollback();
-        }
-        let _ = recovery.abandon(&recovery_record);
-        restore_displaced_login(login_displaced).await;
-        delete_created_tokens(&origin, &access_token, &leases).await;
-        return Ok(cancelled());
-    }
-    // No cancellation point between credential publication and local file commit.
-    let reopen_previous = reload_guard.closed;
-    // From here failures require an explicit successful rollback, not a Drop
-    // that could reopen a partially-written or unrecoverable configuration.
-    reload_guard.disarm();
-    emit_activation_progress(&app, &request, "applying_settings", 6);
-    let local_result = tool_credentials::store(&request.tool_id, &credential)
-        .map_err(|_| AdapterFailure::SecureStorageUnavailable)
-        .and_then(|()| prepared.commit());
-    stage!("committed");
-    log::info!(
-        "activation stage=local_commit tool={} ok={}",
-        request.tool_id,
-        local_result.is_ok()
-    );
-    let configured = match local_result {
-        Err(e) => Err(e),
-        Ok(()) => match permit
-            .cancel_safe(start_local_adapter(tool, &credential, runtimes))
-            .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(AdapterFailure::ConfigurationFailed(
-                "assistant_shutting_down",
-            )),
-        },
-    };
-    let mut desktop_open_attempted = false;
-    let result = finalize_after_start(
-        configured,
-        commit_codex_history_on_worker(&mut codex_history),
-        async {
-            if desktop_lifecycle::reloads_installation(&request.tool_id, &installation.path) {
-                if is_cancelled() {
-                    return Err(AdapterFailure::ConfigurationFailed("activation_cancelled"));
-                }
-                desktop_open_attempted = true;
-                emit_activation_progress(&app, &request, "opening_application", 7);
-                emit_activation_progress(&app, &request, "checking_application_started", 7);
-                desktop_lifecycle::open_and_wait(&request.tool_id, &installation.path).await?;
-            }
-            Ok(())
-        },
-        || {
-            if is_cancelled() {
-                return Err(AdapterFailure::ConfigurationFailed(
-                    if registration.cancellation.is_requested() {
-                        "activation_cancelled"
-                    } else {
-                        "assistant_shutting_down"
-                    },
-                ));
-            }
-            if ensure_session_epoch(&account_state, session_epoch).is_err() {
-                return Err(AdapterFailure::ConfigurationFailed("account_changed"));
-            }
-            recovery
-                .finish(&mut recovery_record)
-                .map_err(|_| AdapterFailure::ConfigurationFailed("recovery_receipt_failed"))?;
-            Ok(())
-        },
+        tool,
+        &registration.cancellation,
+        &account_state,
+        &installation_state,
+        runtimes,
     )
-    .await;
-    if result.is_ok() {
-        if let Some(history) = codex_history.as_mut() {
-            history.disarm();
-        }
-    }
-    if let Err(error) = result {
-        log::warn!(
-            "activation stage=rollback tool={} reason={:?}",
-            request.tool_id,
-            error
-        );
-        emit_activation_progress(&app, &request, "restoring_settings", 6);
-        let cleanup = recover_after_stop(
-            async {
-                if desktop_open_attempted {
-                    desktop_lifecycle::quit_for_reconfigure(&request.tool_id, &installation.path)
-                        .await?;
-                }
-                Ok(())
-            },
-            || {
-                restore_after_failure(
-                    &request,
-                    &mut prepared,
-                    &recovery_record,
-                    credential_before.as_deref(),
-                    previous_record,
-                    &origin,
-                    &access_token,
-                    &leases,
-                    &claude_code_runtime,
-                    &claude_runtime,
-                    &codex_runtime,
-                    &dsh_runtime,
-                    &permit,
-                    &mut codex_history,
-                    login_displaced,
-                )
-            },
-        )
-        .await;
-        if let Some(failure) = cleanup {
-            return Ok(ActivationFailure::Adapter(failure).projection(&request));
-        }
-        if recovery.abandon(&recovery_record).is_err() {
-            return Ok(
-                ActivationFailure::ConfigurationFailed("recovery_receipt_failed")
-                    .projection(&request),
-            );
-        }
-        if (reopen_previous || desktop_open_attempted)
-            && !shutdown_coordinator::global().is_shutting_down()
-            && desktop_lifecycle::open_and_wait(&request.tool_id, &installation.path)
-                .await
-                .is_err()
-        {
-            return Ok(
-                ActivationFailure::ConfigurationFailed("previous_app_reopen_failed")
-                    .projection(&request),
-            );
-        }
-        return Ok(if desktop_open_attempted {
-            let reason = if matches!(error, AdapterFailure::LaunchError(_)) {
-                "desktop_start_failed_restored"
-            } else {
-                "desktop_change_failed_restored"
-            };
-            ActivationFailure::ConfigurationFailed(reason).projection(&request)
-        } else {
-            rolled_back(error).projection(&request)
-        });
-    }
-    let open_result =
-        if desktop_lifecycle::reloads_installation(&request.tool_id, &installation.path) {
-            Ok(()) // Already opened and observed before the transaction finished.
-        } else {
-            emit_activation_progress(&app, &request, "opening_application", 7);
-            open_configured_adapter(tool, &installation, &credential, &dsh_runtime).await
-        };
-    stage!("opened");
-    log::info!(
-        "activation stage=open tool={} ok={}",
-        request.tool_id,
-        open_result.is_ok()
-    );
-    // The committed configuration now references only scoped keys. Broad or
-    // stale helper-owned predecessors can be retired without risking rollback
-    // to a key that was deleted mid-transaction. This cleanup is deliberately
-    // scheduled only after the user-facing application open has been tried.
-    retire_superseded_tokens(&origin, &access_token, &leases);
-    if user_key.is_none() {
-        retire_dropped_group_tokens(
-            &origin,
-            &access_token,
-            &request.tool_id,
-            previous_record.as_ref(),
-            &bindings,
-        )
-        .await;
-    }
-    if let Err(error) = open_result {
-        let reason = match error {
-            AdapterFailure::LaunchError(reason) => reason,
-            _ => "configuration_ready_open_failed",
-        };
-        return Ok(
-            ToolActivationProjection::new(&request, "launch_failed", reason).with_skipped(skipped),
-        );
-    }
-    emit_activation_progress(&app, &request, "complete", 7);
-    // 这两条是「设置已经写进去了」的出口，所以必须带上 `skipped`：其余返回点
-    // 都已经回滚，跳过了谁不再有意义。
-    Ok(ToolActivationProjection::new(
-        &request,
-        "ready",
-        if desktop_lifecycle::reloads_installation(&request.tool_id, &installation.path) {
-            "desktop_start_observed"
-        } else {
-            "configuration_ready"
-        },
-    )
-    .with_skipped(skipped))
+    .await)
 }
 
 #[derive(Deserialize)]
@@ -2195,6 +881,7 @@ pub async fn manage_tool_connections_v1(
 
 #[cfg(test)]
 mod tests {
+    use super::configure::*;
     use super::*;
     use crate::tool_registry::tool_for_token_name;
 
@@ -2202,7 +889,10 @@ mod tests {
     async fn no_key_is_picked_while_the_last_plans_keys_are_still_being_removed() {
         // 换回原方案时，账户里那把旧密钥可能正要被后台删掉；这时去挑密钥会挑中它。
         let cleaning = DROPPED_GROUP_CLEANUP.lock().await;
-        let picking = acquire_token("http://127.0.0.1:9", "session", "claude_code", "flash", &[]);
+        let api = NativeTokenApi {
+            access_token: "session",
+        };
+        let picking = acquire_token(&api, "http://127.0.0.1:9", "claude_code", "flash", &[]);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), picking)
                 .await
@@ -3111,6 +1801,260 @@ mod tests {
         );
     }
 
+    /// 某个分组铸不出密钥时，中转在创建这一步回 success=false，其余请求照常。
+    struct GroupFailingTokens {
+        inner: FakeTokens,
+        blocked_group: String,
+    }
+
+    impl TokenApi for GroupFailingTokens {
+        async fn request(
+            &self,
+            method: Method,
+            url: &str,
+            body: Option<Value>,
+        ) -> Result<(u16, Value), ActivationFailure> {
+            let blocked_create = method == Method::POST
+                && url.ends_with("/api/token/")
+                && body
+                    .as_ref()
+                    .and_then(|body| body.get("group"))
+                    .and_then(Value::as_str)
+                    == Some(self.blocked_group.as_str());
+            if blocked_create {
+                return Ok((200, json!({"success":false,"message":"group disabled"})));
+            }
+            self.inner.request(method, url, body).await
+        }
+    }
+
+    fn activation_request(
+        tool_id: &str,
+        model: &str,
+        bindings: Vec<ModelBinding>,
+    ) -> ToolActivationRequest {
+        ToolActivationRequest {
+            request_id: "activation-test".into(),
+            line_id: "mainland_optimized".into(),
+            tool_id: tool_id.into(),
+            model_id: model.into(),
+            installation_id: "i0123456789abcdef".into(),
+            billing_group: bindings
+                .first()
+                .map(|binding| binding.billing_group.clone())
+                .unwrap_or_default(),
+            models: Some(bindings),
+            installation_job_id: None,
+            restart_running_app: false,
+            displace_claude_login: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn mint_tokens_skips_a_group_the_station_refuses_and_mints_the_rest() {
+        let api = GroupFailingTokens {
+            inner: FakeTokens::default(),
+            blocked_group: "promo".into(),
+        };
+        let bindings = vec![binding("kimi-k3", "default"), binding("glm-5.3", "promo")];
+        let request = activation_request("pi", "kimi-k3", bindings.clone());
+        let mut leases = Vec::new();
+        let skipped = mint_tokens(
+            &api,
+            "https://mock.invalid",
+            &request,
+            &bindings,
+            &mut leases,
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(leases.len(), 1);
+        assert_eq!(leases[0].0, "default");
+        assert!(leases[0].1.created);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].model_id, "glm-5.3");
+        assert_eq!(skipped[0].billing_group, "promo");
+    }
+
+    #[tokio::test]
+    async fn mint_tokens_stops_the_whole_order_when_the_session_is_gone() {
+        // 会话失效（list 直接 401）不是某个分组的事：整单停下，一个跳过也不记。
+        let api = FakeTokens::default();
+        api.signed_out.store(true, Ordering::Relaxed);
+        let bindings = vec![binding("kimi-k3", "default"), binding("glm-5.3", "promo")];
+        let request = activation_request("pi", "kimi-k3", bindings.clone());
+        let mut leases = Vec::new();
+        let refused = mint_tokens(
+            &api,
+            "https://mock.invalid",
+            &request,
+            &bindings,
+            &mut leases,
+            || Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            refused,
+            Refusal::Failed(ActivationFailure::SignedOut)
+        ));
+        assert!(leases.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mint_tokens_keeps_the_leases_it_already_minted_when_cancelled_midway() {
+        let api = FakeTokens::default();
+        let bindings = vec![binding("kimi-k3", "default"), binding("glm-5.3", "promo")];
+        let request = activation_request("pi", "kimi-k3", bindings.clone());
+        let mut leases = Vec::new();
+        let checks = std::cell::Cell::new(0);
+        let refused = mint_tokens(
+            &api,
+            "https://mock.invalid",
+            &request,
+            &bindings,
+            &mut leases,
+            || {
+                checks.set(checks.get() + 1);
+                if checks.get() > 1 {
+                    Err(failed("activation_cancelled"))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            refused,
+            Refusal::Failed(ActivationFailure::ConfigurationFailed(
+                "activation_cancelled"
+            ))
+        ));
+        assert_eq!(
+            leases.len(),
+            1,
+            "already minted keys stay in the footprint for the caller to retract"
+        );
+    }
+
+    fn pending_journal(
+        root: &std::path::Path,
+        store: &Store,
+        tool_id: &str,
+    ) -> connection_recovery::Record {
+        let change = crate::tool_adapters::common::FileTransaction::stage_with_snapshot(
+            root.join("config.json"),
+            None,
+            br#"{"ours":true}"#.to_vec(),
+        )
+        .unwrap()
+        .changes()[0]
+            .clone();
+        store
+            .begin(
+                Receipt {
+                    tool_id: tool_id.into(),
+                    model_id: "kimi-k3".into(),
+                    line_id: "mainland_optimized".into(),
+                    billing_group: "default".into(),
+                    updated_at_epoch_ms: 0,
+                    requires_background: false,
+                },
+                &[change],
+                None,
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn discard_deletes_only_the_keys_minted_this_time_and_abandons_the_journal() {
+        let root = crate::tool_adapters::common::temporary_working_directory("activation-discard")
+            .unwrap();
+        let store = Store::at(root.clone());
+        let record = pending_journal(&root, &store, "pi");
+        assert!(record.pending);
+        let api = FakeTokens::default();
+        let footprint = Footprint {
+            leases: vec![
+                (
+                    "default".to_owned(),
+                    TokenLease {
+                        id: 5,
+                        key: "sk-minted-now".into(),
+                        created: true,
+                        retire_after_commit: vec![],
+                    },
+                ),
+                (
+                    "promo".to_owned(),
+                    TokenLease {
+                        id: 6,
+                        key: "sk-reused".into(),
+                        created: false,
+                        retire_after_commit: vec![],
+                    },
+                ),
+            ],
+            journal: Some(Journal { store, record }),
+            ..Footprint::default()
+        };
+        footprint.discard(&api, "https://mock.invalid").await;
+        let requests = api.requests.lock().unwrap();
+        assert!(requests
+            .iter()
+            .any(|(method, path)| method == Method::DELETE && path == "/api/token/5"));
+        assert!(
+            !requests
+                .iter()
+                .any(|(method, path)| method == Method::DELETE && path == "/api/token/6"),
+            "a key that was only reused must survive a rollback"
+        );
+        drop(requests);
+        let verify = Store::at(root);
+        assert!(
+            verify.load("pi").unwrap().is_none(),
+            "the pending journal is abandoned"
+        );
+    }
+
+    #[tokio::test]
+    async fn release_reports_a_journal_it_could_not_abandon_but_still_deletes_the_keys() {
+        let root = crate::tool_adapters::common::temporary_working_directory("activation-release")
+            .unwrap();
+        let store = Store::at(root.clone());
+        let record = pending_journal(&root, &store, "pi");
+        // 撤日志这一步注定要失败：加密日志的路径变成一个目录，remove_file 必然
+        // 报错。令牌删除必须先于这一步发生，失败也要如实上报（日志留到最后撤）。
+        let sealed = root.join("pi.sealed");
+        std::fs::remove_file(&sealed).unwrap();
+        std::fs::create_dir(&sealed).unwrap();
+        let api = FakeTokens::default();
+        let footprint = Footprint {
+            leases: vec![(
+                "default".to_owned(),
+                TokenLease {
+                    id: 7,
+                    key: "sk-minted-now".into(),
+                    created: true,
+                    retire_after_commit: vec![],
+                },
+            )],
+            journal: Some(Journal { store, record }),
+            ..Footprint::default()
+        };
+        assert!(footprint
+            .release(footprint.journal.as_ref(), &api, "https://mock.invalid")
+            .await
+            .is_err());
+        assert!(api
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, path)| method == Method::DELETE && path == "/api/token/7"));
+    }
     #[derive(Default)]
     struct FakeTokens {
         tokens: std::sync::Mutex<Vec<Value>>,

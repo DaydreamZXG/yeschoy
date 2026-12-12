@@ -411,21 +411,14 @@ pub(super) async fn fetch_token_key(
 pub(super) static DROPPED_GROUP_CLEANUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(super) async fn acquire_token(
+    api: &impl TokenApi,
     origin: &str,
-    access_token: &str,
     tool_id: &str,
     group: &str,
     model_ids: &[String],
 ) -> Result<TokenLease, ActivationFailure> {
     drop(DROPPED_GROUP_CLEANUP.lock().await);
-    acquire_token_using(
-        &NativeTokenApi { access_token },
-        origin,
-        tool_id,
-        group,
-        model_ids,
-    )
-    .await
+    acquire_token_using(api, origin, tool_id, group, model_ids).await
 }
 
 /// 这个错误是整单的，不是某个分组的。
@@ -453,7 +446,7 @@ pub(super) trait TokenApi {
 }
 
 pub(super) struct NativeTokenApi<'a> {
-    access_token: &'a str,
+    pub(super) access_token: &'a str,
 }
 impl TokenApi for NativeTokenApi<'_> {
     async fn request(
@@ -577,27 +570,27 @@ pub(super) fn created_token_id(value: &Value, name: &str) -> Option<u64> {
         .flatten()
 }
 
-pub(super) async fn delete_created_token(origin: &str, access_token: &str, lease: &TokenLease) {
+pub(super) async fn delete_created_token(api: &impl TokenApi, origin: &str, lease: &TokenLease) {
     if lease.created {
-        let _ = native_account_json(
-            Method::DELETE,
-            &format!("{origin}/api/token/{}", lease.id),
-            access_token,
-            None,
-        )
-        .await;
+        let _ = api
+            .request(
+                Method::DELETE,
+                &format!("{origin}/api/token/{}", lease.id),
+                None,
+            )
+            .await;
     }
 }
 
 pub(super) async fn delete_created_tokens(
+    api: &impl TokenApi,
     origin: &str,
-    access_token: &str,
     leases: &[(String, TokenLease)],
 ) {
     futures::future::join_all(
         leases
             .iter()
-            .map(|(_, lease)| delete_created_token(origin, access_token, lease)),
+            .map(|(_, lease)| delete_created_token(api, origin, lease)),
     )
     .await;
 }

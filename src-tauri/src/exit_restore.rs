@@ -206,6 +206,10 @@ mod tests {
             ("lib.rs", include_str!("lib.rs")),
             ("tool_activation.rs", include_str!("tool_activation.rs")),
             (
+                "tool_activation/configure.rs",
+                include_str!("tool_activation/configure.rs"),
+            ),
+            (
                 "tool_activation/connections.rs",
                 include_str!("tool_activation/connections.rs"),
             ),
