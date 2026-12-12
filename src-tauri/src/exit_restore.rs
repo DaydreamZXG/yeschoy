@@ -245,6 +245,14 @@ mod tests {
                 "connection_recovery.rs",
                 include_str!("connection_recovery.rs"),
             ),
+            (
+                "connection_recovery/merge.rs",
+                include_str!("connection_recovery/merge.rs"),
+            ),
+            (
+                "connection_recovery/follow.rs",
+                include_str!("connection_recovery/follow.rs"),
+            ),
             ("tool_credentials.rs", include_str!("tool_credentials.rs")),
             (
                 "shutdown_coordinator.rs",
