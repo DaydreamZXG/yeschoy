@@ -38,6 +38,15 @@ function pressable(target: EventTarget | null) {
   return target instanceof Element && !!target.closest("button, a");
 }
 
+function closeWindow() {
+  const native = nativeWindow();
+  if (!native) {
+    askToQuit();
+    return;
+  }
+  void native.close().catch(() => askToQuit());
+}
+
 export function WindowBar({ frame }: { frame: WindowFrame }) {
   const { t } = useTranslation();
   const [maximized, setMaximized] = useState(false);
@@ -139,8 +148,9 @@ export function WindowBar({ frame }: { frame: WindowFrame }) {
         type="button"
         className="shut"
         aria-label={t("kaifan.window.close")}
-        // 直接问界面里那个退出框；不走系统关窗，否则 Windows 上弹的是系统自带的提示框。
-        onClick={askToQuit}
+        // 和 Cmd+W 一样走原生关窗：由原生侧决定进轻量后台，还是在还原失败时再问一次。
+        // 关不了（浏览器预览、权限缺失）就退回界面里的退出框，别让按钮点了没反应。
+        onClick={closeWindow}
       >
         <svg viewBox="0 0 12 12" aria-hidden="true">
           <path d="M1.5 1.5l9 9M10.5 1.5l-9 9" />

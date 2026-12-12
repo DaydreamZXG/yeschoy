@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 
 describe("没有系统标题栏的窗口", () => {
-  it("自己画的三个按钮各管一件事", () => {
+  it("自己画的三个按钮各管一件事", async () => {
     const asked = vi.fn();
     window.addEventListener("kaifan:open-exit-choice", asked);
     render(<WindowBar frame="own" />);
@@ -28,9 +28,20 @@ describe("没有系统标题栏的窗口", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(native.minimize).toHaveBeenCalledTimes(1);
     expect(native.toggleMaximize).toHaveBeenCalledTimes(1);
-    // 关闭问的是界面里的退出框，不是系统关窗。
-    expect(native.close).not.toHaveBeenCalled();
-    expect(asked).toHaveBeenCalledTimes(1);
+    // 关闭走原生关窗，由原生侧收进轻量后台，不再弹界面里的退出框。
+    expect(native.close).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(asked).not.toHaveBeenCalled();
+    window.removeEventListener("kaifan:open-exit-choice", asked);
+  });
+
+  it("原生关窗失败时退回界面里的退出框", async () => {
+    native.close.mockRejectedValueOnce(new Error("denied"));
+    const asked = vi.fn();
+    window.addEventListener("kaifan:open-exit-choice", asked);
+    render(<WindowBar frame="own" />);
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
     window.removeEventListener("kaifan:open-exit-choice", asked);
   });
 
