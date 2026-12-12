@@ -608,6 +608,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   open_feedback_v1: () => null,
   purge_all_data_v1: () => null,
   account_poll_authorization_v2: (a) => account(rid(a), scenario),
+  account_open_authorization_v2: (a) => account(rid(a), scenario),
   account_begin_authorization_v2: (a) => account(rid(a), "signed_out"),
   account_cancel_authorization_v2: (a) => account(rid(a), "signed_out"),
   account_logout_v2: (a) => account(rid(a), "signed_out"),
@@ -651,7 +652,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     );
   },
   station_trust_origin_v1: (a) => (a as { origin: string }).origin,
-  station_trust_state_v1: () => ({ trusted: [], builtin: [], pending: [] }),
+  station_connect_confirm_origin_v1: () => null,
   station_probe_v1: async (a) => {
     const r = (a as { request: { origin: string; token?: string } }).request;
     const origin = r.origin.startsWith("http")
@@ -712,8 +713,26 @@ const handlers: Record<string, (a: Args) => unknown> = {
   configure_desktop_tool_v2: (a) => activationResult(a),
   manage_app_installation_v2: (a) => installation(a),
   read_desktop_exit_state: () => ({ closeRequested: false, shutdown: null }),
-  set_window_appearance: () => null,
-  open_config_folder: () => null,
+  dismiss_desktop_exit_prompt: () => null,
+  background_desktop_assistant: () => null,
+  // 预览里没有真的退出：停在进度那一屏，选没选「还原」看得出区别。
+  quit_desktop_assistant: (a) => ({
+    status: (a as { restoreSettings?: boolean }).restoreSettings
+      ? "restoring_settings"
+      : "exiting",
+  }),
+  cancel_tool_activation_v1: (a) => ({
+    requestId: rid(a),
+    status: "cancel_requested",
+  }),
+  // 不演远端目录：界面照常用内置的那份。
+  refresh_model_catalog_v1: (a) => ({
+    schemaVersion: 1,
+    requestId: rid(a),
+    status: "bundled",
+    reasonCode: "not_newer",
+  }),
+  set_ui_language_v1: () => null,
   manage_desktop_update_v1: (a) => {
     // `?s=update_ready` 报有新版本；其余场景查完就是「已经是最新」。
     const asked =
@@ -732,13 +751,6 @@ const handlers: Record<string, (a: Args) => unknown> = {
       reasonCode: phase,
     };
   },
-  scan_tools_read_only_v2: (a) => ({
-    requestId: rid(a),
-    schemaVersion: 2,
-    platform: "macos",
-    phase: "ready",
-    tools: [],
-  }),
 };
 
 const internals = {

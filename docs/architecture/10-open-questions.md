@@ -1,0 +1,32 @@
+# 10 待决问题与假设
+
+## 10.1 待决问题
+
+| # | 问题 | 为什么重要 | 建议与依据 | 谁来定 |
+|---|---|---|---|---|
+| Q1 | 未来 1–2 年还会以什么频率新增/修改工具？ | 决定 P3–P5 的投入是否划算；若明确「不再加工具」，[05](05-candidate-architectures.md) 的方案 A（原地加固）就够 | 近 82 个提交新增了 2 个工具、多轮大改（ZCode、Linux ZCode、目录刷新），暂无减速迹象；先按 B 走，P0–P2 无论如何都值得 | 维护者 |
+| Q2 | 会不会出现第二类站点，或「纯直连、无站点」版本？ | 决定 P6 做不做；没有第二实现，trait 是纯成本 | 不预做；P5 的窄接口先收住桥接对 `account_v2` 的直捅 | 维护者 |
+| Q3 | 远程模型目录的信任模型（D10） | 现在的 `.sha256` 同主机校验 + 普通 reqwest + 触发改写第三方配置，链条太弱 | 起步：改走 `net_route`、拒绝重定向、主机白名单；目标：用 minisign 签目录，复用更新器的公钥体系 | 维护者 |
+| Q4 | official/partner 渠道代码删不删？`build.rs` 的授权页来源限制放不放开（S13）？ | 影响 OSS 分叉的可构建性与安全边界 | 维持 fail-closed 原则；若放开，限制改成「编译期显式声明 + 文档警示」而不是任意值 | 维护者 |
+| Q5 | 要不要意图日志与崩溃后向前完成（cc-switch `mode/operation` 的做法）？ | 当前崩溃语义是「下次启动还原」（安全方向）；向前完成能少打扰用户但复杂 | P3/P4 稳定后再议；出现「崩溃后要求用户手动清理」的真实反馈再上 | 维护者 |
+| Q6 | Linux 要不要进 PR CI 原生编译？ | D5 这类 Linux 特有缺陷（浏览器打不开）PR 阶段发现不了；但 CI 分钟紧张 | 折中：nightly/weekly Linux build + 冒烟（代价小，见 [07 · 7.9](07-migration-roadmap.md)） | 维护者 |
+| Q7 | 要不要用 ts-rs/schemars 从 Rust 生成 TS 类型？ | 能消掉一部分手写解码器样板 | 暂不（[ADR-0004](adr/0004-ipc-contract-fixtures.md)）；等 golden 对齐跑了两个版本、漂移痛点仍在时再评估 | 维护者 |
+| Q8 | 治理：`AGENTS.md` 入库？CODEOWNERS 扩充？维护者备份（bus factor 1，R13）？ | 单人项目的连续性 | 三项都建议做；`AGENTS.md` 入库只是删 `.gitignore` 一行 | 维护者 |
+| Q9 | 发布门禁（`release.yml` gate）要不要补 clippy 和 Rust 测试？ | 当前 gate 只到 fmt；发布质量靠 PR CI 间接保证 | 建议补：两步脚本各一行，成本极低 | 维护者 |
+| Q10 | 型号查找的两处大小写分歧要不要对齐？（`contracts/model-lookup.vectors.json` 里写了 `rust`/`ts` 两个答案的两条） | `Claude-Sonnet-4-6`：Rust 的 profile 对 `claude-` 开头的 id 只认官方写法（`7ecca46` 起），TS 不分大小写，界面会标注能力，写进 Claude 配置的那侧不认。`Gemini-3.7-Flash-HIGH`：TS 拆档位后缀不分大小写（`profile.test.ts` 有专门用例），Rust 的 `split_effort_suffix` 区分大小写，像是只修了一侧 | 第一条是有意的（写配置的那侧不猜），保持现状。第二条建议让 Rust 也不分大小写，但它影响写进第三方配置的能力族和路由，先确认 `split_effort_suffix` 区分大小写是不是故意的，再改，并同步改向量 | 维护者 |
+
+## 10.2 本设计依赖的假设
+
+1. **重构期行为冻结**：除 03 里声明为缺陷修复的行为（D5、D9 等），用户可感知行为不变。
+2. **单人 + AI 代理的节奏**：每个 PR ≤ 约 1000 行、单一关注点、可独立评审。
+3. **13 个工具的集合在代码内封闭**：不做运行时插件（[06 · 6.16](06-target-architecture.md)）；新增工具是发版行为。
+4. **用户数据格式不动**：除 PR-4.3 的前向兼容 journal 条目（[08](08-risks.md) R4）。
+5. **依赖策略不变**：`Cargo.lock` 与本地缓存内已有的 crate，`--locked --offline` 必须一直可构建；proxy crate 是 path 依赖，不新增 registry 依赖。
+6. **发布渠道与签名体系现状延续**：社区版 minisign 公钥、Gitee 镜像、cron 刷新下载站。
+7. **Tauri 2 / React 18 / 现有工具链不升级**：版本升级是独立工作，不与结构重构混在一个 PR。
+
+## 10.3 假设被打破时怎么办
+
+- 假设 3 被打破（要做插件）：先重读 [05](05-candidate-architectures.md) 候选 E 的反面清单，写新 ADR 推翻 [ADR-0002](adr/0002-modular-monolith-single-crate.md) 的部分结论。
+- 假设 4 被打破（要动 `.sealed` 或钥匙串）：必须新增版本迁移路径 + 旧格式读取测试 + 灰度发布计划，且单独立项，不与结构重构混做。
+- 假设 5 被打破（要加依赖）：先更新 `AGENTS.md` §4.2 的依赖策略，再评估是否真的没有本地实现可写。

@@ -1,0 +1,134 @@
+# 07 迁移路线图
+
+> 状态列记录每个 PR 的进度。完成一个 PR 后更新状态；完成一个阶段后按 [09](09-acceptance-criteria.md) 重新测量并填实测值。作者的功能改动提交为 `581f7fa`，P0、P1 的改动是紧随其后的一个提交；两者都只在本地 `main`，尚未推送。
+
+## 7.0 原则与前置
+
+- **每个 PR 独立可合并、可发布、可 revert**。行为不变（除明确声明的修复，如 D5/D9）。
+- **守卫先行**：先加新测试（红→绿），再动结构；删旧守卫永远在替代品进 CI 之后。
+- **前置条件**：[03 · D1](03-problems-and-tech-debt.md#d1)（Windows 删除安装目录）由作者本人修复后再开工；那段代码在作者的提交 `581f7fa` 里，路线图不碰。
+- 每阶段结束打 tag（`arch-p<N>-done`），中途停下不劣于现状。
+
+## 7.1 P0 缺陷与护栏（约 2 人周）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-0.1 | 修 D2（对话框名单取自 `TARGETS`）、D3（`unreachable!` → 稳定错误码）、D8（Unix rename 后 fsync 父目录） | 未知工具名不再显示「DSH web」；`open_connection.rs:402` 无 panic 路径；fsync 有单测（临时目录上调用成功） | 已完成。Windows 分支本机无法编译，靠 CI 的 Windows 任务验证 |
+| PR-0.2 | 修 D4（`device_scope_at(root)`，测试不再碰 HOME）、D5（Linux `xdg-open`）、D6（`OPENCODE_CONFIG` 进 `WANTED` 与 `CLEARED_BEFORE_PROBE`） | 隔离棘轮测试；Linux 手工 QA 打开浏览器；shell 环境测试覆盖新变量 | 已完成。D5 依次试 `xdg-open`、`gio open`；Linux 真机 QA 未做 |
+| PR-0.3 | 修 D12（labeler 路径、actionlint glob、T8 脚本的 VENDOR.md 断言）、D11（TS 来源校验补拒绝主机，对齐 Rust） | 三个脚本/检查通过；共享测试向量正式化留给 P2 | 已完成。T8 通过；actionlint 无告警（本机没有 shellcheck，shell 片段未检查） |
+| PR-0.4 | IPC 盘点：`contracts/ipc-commands.golden.json` + Rust 侧 `generate_handler!` 对齐测试 + 前端调用扫描测试 + mockIpc 对齐（补 8 个缺失、处置 4 个死桩）；12 个未调用命令逐个删或豁免 | golden 对齐测试全绿（09 M10 从 12/8 到 0/0） | 已完成。12 个命令全部先豁免，删不删由维护者按 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录逐条决定 |
+| PR-0.5 | `run-rust-tests.py` 改按唯一测试名点名（断言无重名），`ALLOWED_IGNORED` 语义不变 | `scripts/ci` 单测通过；搬家演练：临时挪一个模块全绿 | 已完成。`scripts/ci` 13 个单测通过；搬家演练 993 个测试全绿 |
+| PR-0.6 | 根目录 `ARCHITECTURE.md`（短，指向本目录）；按 `AGENTS.md` §13 清单修过期文档；`.gitignore` 去掉 `AGENTS.md`（若 [10](10-open-questions.md) 的 Q8 同意） | 文档巡检清单清零（09 M14 起步） | 已完成。修了 README、CONTRIBUTING、PR 模板、`docs/adding-a-tool.md`、`deploy/self-update/README.md`、`docs/OPEN_SOURCE.md`；`.gitignore` 未改，等 Q8 |
+| PR-0.7 | 修 D7（`helper_serves` 收窄为把 helper 命令写进配置的三个应用：`claude_code`、`pi`、`codex_desktop`） | 新测试遍历 13 个工具；把规则改回旧写法时测试变红 | 已完成 |
+
+**阶段退出**：D1–D8、D11、D12 关闭；M10/M12 达标；09 基线表全部填上实测值。
+
+**当前进度**：D2–D8、D11、D12 已修；M10、M12 达标；实测值见 [09 · 9.5](09-acceptance-criteria.md#p0-measurements)。还差 D1（作者提交 `581f7fa` 里的 `storage.rs`，路线图不碰），所以 P0 还不能打 `arch-p0-done`。
+
+## 7.2 P1 工具注册表（约 1.5 人周）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-1.1 | `ToolId` + `ToolSpec` + `TOOLS`；6 份列表改派生（03 · S1 的清单逐个消灭）；D2/D3 改成穷尽匹配 | `rg '"claude_code"'` 类字面量只剩 registry 与适配器自身；编译器接管穷尽性 | 已完成。新文件 `src-tauri/src/tool_registry.rs`；`TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS` 删除，`allowed()`、`exit_restore::TOOLS`、`account_v2` 的清理循环改读注册表；D3 那处改成对 `ToolId` 的穷尽匹配。字面量这条只做到一部分：生产代码里的 slug 字面量从 644 降到 428，剩下的是适配器分派、还原规则、安装和检测里的按工具分支，归 P3/P4，分布见 [09 · 9.5](09-acceptance-criteria.md#p1-measurements) |
+| PR-1.2 | golden 导出（`contracts/tool-registry.golden.json`）+ 前端 `ACTIVATION_TOOL_IDS`/`WORKBENCH_APPS` 对齐测试 + 型号查找测试向量两侧统一 | golden 三件套进 CI；M2 = 0 | 已完成。Rust 快照测试加 `src/configuration/toolRegistry.test.ts`（顺序、可新接与退役名单、展示名）。型号查找改为两侧都跑 `contracts/model-lookup.vectors.json`：15 条向量，其中 2 条是已知分歧，记为 [Q10](10-open-questions.md) |
+| PR-1.3 | D7 考古（旧版本是否往 7 个工具的配置写过 helper 命令；查 git 历史与 `connection_recovery` 的旧格式识别）→ 收窄 `helper_serves` 为 `helper_served` 标志 | 考古结论写进 PR 描述；收窄后有真实配置回归测试 | 已完成。考古：公开历史最早是 0.5.1 快照 `b8d9283`，其中往配置里写 helper 命令的只有 claude_code、pi、codex_desktop，和 PR-0.7 的结论一致；更早的版本仍无法核对（[08](08-risks.md) R2 的剩余风险不变）。`helper_serves` 改读 `helper_served`；新测试拿已发布版本写出的真实配置逐条解析 helper 参数；客户端挪位置后的跟随改写也改为只处理 `helper_served` 的应用 |
+
+**阶段退出**：M1/M2/M3 达标（M1 用下一个真实工具实测，本阶段先测「清单类改动面」）。
+
+**当前进度**：M2 = 0；M3 的对齐测试是绿的；M1 的清单类子项（六份列表、bundle id、token_code）已清零，实测见 [09 · 9.5](09-acceptance-criteria.md#p1-measurements)。M1 本身要等下一个真实工具接入时才能测。
+
+有意没有收进注册表、留给后续阶段的：
+
+- 适配器分派：`prepare_adapter`、`start_local_adapter`、`needs_background`、`legacy_paths` 等，归 P3 的 PR-3.3。
+- `connection_recovery` 里的工具规则，归 P4。
+- 桌面应用检测（`desktop_app_discovery*`）、安装来源（`app_installation/catalog.rs`）、Windows 上的 exe 名（`manual_locations.rs`）里的按工具分支。这些事实各自只在一处使用，按 [ADR-0003](adr/0003-tool-registry-closed-enum.md) 的字段纪律不进注册表。
+- `tool_discovery_core`、`config_reveal` 的旧词汇。它们服务的命令在 IPC golden 里是豁免状态，等维护者决定删不删。
+- 03 · D6 说的「注册表声明环境变量」没做，理由见 [03 · D6](03-problems-and-tech-debt.md#d6)。
+- 前端 `joinOutcome`、`cardInfo`、`undo`、`Join`、`Reveal`、`mockIpc` 里的应用知识只做展示，仍手写。
+
+## 7.3 P2 拆环 + proxy crate（约 2 人周）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-2.1 | 挪错位函数：`user_home` → platform、`open_system_browser` → platform、`shared_http_client` → net、`connect_origin_is_acceptable` → 独立纯逻辑模块、`tool_for_token_name` → registry、`activation_line_id_is_valid` → 纯逻辑模块 | 每挪一个，环缩小；`module_graph.py` 输出贴进 PR | 未开始 |
+| PR-2.2 | 反转 `model_catalog → connection_recovery`：目录刷新的编排进 activation 用例，recovery 只暴露 `apply_model_profiles` | 调用方向单一；刷新行为回归测试 | 未开始 |
+| PR-2.3 | `open_connection` 并入 activation；`native_shell`（→app）与 `ui_language`（→platform）分层，消掉 2 模块环 | 2 模块环消失 | 未开始 |
+| PR-2.4 | `src-tauri` workspace + `crates/yeschoy-proxy`；sha256 清单随迁；`ci.yml`/`wsl2-nightly.yml` clippy/build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用；`build-local.mjs` dry-run 冒烟 | `--locked --offline` 可构建；发布脚本路径未变；CI 分钟不显著上涨 | 未开始 |
+| PR-2.5 | `check_module_boundaries.py` 导入扫描 + 棘轮（违规数不增；终态矩阵进 6.2） | 脚本单测；矩阵文件与脚本绑定 | 未开始 |
+| PR-2.6 | （可选，单独排期）vendored proxy 从上游 `06082e18` 再同步到当前版 | 桥接 golden fixtures 前后对比有差异说明 | 未开始 |
+
+**阶段退出**：M4 达标（跨目录环 0；目录内环 ≤ 2 且白名单化）；基线 30 → 复测。
+
+## 7.4 P3 接入编排（约 2.5 人周）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-3.1 | `activation/plan.rs` + 执行器 + 计划结构断言（journal 先于 commit；无取消窗口；步骤皆带 undo 或注明理由）——此时旧函数不动 | 计划测试全绿；旧路径仍在线 | 未开始 |
+| PR-3.2 | `configure_desktop_tool_v2` 分三段迁到 plan：签发与准备 → 提交与启动 → 失败路径合并。每段先加特征测试（FakeTokens + Script 假 CLI 的完整接入/失败演练） | 每段迁移前后特征测试同结果；`delete_created_tokens` 调用点收敛到 1 | 未开始 |
+| PR-3.3 | `prepare` 分派统一进注册表（今天 3 份：`tool_activation.rs:1889` 附近、`open_connection.rs:98/151` 附近）；转发启动/应用拉起去重 | 分派只此一处 | 未开始 |
+| PR-3.4 | G1–G5、G6 换成行为测试（FakeAdapter 调用序列断言）后删文本守卫 | `exit_restore.rs` 不再 `include_str!` 源码做顺序断言（sha256 清单除外）；M11 达标 | 未开始 |
+
+**阶段退出**：M5（< 150 行）、M6、M7、M11 达标；`cargo test --lib exit_restore` 全绿。
+
+## 7.5 P4 还原下沉（约 2 人周）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-4.1 | `Ownership` 结构 + 各适配器声明 + `prepare ⊆ ownership` 守卫测试 | 13 个工具的声明齐；守卫进 CI | 未开始 |
+| PR-4.2 | 还原钩子拿 `ToolId`；约 50 条工具规则分批搬进 `tools/adapters/<tool>/restore.rs`（一工具一 PR 批次，配 still_ours fixture：我们写的/用户改过的/别人的三种输入） | 每批迁移前后 fixture 同结果；M8 递减 | 未开始 |
+| PR-4.3 | residue 清单收编 `"野菜API"` 类常量；journal 多文件单条目（**前向兼容**：新版本号条目，旧条目读取路径保留，旧 fixture 继续测） | 旧版 journal 文件在新代码下仍可还原（fixture 用真实旧格式样本） | 未开始 |
+
+**阶段退出**：M8 = 0；`connection_recovery` 生产行数 < 1000（M6）；还原回归全绿。
+
+## 7.6 P5 转发管线（约 1.5 人周）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-5.1 | 抽 `bridges/pipeline.rs`：先 Claude，再 Codex，再 OpenCode 兼容路由；同一请求 fixture 断言三路由输出一致 | 管线 1 份（M9） | 未开始 |
+| PR-5.2 | D9（`/v1/models` 鉴权，**先在真实接入的 Claude Desktop 上手工验证再合**）；验证事件语义统一；运行时归属统一 Tauri State | 手工 QA 记录；事件常量单一来源 | 未开始 |
+| PR-5.3 | `station::upstream_auth` 窄接口：桥接不再 import `account_v2::app_token`（6.2 唯一例外落地） | 导入扫描里例外显式化 | 未开始 |
+
+**阶段退出**：M9 = 1；桥接 golden fixtures 进 CI；T8 安全回归脚本（P0 修好的）通过。
+
+## 7.7 P6 站点边界（可选，约 2 人周）
+
+**触发条件**：[10](10-open-questions.md) Q2 的答案为「是」。内容：`StationTokens`/`StationSession` trait 化、`key_session` 独立成会话实现、`neutral` 契约测试、activation 只依赖 trait。不触发就跳过，直接 P7。
+
+## 7.8 P7 前端（约 2 人周；可与 P4/P5 并行）
+
+| PR | 内容 | 关键验收 | 状态 |
+|---|---|---|---|
+| PR-7.1 | `src/ipc/` 客户端层；先迁 `kaifan/` 6 个直接 invoke 的文件，再迁领域模块 | `rg '@tauri-apps/api/core' src/kaifan` 为 0 | 未开始 |
+| PR-7.2 | `Join.tsx` 三拆（DOM/testid 不动）；`KaifanApp` 单 reducer；`account ← configuration` 定向 | 现有测试不改选择器仍绿；Join < 500 行 | 未开始 |
+| PR-7.3 | CSS 三分（类名不改）+ 短类名棘轮 | 88 个短类名不增 | 未开始 |
+| PR-7.4 | （可选）`tsconfig` 纳入 `connect/`、`download/`，修暴露的类型错误 | `pnpm typecheck` 覆盖两目录 | 未开始 |
+
+**阶段退出**：M3 维持；kaifan 零直接 invoke；`pnpm typecheck` + `pnpm test:unit` 全绿。
+
+## 7.9 P8 持续治理（不结束）
+
+- 季度文档巡检（M14 保持 0 已知过期项）；决策变化写 ADR，被取代的 ADR 标状态。
+- S11 清单逐项消化：死代码（`request_diagnostics`、`configuration/preview.ts`）、未用依赖（`sonner`、四个 Tauri 插件）、official/partner 代码处置（Q4）、README 应用表补 ZCode/Cursor++。
+- 发布门禁补 clippy 与 Rust 测试（`release.yml` gate 步骤，小成本，见 Q9）。
+- Rust 1.94/1.95 双版本统一评估（跟进上游 MSRV 与交叉编译矩阵）。
+- `tools/station-connect-mock` 接进 nightly（Q6）或明确废弃。
+
+## 7.10 顺序、并行与总量
+
+```
+P0 → P1 → P2 → P3 → P4 → P5 → (P6 可选) → P8
+                       ↘ P7（与 P4/P5 并行，前端不动 Rust）
+```
+
+核心路线 P0–P5 + P7 合计约 11.5 人周（不含 P6），在 [05](05-candidate-architectures.md) 估的 10–16 区间内。串行为主：P3/P4/P5 都动 `tool_activation` 与适配器附近，单人开发不值得开两条冲突线；P7 完全在前端，可穿插。
+
+## 7.11 每个 PR 的检查清单
+
+1. `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings`、相关 `cargo test --lib <模块>`。
+2. `pnpm typecheck`、相关 vitest；动了文案则 zh/en 同步并跑 `src/i18n`。
+3. `run-rust-tests.py` 名单与测试搬家同一个 PR 更新（PR-0.5 之后按测试名，成本极低）。
+4. golden fixtures 更新且断言测试同步（不许只改 golden 不改断言，反之亦然）。
+5. 声明行为变化（或「无行为变化」）；UI 相关跑 uxaudit 场景目检。
+6. 更新本文件状态列；阶段收尾更新 09 实测值。
+7. 引入新决策或推翻本目录决策 → 新 ADR，旧 ADR 标「已取代」。
+8. diff 超过约 1000 行考虑拆分（大文件迁移类 PR 例外，但需逐块可读）。

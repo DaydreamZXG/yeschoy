@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "tools": [
+    {
+      "acceptsNew": true,
+      "displayName": "Claude Code",
+      "helperServed": true,
+      "id": "claude_code",
+      "install": {
+        "executable": "claude",
+        "kind": "cli"
+      },
+      "surface": "命令行与编辑器工作区",
+      "tokenCode": "cc",
+      "tokenLabel": "ClaudeCode"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "Claude Desktop",
+      "helperServed": false,
+      "id": "claude_desktop",
+      "install": {
+        "kind": "desktop",
+        "macosBundleId": "com.anthropic.claudefordesktop"
+      },
+      "surface": "Claude 桌面应用",
+      "tokenCode": "cd",
+      "tokenLabel": "ClaudeDesktop"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "Codex",
+      "helperServed": true,
+      "id": "codex_desktop",
+      "install": {
+        "kind": "desktop",
+        "macosBundleId": "com.openai.codex"
+      },
+      "surface": "Codex desktop or CLI (one shared settings file)",
+      "tokenCode": "cx",
+      "tokenLabel": "Codex"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "Pi",
+      "helperServed": true,
+      "id": "pi",
+      "install": {
+        "executable": "pi",
+        "kind": "cli"
+      },
+      "surface": "Pi 编程助手",
+      "tokenCode": "pi",
+      "tokenLabel": "Pi"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "OpenCode",
+      "helperServed": false,
+      "id": "opencode",
+      "install": {
+        "executable": "opencode",
+        "kind": "cli"
+      },
+      "surface": "OpenCode 终端编程助手",
+      "tokenCode": "oc",
+      "tokenLabel": "OpenCode"
+    },
+    {
+      "acceptsNew": false,
+      "displayName": "DSH web",
+      "helperServed": false,
+      "id": "dsh_web",
+      "install": {
+        "executable": "dsh",
+        "kind": "cli"
+      },
+      "surface": "DeepSeek Harness 浏览器工作台",
+      "tokenCode": "ds",
+      "tokenLabel": "DSH"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "WorkBuddy",
+      "helperServed": false,
+      "id": "workbuddy",
+      "install": {
+        "kind": "desktop",
+        "macosBundleId": "com.tencent.workbuddy.mac"
+      },
+      "surface": "腾讯 AI 办公与开发助手",
+      "tokenCode": "wb",
+      "tokenLabel": "WorkBuddy"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "DeepSeek Harness",
+      "helperServed": false,
+      "id": "dsh_desktop",
+      "install": {
+        "kind": "desktop",
+        "macosBundleId": "com.deepseek.dsh"
+      },
+      "surface": "DeepSeek Harness 桌面应用",
+      "tokenCode": "dd",
+      "tokenLabel": "DSHDesktop"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "Cline",
+      "helperServed": false,
+      "id": "cline",
+      "install": {
+        "executable": "cline",
+        "kind": "cli"
+      },
+      "surface": "Cline 命令行与编辑器扩展",
+      "tokenCode": "cl",
+      "tokenLabel": "Cline"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "Hermes Agent",
+      "helperServed": false,
+      "id": "hermes",
+      "install": {
+        "executable": "hermes",
+        "kind": "cli"
+      },
+      "surface": "Hermes Agent 命令行",
+      "tokenCode": "hm",
+      "tokenLabel": "Hermes"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "OpenClaw",
+      "helperServed": false,
+      "id": "openclaw",
+      "install": {
+        "executable": "openclaw",
+        "kind": "cli"
+      },
+      "surface": "OpenClaw 命令行",
+      "tokenCode": "cw",
+      "tokenLabel": "OpenClaw"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "Cursor++",
+      "helperServed": false,
+      "id": "cursorpp",
+      "install": {
+        "kind": "config_folder"
+      },
+      "surface": "已经装好的 Cursor++",
+      "tokenCode": "cp",
+      "tokenLabel": "CursorPP"
+    },
+    {
+      "acceptsNew": true,
+      "displayName": "ZCode",
+      "helperServed": false,
+      "id": "zcode",
+      "install": {
+        "kind": "desktop",
+        "macosBundleId": "dev.zcode.app"
+      },
+      "surface": "智谱 ZCode 桌面应用",
+      "tokenCode": "zc",
+      "tokenLabel": "ZCode"
+    }
+  ]
+}

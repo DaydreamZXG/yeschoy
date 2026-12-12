@@ -4,20 +4,23 @@
 
 ## 构建方式
 
+社区版是唯一的发行版。
+
 | 构建 | 怎么来 | 更新源 | 安装包镜像 | 远程模型目录 |
 |---|---|---|---|---|
-| 公开（社区）构建，默认 | `pnpm build` | GitHub Releases `latest.json`（需构建时提供 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`，否则自动更新关闭，界面提示去 GitHub 下载） | 关闭，只走官方下载源 | 关闭，用内置目录 |
-| 官方 / 合作方包 | `deploy/self-update/build-local.mjs`（会设 `YESCHOY_DISTRIBUTION=official\|partner`） | `src-tauri/update-channels.json` 里的官方源 | `YESCHOY_APP_MIRROR_HOST`、`YESCHOY_APP_MIRROR_ADDR` | `YESCHOY_MODEL_CATALOG_URL` |
+| 社区版（默认） | 正式包由 `.github/workflows/release.yml` 调 `deploy/self-update/build-local.mjs <平台> community` 构建；自己编译用 `pnpm build` | GitHub Releases 的 `latest.json`。正式包把 `src-tauri/community-updater.pub` 注入为 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`；自己编译时没提供这个变量，自动更新就关闭，界面提示去 GitHub 下载 | 默认关闭；构建时设了 `YESCHOY_APP_MIRROR_HOST`（可选 `YESCHOY_APP_MIRROR_ADDR`）才启用。`release.yml` 不设 | 构建时设了 `YESCHOY_MODEL_CATALOG_URL` 才启用，否则只用内置目录。`release.yml` 只在官方仓库读取同名仓库变量 |
+| 旧官方 / 合作方包（已停止发行） | `build-local.mjs <平台> official\|partner` | 只用于桥接：设 `YESCHOY_BRIDGE_TO_COMMUNITY=1` 时按社区版编译、用旧通道密钥签名，让老用户最后一次从旧通道升级到社区版；不设时编入 `src-tauri/update-channels.json` 里的旧更新源 | 同上 | 同上 |
 
 可选的构建期变量：`YESCHOY_GITHUB_REPO`（默认 `DaydreamZXG/yeschoy`）。
 
-## 发官方包之前要做的事（只做一次）
+## 仓库变量（可选，只做一次）
 
-1. 在 GitHub 仓库 Settings → Secrets and variables → Actions → **Variables** 里新建 `DEPLOY_HOST`，值填下载服务器地址。发版流程不再把 IP 写在源码里。
-2. 远程模型目录：在同一页 **Variables** 里新建 `YESCHOY_MODEL_CATALOG_URL`，官方仓库填 `https://ergou.qzz.io/apps/model-catalog.json`。`yeschoy-release.yml` 的 windows/macos 打包步骤只在官方仓库（`DaydreamZXG/yeschoy`）读取它；fork 或变量为空时不编入地址，客户端只用内置目录。**其他站点不要填 ergou 的地址**，要用远程目录请换成自己的 https 地址并自己发布。本地 `build-local.mjs` 同样读这个环境变量（必须 https://，空值不编入）。
+1. 远程模型目录：在 GitHub 仓库 Settings → Secrets and variables → Actions → **Variables** 里新建 `YESCHOY_MODEL_CATALOG_URL`，官方仓库填 `https://ergou.qzz.io/apps/model-catalog.json`。`release.yml` 的 windows、macos、linux 打包步骤只在官方仓库（`DaydreamZXG/yeschoy`）读取它；fork 或变量为空时不编入地址，客户端只用内置目录。**其他站点不要填 ergou 的地址**，要用远程目录请换成自己的 https 地址并自己发布。本地 `build-local.mjs` 同样读这个环境变量（必须 https://，空值不编入）。
    - 客户端行为：启动时拉取 `<地址>` 和 `<地址>.sha256`，sha256 不符、schema 不合法、`verifiedAt` 不比当前新、网络失败时都保留当前目录（缓存或内置），不会变空。
    - 发布：`node scripts/ops/publish-model-catalog.mjs --to /srv/yeschoy-download/public/apps`（在下载服务器上执行），发布前把 `catalog.json` 的 `verifiedAt` 改成新日期。
-3. 如果官方包要用安装包镜像，把 `YESCHOY_APP_MIRROR_HOST`、`YESCHOY_APP_MIRROR_ADDR` 作为 env 加到上述打包步骤里（值从仓库变量读取）。不加也能用，只是没有镜像。
+2. 安装包镜像：要用的话，把 `YESCHOY_APP_MIRROR_HOST`、`YESCHOY_APP_MIRROR_ADDR` 作为 env 加到 `release.yml` 的打包步骤里（值从仓库变量读取）。不加也能用，只是没有镜像。
+
+旧流程用过的仓库变量 `DEPLOY_HOST` 已经没有任何 workflow 读取。
 
 ## 站点接入
 
@@ -30,7 +33,7 @@
 真实仓库不改写历史。开源时建议另建一个新的公开仓库，用全新历史：
 
 ```bash
-scripts/oss/clean-history.sh ../yeschoy-oss product/yeschoy-v1
+scripts/oss/clean-history.sh ../yeschoy-oss main
 # 人工检查 ../yeschoy-oss，确认干净后再自己 push 到新的公开仓库
 ```
 
@@ -56,7 +59,7 @@ scripts/oss/clean-history.sh ../yeschoy-oss product/yeschoy-v1
 
 ## GitHub Secret scanning / Push protection（仓库设置，需维护者点一次）
 
-本仓库若对社区可见，请在 GitHub 打开防护（文档步骤；**不能**靠合并本 PR 自动打开）：
+本仓库若对社区可见，请在 GitHub 打开防护（文档步骤；合并代码**不会**自动打开）：
 
 1. 打开 <https://github.com/DaydreamZXG/yeschoy/settings/security_analysis>
 2. 启用 **Secret scanning**
@@ -65,35 +68,23 @@ scripts/oss/clean-history.sh ../yeschoy-oss product/yeschoy-v1
 
 当前工作树里的 `sk-` / `AKIA` / JWT 形态字符串应只出现在测试夹具且为假值；若 scanning 报警，先当真实密钥轮换，再改夹具为明显假值。
 
-## Git 历史说明（不在本 PR 改写真实仓库）
+## Git 历史说明（不改写真实仓库）
 
 真实 `DaydreamZXG/yeschoy` **不强制** `git filter-repo`。开源对外「干净起点」推荐：
 
 ```bash
-scripts/oss/clean-history.sh ../yeschoy-oss product/yeschoy-v1
+scripts/oss/clean-history.sh ../yeschoy-oss main
 # 人工检查 ../yeschoy-oss 后，再决定是否 push 到新公开仓库或替换默认分支
 ```
 
 历史中曾出现的 Context7 / 示例密钥见上文「历史里出现过的密钥」。启用 secret scanning 后，即使旧提交仍在，推送新提交时的密钥会被挡住。
 
-## 社区 Release 手工步骤（本 PR 不自动发版）
+## 发版
 
-社区轨要让用户从 GitHub Releases 装上包，并（可选）让社区构建能打到 `latest.json`，按下列顺序**人工**操作。合并文档 PR ≠ 发版。
+发版由 `.github/workflows/release.yml` 完成，各步骤和所需密钥见 [`deploy/self-update/README.md`](../deploy/self-update/README.md)。顺序：
 
-1. **确认** `product/yeschoy-v1`（或选定发版提交）已包含本开源文档与 partners 清理；版本号已在 `package.json` / Tauri 配置中 bump。
-2. **打开** 上文 Secret scanning / Push protection。
-3. **用社区构建**打安装包（不要走官方 `YESCHOY_DISTRIBUTION=official|partner` 镜像变量，除非有意发官方包）：
-   - 本地：`pnpm build`（需要签名/公证时再准备对应证书与 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`）
-   - 或按需触发仓库里的发版 workflow，但 **Release 勾选为非草稿**、面向 public。
-4. **创建 GitHub Release**（网页或 `gh release create`）：
-   - Tag：如 `v0.x.y`（与包内版本一致）
-   - 标题与说明用中文/英文简述变更
-   - 上传各平台安装包与校验文件
-   - **不要**标成 Draft；需要时勾选 Latest
-5. **更新清单（可选，为应用内检查更新）**：
-   - 生成/上传 Tauri updater 用的 `latest.json`（及签名），URL 与社区构建时写入的公钥一致
-   - 若未提供 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`，社区包会关闭自动更新，界面引导用户去 GitHub 下载——这样也符合「能装上」的最低目标
-6. **验证**：匿名浏览器打开 Release 页可下载；用干净机器安装后能完成一次「选应用 → 预览 → 取消」且不误连官方镜像。
-7. **Catalog 热更新**与社区 Release 无关；模型标签 publish 另做，勿与本步骤绑死。
-
-官方 ergou / partner 发版仍按原有 `deploy/self-update` 与 `yeschoy-release.yml` 流程，与社区轨分离。
+1. 先合并只改版本号的 PR：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 四处一致。
+2. 确认上文 Secret scanning / Push protection 已打开。
+3. 在 Actions 里运行 **YesChoy Release**：先用 `dry-run`；通过后用同一版本号跑 `publish`，并在 `yeschoy-release` 环境里批准。
+4. **验证**：匿名浏览器打开 Release 页可下载；`releases/latest/download/latest.json` 里是新版本；用干净机器安装后能完成一次「选应用 → 预览 → 取消」。
+5. **模型目录热更新**与发版无关，另做；不要和发版绑在一起。

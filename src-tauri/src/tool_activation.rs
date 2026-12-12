@@ -31,6 +31,7 @@ use crate::{
         ResolvedInstallation,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential, ToolModelRoute},
+    tool_registry::{ToolId, SLUGS, TOOLS},
 };
 
 /// 中转列表接口一页最多给 100 条（`common.GetPageQuery` 封顶），要多也没用。
@@ -399,21 +400,8 @@ mod pasted_key;
 fn request_is_valid(request: &ToolActivationRequest) -> bool {
     request_id_is_valid(&request.request_id)
         && activation_line_id_is_valid(&request.line_id)
-        && matches!(
-            request.tool_id.as_str(),
-            "claude_code"
-                | "claude_desktop"
-                | "codex_desktop"
-                | "pi"
-                | "opencode"
-                | "workbuddy"
-                | "dsh_desktop"
-                | "cline"
-                | "hermes"
-                | "openclaw"
-                | "cursorpp"
-                | "zcode"
-        )
+        // 退役的应用（DSH 网页版）只能还原，不接受新接入。
+        && ToolId::from_slug(&request.tool_id).is_some_and(|tool| tool.spec().accepts_new)
         && bounded_plain_text(&request.model_id, 200)
         && bounded_plain_text(&request.billing_group, 128)
         && request.billing_group != "auto"
@@ -561,22 +549,7 @@ async fn validate_models(
 /// field that was never meant to answer this question. See the TypeScript
 /// file for the findings, in case this is ever reopened.
 fn model_supports_tool(_pricing: &Value, _model_id: &str, tool_id: &str) -> bool {
-    matches!(
-        tool_id,
-        "claude_code"
-            | "claude_desktop"
-            | "codex_desktop"
-            | "pi"
-            | "opencode"
-            | "dsh_web"
-            | "workbuddy"
-            | "dsh_desktop"
-            | "cline"
-            | "hermes"
-            | "openclaw"
-            | "cursorpp"
-            | "zcode"
-    )
+    ToolId::from_slug(tool_id).is_some()
 }
 
 /// The transport is still chosen per model, because it decides what gets
@@ -926,28 +899,15 @@ fn token_name(tool_id: &str) -> &'static str {
 /// 服务端用量日志里的 token 名称反查工具。客户端为每个工具创建独立 token，
 /// 名称形如 `野菜API cx-<分组哈希>-<随机后缀>`，因此按工具代码前缀归因。
 pub(crate) fn tool_for_token_name(name: &str) -> Option<&'static str> {
-    [
-        "claude_code",
-        "claude_desktop",
-        "codex_desktop",
-        "pi",
-        "opencode",
-        "dsh_web",
-        "workbuddy",
-        "dsh_desktop",
-        "cline",
-        "hermes",
-        "openclaw",
-        "cursorpp",
-        "zcode",
-    ]
-    .into_iter()
-    // 新名字写应用名，旧名字写两字母代码。两种都要认：用量日志里它们会长期
-    // 并存，认不出就归不了因。
-    .find(|tool| {
-        name.starts_with(&format!("野菜API {}-", token_label(tool)))
-            || name.starts_with(&format!("野菜API {}-", token_code(tool)))
-    })
+    TOOLS
+        .iter()
+        // 新名字写应用名，旧名字写两字母代码。两种都要认：用量日志里它们会长期
+        // 并存，认不出就归不了因。
+        .find(|spec| {
+            name.starts_with(&format!("野菜API {}-", spec.token_label))
+                || name.starts_with(&format!("野菜API {}-", spec.token_code))
+        })
+        .map(|spec| spec.slug)
 }
 
 fn token_list_url(origin: &str, page: usize) -> Result<String, ActivationFailure> {
@@ -1078,24 +1038,7 @@ fn token_operation(method: &Method, url: &str) -> &'static str {
 }
 
 fn token_code(tool_id: &str) -> &'static str {
-    match tool_id {
-        "claude_code" => "cc",
-        "claude_desktop" => "cd",
-        "codex_desktop" => "cx",
-        "pi" => "pi",
-        "opencode" => "oc",
-        "dsh_web" => "ds",
-        "workbuddy" => "wb",
-        "dsh_desktop" => "dd",
-        "cline" => "cl",
-        "hermes" => "hm",
-        // 不能再用 `oc`：那是 OpenCode 旧密钥名里的代码，撞了就会把它的旧密钥
-        // 当成自己的收走。
-        "openclaw" => "cw",
-        "cursorpp" => "cp",
-        "zcode" => "zc",
-        _ => "tool",
-    }
+    ToolId::from_slug(tool_id).map_or("tool", |tool| tool.spec().token_code)
 }
 
 /// 密钥名里看得见的那一截。
@@ -1104,22 +1047,7 @@ fn token_code(tool_id: &str) -> &'static str {
 /// `len()` 是字节数，一个汉字 3 字节），所以这里不带空格：最长的
 /// `ClaudeDesktop` 配上其余部分正好 49 字节，一个字节的余量都别再占。
 fn token_label(tool_id: &str) -> &'static str {
-    match tool_id {
-        "claude_code" => "ClaudeCode",
-        "claude_desktop" => "ClaudeDesktop",
-        "codex_desktop" => "Codex",
-        "pi" => "Pi",
-        "opencode" => "OpenCode",
-        "dsh_web" => "DSH",
-        "workbuddy" => "WorkBuddy",
-        "dsh_desktop" => "DSHDesktop",
-        "cline" => "Cline",
-        "hermes" => "Hermes",
-        "openclaw" => "OpenClaw",
-        "cursorpp" => "CursorPP",
-        "zcode" => "ZCode",
-        _ => "Desktop",
-    }
+    ToolId::from_slug(tool_id).map_or("Desktop", |tool| tool.spec().token_label)
 }
 
 /// 分组哈希。只是个查找标签，真正比对的永远是中转返回的完整分组名。
@@ -1173,38 +1101,40 @@ static DEVICE_SCOPE: OnceLock<String> = OnceLock::new();
 /// neither a writable home directory nor a hostname.
 fn device_scope() -> &'static str {
     DEVICE_SCOPE.get_or_init(|| {
-        if let Some(home) = crate::tool_adapters::user_home() {
-            let path = crate::legacy::data_root(&home).join("device-id");
-            if let Some(existing) = std::fs::read_to_string(&path)
-                .ok()
-                .map(|text| text.trim().to_owned())
-                .filter(|text| {
-                    text.len() == DEVICE_SCOPE_LEN
-                        && text.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-            {
-                return existing;
-            }
-            let mut bytes = [0u8; 4];
-            if getrandom::fill(&mut bytes).is_ok() {
-                let minted = bytes
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
-                if std::fs::create_dir_all(path.parent().unwrap_or(&home)).is_ok()
-                    && crate::tool_adapters::common::atomic_write_bounded(
-                        &path,
-                        minted.as_bytes(),
-                        64,
-                    )
-                    .is_ok()
-                {
-                    return minted;
-                }
-            }
+        // 测试进程不能读写真实 HOME 下的 device-id：给一个固定标识。
+        // 读取和铸造的逻辑由 `device_scope_at` 在临时目录里单独测。
+        if cfg!(test) {
+            return "f1e2d3c4".to_owned();
         }
-        hostname_scope().unwrap_or_else(|| UNIDENTIFIED_DEVICE.to_owned())
+        crate::tool_adapters::user_home()
+            .and_then(|home| device_scope_at(&crate::legacy::data_root(&home)))
+            .or_else(hostname_scope)
+            .unwrap_or_else(|| UNIDENTIFIED_DEVICE.to_owned())
     })
+}
+
+/// 读 `root/device-id`；没有或内容不对就铸一个写进去。`None` 表示数据目录
+/// 写不进去，调用方退到主机名。
+fn device_scope_at(root: &std::path::Path) -> Option<String> {
+    let path = root.join("device-id");
+    if let Some(existing) = std::fs::read_to_string(&path)
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| {
+            text.len() == DEVICE_SCOPE_LEN && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    {
+        return Some(existing);
+    }
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).ok()?;
+    let minted = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    std::fs::create_dir_all(root).ok()?;
+    crate::tool_adapters::common::atomic_write_bounded(&path, minted.as_bytes(), 64).ok()?;
+    Some(minted)
 }
 
 fn hostname_scope() -> Option<String> {
@@ -3297,22 +3227,6 @@ pub async fn configure_desktop_tool_v2(
     .with_skipped(skipped))
 }
 
-const CONNECTION_TOOLS: [&str; 13] = [
-    "claude_code",
-    "claude_desktop",
-    "codex_desktop",
-    "pi",
-    "opencode",
-    "dsh_web",
-    "workbuddy",
-    "dsh_desktop",
-    "cline",
-    "hermes",
-    "openclaw",
-    "cursorpp",
-    "zcode",
-];
-
 /// Called only by the exit owner after admission closes and active operations
 /// drain. Blocking storage work stays off the UI/async executor. No remote keys
 /// are revoked, and missing originals fail visibly instead of inventing them.
@@ -3568,7 +3482,7 @@ fn inspect_connections(store: Result<Option<&Store>, ()>) -> Vec<ConnectionProje
 fn inspect_connections_with(
     mut inspect: impl FnMut(&str) -> ConnectionProjection,
 ) -> Vec<ConnectionProjection> {
-    CONNECTION_TOOLS
+    SLUGS
         .iter()
         .map(|tool| {
             // A single adapter must not discard the other six local results.
@@ -3691,7 +3605,7 @@ pub async fn manage_tool_connections_v1(
 ) -> Result<ConnectionResponse, String> {
     if !request_id_is_valid(&request.request_id)
         || !matches!(request.operation.as_str(), "inspect" | "restore")
-        || !(CONNECTION_TOOLS.contains(&request.tool_id.as_str())
+        || !(ToolId::from_slug(&request.tool_id).is_some()
             || (request.operation == "inspect" && request.tool_id.is_empty()))
     {
         return Err("invalid_connection_request".into());
@@ -3971,7 +3885,7 @@ mod tests {
         // 另一个的密钥当成自己的换掉、删掉。
         for name in [token_code, token_label] {
             let mut seen = std::collections::BTreeSet::new();
-            for tool in CONNECTION_TOOLS {
+            for tool in SLUGS {
                 assert!(seen.insert(name(tool)), "{tool} 的密钥名和别的应用撞了");
             }
         }
@@ -4399,13 +4313,13 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(result.len(), CONNECTION_TOOLS.len());
+        assert_eq!(result.len(), SLUGS.len());
         assert_eq!(result[1].state, "connected");
         assert_eq!(result[2].state, "unavailable");
         assert_eq!(result[2].reason_code, "connection_inspection_failed");
         assert_eq!(
             result.iter().filter(|c| c.state == "not_connected").count(),
-            CONNECTION_TOOLS.len() - 2
+            SLUGS.len() - 2
         );
         assert!(!serde_json::to_string(&result)
             .unwrap()
@@ -5486,6 +5400,32 @@ mod tests {
             token_prefix("codex_desktop", "default"),
             token_prefix("codex_desktop", "限时国模特价渠道")
         );
+    }
+
+    #[test]
+    fn a_device_identifier_is_minted_once_then_read_back_and_reminted_when_damaged() {
+        let root =
+            crate::tool_adapters::common::temporary_working_directory("device-scope").unwrap();
+        let data_root = root.join("nested").join(".yeschoy");
+        let first = device_scope_at(&data_root).unwrap();
+        assert_eq!(first.len(), DEVICE_SCOPE_LEN);
+        assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(
+            std::fs::read_to_string(data_root.join("device-id")).unwrap(),
+            first
+        );
+        assert_eq!(device_scope_at(&data_root).as_deref(), Some(first.as_str()));
+        // 外层的空白不影响读回。
+        std::fs::write(data_root.join("device-id"), format!("{first}\n")).unwrap();
+        assert_eq!(device_scope_at(&data_root).as_deref(), Some(first.as_str()));
+        // 内容坏了就重铸，不把坏值当身份用。
+        std::fs::write(data_root.join("device-id"), b"not-hex!").unwrap();
+        let reminted = device_scope_at(&data_root).unwrap();
+        assert_eq!(reminted.len(), DEVICE_SCOPE_LEN);
+        assert!(reminted.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        // 测试进程里的 device_scope() 是固定值，不碰真实 HOME。
+        assert_eq!(device_scope(), "f1e2d3c4");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

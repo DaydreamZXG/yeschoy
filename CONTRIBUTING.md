@@ -12,16 +12,18 @@ There are many ways to contribute:
 - **Suggest features** — Have an idea? [Open an issue](https://github.com/DaydreamZXG/yeschoy/issues/new) and describe the use case.
 - **Improve docs** — Spot a typo or missing info? Open an issue or send a PR.
 - **Contribute code** — Fix bugs or implement features via pull requests.
-- **Translate** — Help improve translations (English, Simplified Chinese, Traditional Chinese, Japanese).
+- **Translate** — Help improve translations (English and Simplified Chinese).
 
 > **Security vulnerabilities**: Please do NOT use public issues. See our [Security Policy](./SECURITY.md) instead.
 
 ## Development Setup
 
+[ARCHITECTURE.md](./ARCHITECTURE.md) is a short map of the code and the rules it must keep. To add support for a new app, follow [`docs/adding-a-tool.md`](docs/adding-a-tool.md).
+
 ### Prerequisites
 
 - Node.js 22+ and pnpm 10+
-- Rust 1.95+ and Cargo (see `rust-toolchain.toml`)
+- Rust 1.95+ and Cargo (see `rust-toolchain.toml`). Release builds use Rust 1.94.0, so the code must compile there too.
 - [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 > **pnpm version**: the exact version is pinned via the `packageManager` field
@@ -41,36 +43,42 @@ pnpm dev
 
 ### Useful Commands
 
+Run them from the repository root; some tests read files relative to it.
+
 | Command | Description |
 |---------|-------------|
 | `pnpm dev` | Start dev server (hot reload) |
 | `pnpm build` | Production build |
 | `pnpm typecheck` | TypeScript type checking |
 | `pnpm test:unit` | Run unit tests |
-| `pnpm lint` | ESLint check |
-| `pnpm format` | Format code (Prettier) |
-| `pnpm format:check` | Check code formatting |
+| `pnpm exec vitest run <file>` | Run one test file |
+| `pnpm format` | Format code under `src/` (Prettier) |
+| `pnpm format:check` | Check formatting of code under `src/` |
+| `pnpm build:renderer` | Build the renderer into `dist/` (the Rust build needs it) |
 
-For Rust backend:
+For Rust backend (run `pnpm build:renderer` once first):
 
 ```bash
-cd src-tauri
-cargo fmt        # Format Rust code
-cargo clippy     # Run linter
-cargo test --lib # Run library tests
+cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+python3 scripts/ci/run-rust-tests.py      # the same test run as CI
+cd src-tauri && cargo test --lib <filter> # one module while iterating
 ```
 
 ## Code Style
 
-- **Frontend**: Prettier for formatting, ESLint for linting, strict TypeScript (`pnpm typecheck`)
-- **Backend**: `cargo fmt` for formatting, `cargo clippy` for linting
-- **Tauri 2.0**: Command names must use camelCase
+- **Frontend**: Prettier with default settings, strict TypeScript (`pnpm typecheck`). The project has no ESLint.
+- **Backend**: `cargo fmt` for formatting, `cargo clippy` with `-D warnings` for linting.
+- **Tauri commands**: Rust function names are snake_case, usually with a version suffix (`_v1`, `_v2`). Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`src-tauri/src/lib.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `src/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
 
 Run all checks before submitting:
 
 ```bash
 pnpm typecheck && pnpm format:check && pnpm test:unit
-cd src-tauri && cargo fmt --check && cargo clippy && cargo test --lib
+pnpm build:renderer
+cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+python3 scripts/ci/run-rust-tests.py
 ```
 
 ## Pull Request Guidelines
@@ -83,10 +91,10 @@ cd src-tauri && cargo fmt --check && cargo clippy && cargo test --lib
 
 ### PR Checklist
 
-- [ ] `pnpm typecheck` passes
+- [ ] `pnpm typecheck` and `pnpm test:unit` pass
 - [ ] `pnpm format:check` passes
-- [ ] `cargo clippy` passes (if Rust code changed)
-- [ ] Updated i18n files if user-facing text changed
+- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `python3 scripts/ci/run-rust-tests.py` pass (if Rust code changed)
+- [ ] Updated both `zh.json` and `en.json` if user-facing text changed
 
 ### Commit Convention
 
@@ -116,15 +124,11 @@ By submitting a PR, you agree to the following:
 
 ## Internationalization (i18n)
 
-Locale files live under `src/i18n/locales/`. When modifying user-facing text:
+Locale files live under `src/i18n/locales/`. There are two languages: `zh` (the default) and `en`. When modifying user-facing text:
 
-1. Update the relevant locale files:
-   - `src/i18n/locales/en.json`
-   - `src/i18n/locales/zh.json`
-   - `src/i18n/locales/zh-TW.json`
-   - `src/i18n/locales/ja.json`
-2. Use the project's i18n helpers for all UI text.
-3. Never hardcode user-facing strings.
+1. Update both `src/i18n/locales/zh.json` and `src/i18n/locales/en.json`. `src/i18n/i18n.test.ts` requires the same keys and matching `{{placeholders}}` in both files, and no Chinese in `en.json`.
+2. Use `t("…")` from `useTranslation()` for all UI text.
+3. Never hardcode user-facing strings. `src/i18n/noInlineChinese.test.ts` rejects Chinese text in non-test source files under `src/` (comments are fine).
 
 ## Questions?
 
@@ -147,16 +151,18 @@ Locale files live under `src/i18n/locales/`. When modifying user-facing text:
 - **建议功能** — 有想法？[提交 Issue](https://github.com/DaydreamZXG/yeschoy/issues/new) 并说明使用场景。
 - **改进文档** — 发现错误或缺失？开 Issue 或直接发 PR。
 - **贡献代码** — 通过 Pull Request 修复 Bug 或实现新功能。
-- **翻译** — 帮助改进英文、简体中文、繁体中文和日文的翻译。
+- **翻译** — 帮助改进英文和简体中文的翻译。
 
 > **安全漏洞**：请不要使用公开 Issue 报告。请参阅我们的[安全策略](./SECURITY.md)。
 
 ## 开发环境搭建
 
+[ARCHITECTURE.md](./ARCHITECTURE.md) 是一份短的代码地图，也列了不能破的规矩。要新增一个可接入的应用，按 [`docs/adding-a-tool.md`](docs/adding-a-tool.md) 的清单改。
+
 ### 前提条件
 
 - Node.js 22+ 和 pnpm 10+
-- Rust 1.95+ 和 Cargo（见 `rust-toolchain.toml`）
+- Rust 1.95+ 和 Cargo（见 `rust-toolchain.toml`）。发布构建用的是 Rust 1.94.0，代码也必须能在它上面编译。
 - [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
 
 > **pnpm 版本**：确切版本由 `package.json` 的 `packageManager` 字段固定
@@ -175,36 +181,42 @@ pnpm dev
 
 ### 常用命令
 
+请在仓库根目录执行，有的测试按根目录读文件。
+
 | 命令 | 说明 |
 |------|------|
 | `pnpm dev` | 启动开发服务器（热重载） |
 | `pnpm build` | 构建生产版本 |
 | `pnpm typecheck` | TypeScript 类型检查 |
 | `pnpm test:unit` | 运行单元测试 |
-| `pnpm lint` | ESLint 检查 |
-| `pnpm format` | 格式化代码（Prettier） |
-| `pnpm format:check` | 检查代码格式 |
+| `pnpm exec vitest run <文件>` | 只跑一个测试文件 |
+| `pnpm format` | 格式化 `src/` 下的代码（Prettier） |
+| `pnpm format:check` | 检查 `src/` 下的代码格式 |
+| `pnpm build:renderer` | 把界面构建到 `dist/`（Rust 编译需要它） |
 
-Rust 后端命令：
+Rust 后端命令（先跑一次 `pnpm build:renderer`）：
 
 ```bash
-cd src-tauri
-cargo fmt        # 格式化 Rust 代码
-cargo clippy     # 运行 Clippy 检查
-cargo test --lib # 运行库测试
+cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+python3 scripts/ci/run-rust-tests.py      # 和 CI 一样的跑法
+cd src-tauri && cargo test --lib <过滤词>  # 开发时只跑一个模块
 ```
 
 ## 代码规范
 
-- **前端**：使用 Prettier 格式化、ESLint 检查、严格 TypeScript（`pnpm typecheck`）
-- **后端**：使用 `cargo fmt` 格式化、`cargo clippy` 检查
-- **Tauri 2.0**：命令名必须使用 camelCase
+- **前端**：Prettier 默认配置格式化，严格 TypeScript（`pnpm typecheck`）。项目没有 ESLint。
+- **后端**：`cargo fmt` 格式化，`cargo clippy` 以 `-D warnings` 检查。
+- **Tauri 命令**：Rust 函数名用 snake_case，通常带版本后缀（`_v1`、`_v2`）；请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`src-tauri/src/lib.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `src/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
 
 提交前运行所有检查：
 
 ```bash
 pnpm typecheck && pnpm format:check && pnpm test:unit
-cd src-tauri && cargo fmt --check && cargo clippy && cargo test --lib
+pnpm build:renderer
+cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+python3 scripts/ci/run-rust-tests.py
 ```
 
 ## Pull Request 指南
@@ -217,10 +229,10 @@ cd src-tauri && cargo fmt --check && cargo clippy && cargo test --lib
 
 ### PR 检查清单
 
-- [ ] `pnpm typecheck` 通过
+- [ ] `pnpm typecheck` 和 `pnpm test:unit` 通过
 - [ ] `pnpm format:check` 通过
-- [ ] `cargo clippy` 通过（如修改了 Rust 代码）
-- [ ] 如修改了用户可见文本，已更新国际化文件
+- [ ] `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 和 `python3 scripts/ci/run-rust-tests.py` 通过（如修改了 Rust 代码）
+- [ ] 如修改了用户可见文本，已同时更新 `zh.json` 和 `en.json`
 
 ### 提交信息规范
 
@@ -250,15 +262,11 @@ chore(deps): update dependencies
 
 ## 国际化（i18n）
 
-语言文件在 `src/i18n/locales/`。修改用户可见文本时：
+语言文件在 `src/i18n/locales/`，只有两种语言：`zh`（默认）和 `en`。修改用户可见文本时：
 
-1. 更新相关语言文件：
-   - `src/i18n/locales/en.json`
-   - `src/i18n/locales/zh.json`
-   - `src/i18n/locales/zh-TW.json`
-   - `src/i18n/locales/ja.json`
-2. 所有 UI 文本使用项目的 i18n 辅助方法。
-3. 不要硬编码用户可见的字符串。
+1. 同时更新 `src/i18n/locales/zh.json` 和 `src/i18n/locales/en.json`。`src/i18n/i18n.test.ts` 要求两边的键和 `{{占位符}}` 一一对应，并且 `en.json` 里不能有中文。
+2. 所有界面文字都用 `useTranslation()` 的 `t("…")`。
+3. 不要硬编码用户可见的字符串。`src/i18n/noInlineChinese.test.ts` 不允许 `src/` 下的非测试源码出现中文（注释里可以写）。
 
 ## 有疑问？
 

@@ -18,6 +18,20 @@ export function lineIdForStationConnectOrigin(origin: string): StationConnectLin
   return `${STATION_CONNECT_LINE_PREFIX}${origin}`;
 }
 
+/**
+ * 不给连的站点：名单上的域名和它下面的所有子域。必须和 `station_connect.rs`
+ * 的 `REFUSED_STATION_HOSTS` 一致（stationConnectPage.test.ts 会对照两边），
+ * 否则这里放过的站点要到原生侧才被拒，用户看到的是「打不开浏览器」。
+ */
+export const REFUSED_STATION_HOSTS: readonly string[] = ["open-design.ai"];
+
+export function stationHostIsRefused(host: string): boolean {
+  const bare = host.replace(/\.+$/, "").toLowerCase();
+  return REFUSED_STATION_HOSTS.some(
+    (refused) => bare === refused || bare.endsWith(`.${refused}`),
+  );
+}
+
 function hostIsLiteralIp(host: string): boolean {
   const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) return true;
@@ -50,7 +64,7 @@ export function canonicalStationHttpsOrigin(input: string): string | null {
   if (url.search || url.hash) return null;
 
   const host = url.hostname;
-  if (!host || hostIsLiteralIp(host)) return null;
+  if (!host || hostIsLiteralIp(host) || stationHostIsRefused(host)) return null;
 
   return `https://${host.toLowerCase()}`;
 }

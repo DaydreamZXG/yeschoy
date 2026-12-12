@@ -1,0 +1,335 @@
+# 06 目标架构（推荐方案）
+
+> 状态：**提案**。本文件描述终态设计，不描述现状（现状见 [01](01-current-architecture.md)）。从这里怎么走到，见 [07](07-migration-roadmap.md)。
+
+## 6.1 方案与论证
+
+**单 crate 模块化单体，以工具注册表为脊柱；接入编排改为「显式计划 + 补偿步骤」；还原规则跟着适配器走（所有权即数据）；本地转发共用一条请求管线；IPC 与工具清单用 golden 文件钉住；vendored proxy 拆成唯一一个新 crate。**
+
+对照 [03](03-problems-and-tech-debt.md) 的三条根因：
+
+| 根因（03 · 3.4） | 本方案的回答 | 章节 |
+|---|---|---|
+| 工具知识散落（S1） | 封闭枚举 + 常量描述表，6 份列表全部派生 | 6.3 |
+| 通用函数放错位置（S5） | 分层 + 依赖白名单 + 导入扫描测试 | 6.2 |
+| 守卫守的是代码文本（S10） | 先写行为测试，再删文本守卫 | 6.11 |
+
+对结构债的其余回应：S2 接入编排→6.5，S3 适配器契约→6.4，S4 还原耦合→6.6，S6 转发重复→6.7，S7 站点渗入→6.8，S8 IPC 契约→6.9，S9 前端→6.10。为什么不是别的方案，见 [05](05-candidate-architectures.md)。
+
+## 6.2 目标模块布局与依赖规则
+
+```
+src-tauri/
+  Cargo.toml            # 定义 workspace：members = [".", "crates/yeschoy-proxy"]
+  Cargo.lock            # 位置不变（workspace 根在 src-tauri），发布门禁不用改
+  crates/
+    yeschoy-proxy/      # vendored 协议转换，唯一的新 crate（见 6.12）
+  src/
+    platform/           # 平台原语：只依赖标准库和外部 crate
+    net/                # 线路与 HTTP
+    catalog/            # 模型目录与厂商预设
+    tools/              # 注册表 + 适配器 + 发现 + 凭据
+    recovery/           # 加密日志 + 三方合并 + 格式编解码
+    station/            # 账户、站点连接、信任、计费
+    bridges/            # 本地转发运行时与管线
+    activation/         # 接入用例：计划、执行、连接管理
+    install/            # 下载安装与手动位置
+    ipc/                # 命令薄包装（Tauri 入口）
+    app/                # 组合根：Builder、事件、退出协调、卸载、更新
+    lib.rs / main.rs    # 不变
+```
+
+**依赖白名单**（crate 内 `use crate::…` 的允许方向；「✓」表示允许）：
+
+| ↓ 依赖 \ 被依赖 → | platform | net | catalog | tools | recovery | station | bridges | install |
+|---|---|---|---|---|---|---|---|---|
+| net | ✓ | | | | | | | |
+| catalog | ✓ | ✓ | | | | | | |
+| tools | ✓ | | ✓ | | | | | |
+| recovery | ✓ | | | ✓（仅注册表与 Ownership 数据） | | | | |
+| station | ✓ | ✓ | ✓ | | | | | |
+| bridges | ✓ | ✓ | | ✓ | | 仅 `upstream_auth`（唯一例外，见 6.8） | | |
+| activation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| install | ✓ | ✓ | ✓ | ✓ | | | | |
+| ipc / app | 依赖所有层；没有任何模块依赖它们 | | | | | | | | |
+
+说明：
+
+- **唯一例外**：`bridges → station::upstream_auth`（即今天的 `account_v2::app_token::attach`，`opencode_bridge.rs:143`、`claude_bridge.rs:532`、`claude_chat_bridge.rs:101`、`codex_responses_bridge.rs:347` 都在调）。P5 先用窄接口包住，P6 才移除这个例外。
+- **禁边举例**（今天都存在，拆完后消失）：`tools → station`、`tools → activation`、`recovery → activation`、`bridges → tools::adapters`（只允许用注册表数据，不允许调适配器内部）。
+- `native_shell ↔ ui_language` 这个 2 模块环的解法：`ui_language` 归 `platform/`，`native_shell` 归 `app/`。
+- `open_connection` 并入 `activation/`（它和 `tool_activation` 互相调用，本就是一个域）。
+
+**现模块 → 去处**（提案；阶段内可微调，但 11 个顶层域不变）：
+
+| 现模块 | 去处 |
+|---|---|
+| `legacy`、`storage`、`logging`、`ui_language`、`shell_environment`、`window_appearance`、`linux_renderer`、`tool_adapters::common`（FileTransaction/atomic_write/ensure_safe_target 部分） | `platform/` |
+| `net_route`、`connectivity(+_core)` | `net/` |
+| `model_catalog`、`tool_model_profile`、`provider_presets`、`provider.rs` | `catalog/` |
+| `tool_adapters/*`、`tool_credentials`、`tool_discovery*`、`tool_selection_core`、`desktop_app_discovery*`、`windows_cli_locations`、`manual_locations`、`config_reveal`、新增 `registry.rs` | `tools/` |
+| `connection_recovery`（引擎与格式部分） | `recovery/` |
+| `account_v2(含 neutral)`、`account_key_session`、`account_finance`、`oauth_pkce`、`station_connect*`、`station_trust`、`station_probe`、`probe_marks`、`service_catalog(+_core)`、`request_diagnostics`（若保留） | `station/` |
+| `local_bridge`、各 `*_bridge`、`token_estimate`、`codex_bridge`（常量时间比较） | `bridges/` |
+| `tool_activation`（拆分）、`tool_activation_key`、`open_connection`、`claude_login_takeover`、`codex_history_takeover` | `activation/` |
+| `app_installation/` | `install/` |
+| 各模块里的 `#[tauri::command]` | `ipc/` 薄包装，调领域函数 |
+| `shutdown_coordinator`、`exit_restore`、`data_purge`、`app_update`、`native_shell`、`feedback`（处理器）、`update_channel` | `app/` |
+
+**守卫**：新增 `scripts/ci/check_module_boundaries.py`（约 100 行，随 `run-rust-tests.py` 一起跑）：解析 `src/` 下每个文件的 `use crate::…`，按上面的矩阵判定；迁移期以「违规数不增」为棘轮，终态为白名单。矩阵与脚本同处一个文件，改动矩阵必须改脚本（防手改文档不改守卫）。
+
+## 6.3 工具注册表
+
+```rust
+// tools/registry.rs —— 唯一事实来源
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolId {
+    ClaudeCode, ClaudeDesktop, CodexDesktop, Pi, Opencode,
+    DshWeb, Workbuddy, DshDesktop, Cline, Hermes, Openclaw, Cursorpp, Zcode,
+}
+
+pub(crate) struct ToolSpec {
+    pub(crate) id: ToolId,
+    pub(crate) slug: &'static str,          // IPC 与磁盘上的字符串，如 "claude_code"
+    pub(crate) display_name: &'static str, // 展示名，如 "Claude Code"
+    pub(crate) token_code: &'static str,   // 两字母令牌代码，接入时铸令牌用
+    pub(crate) accepts_new: bool,          // dsh_web = false：只还原，不接新
+    pub(crate) helper_served: bool,        // credential-helper 是否给这个工具发密钥（D7 收窄后）
+    pub(crate) bridge: Option<BridgeBinding>, // 端口、路径、协议选择
+    pub(crate) discovery: DiscoverySpec,   // 合并 tool_discovery_core::TOOL_SPECS 与 3 处 macOS bundle id
+    pub(crate) adapter: AdapterKind,       // 分派到适配器（见 6.4）
+}
+
+pub(crate) const TOOLS: [ToolSpec; 13] = [ /* 一行一个工具 */ ];
+
+impl ToolId {
+    // 关联常量取规格：cc-switch 的做法，编译器保证穷尽，写不了 `_ =>`
+    pub(crate) const fn spec(self) -> &'static ToolSpec;
+}
+```
+
+**P1 实际落地的样子**：
+
+- 文件是 `src-tauri/src/tool_registry.rs`，不是 `tools/registry.rs`。目录布局等 P2 再动，P1 不挪文件。
+- 字段是 `id`、`slug`、`display_name`、`surface`、`install`、`token_code`、`token_label`、`accepts_new`、`helper_served`，共 9 个。
+- `install: Install` 取代了设计稿里的 `discovery`：`Cli { executable }`、`Desktop { macos_bundle_id }`、`ConfigFolder` 三种形态。可执行文件名、bundle id、「找到的是文件还是目录才算能接」都从它派生。`tool_discovery_core::TOOL_SPECS` 没有合并进来，它服务的命令在 IPC golden 里是豁免状态。
+- `bridge`、`adapter` 两个字段没有加。端口和路径今天各自只在一个转发模块里出现，不算重复点，P5 统一管线时再看；适配器分派归 P3 的 PR-3.3。
+- 加了设计稿里没有的 `surface`、`token_label`：前者是扫描结果里的说明文字，后者是新密钥名里的应用名，原来都在 `TARGETS` 或 `tool_activation` 里各写一份。
+- `TOOLS` 的第 i 行必须是第 i 个变体，由编译期断言保证；`ToolId::ALL`、`SLUGS` 由它在编译期算出来。
+
+**派生关系**（今天手写的 6 份 13 项列表全部消灭，改为派生或直接用方法）：
+
+| 今天的列表 | 去处 |
+|---|---|
+| `tool_adapters::TARGETS`（`mod.rs:78`） | `TOOLS.map(spec => (slug, display_name, …))` |
+| `tool_activation::CONNECTION_TOOLS`（`:3300`） | `TOOLS` 的 slug 迭代 + `accepts_new` 门禁 |
+| `tool_credentials::ALLOWED_TOOLS`（`:7`） | `ToolId::ALL` / `TOOLS` 判断 |
+| `connection_recovery::allowed()`（`:149`） | 同上 |
+| `exit_restore::TOOLS`（`:65`） | 同上 |
+| `account_v2.rs:2818` 的清理循环 | 挪进 `activation/` 的退出用例，迭代 `TOOLS` |
+
+P1 的实际处理：`TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS` 删除；`allowed()` 改成 `ToolId::from_slug(tool).is_some()`；`exit_restore::TOOLS` 直接等于 `tool_registry::SLUGS`；`account_v2` 的清理循环原地改为迭代 `SLUGS`，没有挪进 `activation/`（那个目录 P3 才有）。
+
+`helper_serves`（`tool_credentials.rs:128`）改为读 `helper_served` 标志；`tool_for_token_name`、`token_code`、`token_label` 全部从 spec 取。
+
+**golden 对齐**（cc-switch 的做法，不引入代码生成框架）：
+
+- Rust 测试把 `TOOLS` 序列化成 JSON，和 `contracts/tool-registry.golden.json` 逐项比对；不一致即失败，附再生成命令。
+- 前端 Vitest 读同一份 JSON，断言 `ACTIVATION_TOOL_IDS` 与 `WORKBENCH_APPS` 与之完全一致。前端列表仍手写（不生成代码），但对齐由测试强制，两边任何一边漂移都会红。
+- Rust 和 TS 的型号查找分歧（大小写处理）顺带收敛：查找函数两侧对同一份测试向量表跑测试。P1 落地为 `contracts/model-lookup.vectors.json`，Rust（`tool_model_profile` 的测试）和 TS（`src/model-profiles/lookupVectors.test.ts`）都跑它。分歧没有改代码去对齐，而是逐条写进向量（`rust`/`ts` 两个答案加 `why`）；要不要对齐见 [10](10-open-questions.md) Q10。
+
+**为什么不用 `inventory`/`linkme` 链接期注册**：注册不透明、离线构建更脆弱、枚举穷尽性检查反而没了（见 04 · 4.2 的分派结论）。
+
+## 6.4 适配器契约
+
+```rust
+// tools/adapters/mod.rs —— 小 trait（new-api 的教训：必需面越小越好）
+pub(crate) trait ToolAdapter: Send + Sync {
+    const ID: ToolId;                                                  // 必需 1：身份
+    fn prepare(&self, ctx: &PrepareCtx) -> Result<Prepared, AdapterFailure>;  // 必需 2：写配置
+    fn ownership(&self) -> &'static Ownership;                         // 必需 3：我们拥有什么（见 6.6）
+}
+
+// 可选能力：各自独立的小 trait，默认实现共享骨架，工具只填差异
+pub(crate) trait Resumable  { fn resume_if_configured(&self, …) -> …; }   // 今天 7 份拷贝
+pub(crate) trait Refreshable { fn refreshed(&self, …) -> …; }
+pub(crate) trait Restorable { fn restore(&self, ctx: &RestoreCtx) -> RestoreOutcome; }  // 见 6.6
+pub(crate) trait TakesOverLogin { …; }   // 仅 claude_code / codex_desktop
+
+pub(crate) fn adapter(id: ToolId) -> &'static dyn ToolAdapter;  // 常量表分派
+```
+
+- `PrepareCtx` 统一 `prepare` 的三种签名风格；适配器仍尽量是纯函数（`existing: Option<&[u8]>` + `home: &Path`），测试不碰真实 HOME 的约定不变。
+- 12 份相同的 `config_error` 合并进 `common`；9 份 `ycg-` 格式检查（如 `opencode.rs:187`）合并进 `tool_credentials` 的一个 helper。
+- **纪律**：出现第 4 个必需项（常量或方法）之前必须先写 ADR。LiteLLM 的 36 钩子基类就是这样长出来的。
+- `ToolSpec` 同理：新增字段必须对应一个已经存在的重复点，否则不加。
+
+## 6.5 接入编排：计划与补偿
+
+```rust
+// activation/plan.rs
+pub(crate) struct ActivationPlan { pub(crate) tool: ToolId, pub(crate) steps: Vec<PlanStep> }
+
+pub(crate) struct PlanStep {
+    pub(crate) name: &'static str,      // 进度事件与日志里的阶段名
+    pub(crate) checkpoint: bool,        // 此步之前允许取消
+    run: StepFn,                        // 执行
+    undo: Option<StepFn>,              // 补偿，失败时逆序执行
+}
+```
+
+- `build_plan(request, snapshot)` 是**纯函数**：只读输入，产出步骤序列。chezmoi 的启示是「预览与应用走同一条路」：计划在执行前可以被完整测试（步骤顺序、每步的 undo、checkpoint 位置）。
+- 执行器 `run(plan)` 顺序执行；失败时对已完成步骤**逆序**执行 undo。今天 22 处 `delete_created_tokens` 变成「铸令牌」这一步的 undo，只写一次。
+- **不变量从文本守卫变成计划结构断言**（测试直接检查 plan）：
+  1. `recovery.begin` 步骤排在任何 commit 步骤之前（先记日志再写文件）。
+  2. `store_credentials` 与 `commit` 之间没有任何 `checkpoint: true` 的步骤边界（发布凭据到提交文件之间不可取消）。
+  3. 每个写第三方文件的步骤都带 undo；不带 undo 的步骤必须在构造处写明理由。
+- IPC 名称与语义不变：命令仍叫 `configure_desktop_tool_v2`，前端无感。
+- 与 `FileTransaction` 的分工：FileTransaction 保单文件原子性（快照、CAS、原子写、读回、回滚）；Plan 保跨步骤的顺序、取消点和补偿。执行器在跑每步前重新校验前置（FileTransaction 的 CAS 已提供一半）。
+
+## 6.6 还原：所有权即数据
+
+```rust
+// tools/adapters/<tool>/ownership.rs（或与适配器同文件）
+pub(crate) struct Ownership {
+    pub(crate) files: &'static [FileOwnership],   // 路径模式 + 格式（json/jsonc/toml/yaml）
+    pub(crate) keys: &'static [KeyOwnership],     // 我们写的键：JSON 路径 / TOML 表 / YAML 键
+    pub(crate) residue: &'static [&'static str],  // 旧版本写过的常量（冻结残留清单）
+}
+```
+
+- 还原钩子**拿到工具 ID**：今天 `restore_bytes` 靠嗅探文件内容判断是哪个工具（S4）；改经注册表分派到 `Restorable`，`RestoreCtx` 里带上 `ToolId`。
+- 约 50 条工具专属规则从 `connection_recovery.rs` 分批搬进各适配器的 `restore.rs`；加密日志、三方合并、格式编解码留在 `recovery/`，保持通用。
+- `residue` 是冻结的残留清单：适配器改名换常量（如 `"野菜API"`，`connection_recovery.rs:1718` 附近）时，旧值进 residue 清单而不是散在引擎里——cc-switch `residue.rs` 的做法。
+- **新守卫测试**：适配器 `prepare` 实际写出的键（`FileTransaction::changes()` 能拿到）必须 ⊆ 自己 `Ownership.keys` 声明的键。声明说谎，测试就红。
+- 多文件还原的原子性：journal 每个工具一条 pending 记录覆盖本次全部文件，finish 时一次了结。**格式兼容**：新条目用新版本号，读取侧保留旧版本路径并用旧 fixture 测试（风险见 [08](08-risks.md)）。
+- JSONC/YAML 写回丢注释的问题**不在本轮解决**（现状如此，不回归即可），记入 10 的长期问题。
+
+## 6.7 本地转发：一条管线
+
+```
+请求 → 鉴权（本地令牌，常量时间比较 codex_bridge::secure_equal）
+     → 型号范围检查
+     → attach 上游鉴权（station::upstream_auth 窄接口）
+     → 协议转换（vendored proxy / claude_chat 桥 / 直通）
+     → net_route 发送（不重发、不跟随重定向）
+     → 回写响应 + 验证事件
+```
+
+- 管线实现一份（`bridges/pipeline.rs`）；`claude_bridge`、`codex_responses_bridge`、`opencode_bridge` 三个路由的差异（监听路径、令牌来源、transport 选择、鉴权松紧）全部来自 `ToolSpec.bridge` 与管线参数。今天复制三份的请求样板（取凭据→校验→转发→写回）和三份型号范围检查收敛为一份。
+- `/v1/models` 也过鉴权（D9）。
+- 转发运行时归属统一为 Tauri `State`（去掉 `OnceLock` 全局双轨）；「桥起来了」和「收到过一次成功请求」两级验证事件的语义全桥一致。
+- `bridges → tools` 只允许碰注册表数据（令牌校验要用 `ToolCredential`），不允许调适配器内部（今天的 `local_bridge.rs:26-28` 只取 `AdapterFailure` 类型，照此收敛）。
+
+## 6.8 站点边界（P6，可选）
+
+现状：没有站点抽象，只有请求级的 `TokenApi`（`tool_activation.rs:1399`）和测试替身 `FakeTokens`；`neutral.rs` 把 desktop-connect-v1 翻译成 New API 形状；`key_session` 是 `account_v2` 的子模块；桥接用 `account_v2::app_token`。
+
+**P5 做的两步低风险准备**（不做完整解耦）：
+
+1. `app_token` 相关函数收进 `station::upstream_auth` 一个窄模块，桥接只 import 它（对应 6.2 的唯一例外）。
+2. `neutral` 的翻译表加契约测试（输入输出 fixture），把 desktop-connect-v1 契约钉住。
+
+**P6 终态**（仅当 [10](10-open-questions.md) 的 Q2 出现第二类站点或纯直连版时才做）：
+
+```rust
+pub(crate) trait StationTokens { /* mint / revoke / list：TokenApi 泛化 */ }
+pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 */ }
+// key_session 与授权登录实现同一个 Session trait；
+// activation 只依赖这两个 trait，不知道 account_v2 的存在。
+```
+
+在此之前**不做**：不提前抽 trait、不搬 `key_session`。没有第二个实现之前，trait 是纯成本（也是 6.15 自我批判的第 6 条）。
+
+## 6.9 IPC 契约层
+
+- **Rust 侧**：`contracts/ipc-commands.golden.json` 记录注册命令清单（名称 + 一行职责 + 状态）。cargo 测试从 `lib.rs` 的 `generate_handler!` 侧断言与 golden 完全一致（防止注册了没写进 golden，或 golden 里删了没注册的）。
+- **前端侧**：新增 `src/ipc/`，每个命令组一个客户端模块。全前端**只剩一份** requestId 生成器、一份对象谓词库、一份精确键检查、一个 `reasonCode` 正则。`kaifan/` 界面组件不再直接 `import "@tauri-apps/api/core"`（今天有 6 个文件直接调用，见 01 · 1.5）。
+- **mockIpc 对齐**：缺 stub 的被调用命令 = 测试失败；从未被调用却 stub 了的 = 显式豁免名单，否则失败。golden 的「状态」字段承载豁免和理由。
+- **12 个注册但从未调用的命令**在 P0 盘点后逐个处置：删（如被 `scan_tools_read_only_v2` 取代的旧扫描命令），或在 golden 里写明保留理由（如 `station_trust_state_v1` 可能是 API 完整性）。处置记录进 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录。
+- **不引入 tauri-specta / ts-rs**（理由见 [ADR-0004](adr/0004-ipc-contract-fixtures.md)：rc 版本与 `--locked --offline` 策略冲突；手写解码器承担着 `requestId` 回显、`reasonCode` 语义、`deny_unknown_fields` 对齐这些代码生成覆盖不了的运行时校验）。ts-rs 作为后续可选项记录在 10 · Q7。
+
+## 6.10 前端结构
+
+- `src/ipc/`（见 6.9）是唯一新增目录；领域文件夹（`account/`、`configuration/` 等）保留现有名字，不搞 FSD 式改名。
+- `KaifanApp.tsx`：20 个 `useState`、12 个 `useRef`、12 个 effect 归拢为**一个 `useReducer`**（层叠语义不变：phase、panel、overlay 的互斥与叠加规则写进 reducer）；`deriveStage` 仍是唯一阶段投影。不引入 XState/Redux/Zustand。
+- `Join.tsx`（1692 行）拆三块：`joinScan`、`joinPricing`、`joinActivate` 三个 hook + 一个薄编排组件。**DOM 结构与 `data-testid` 不动**——现有测试和它们解耦的依据都在查询选择器上。
+- `account ↔ configuration` 环定方向：`configuration` 可以 import `account`（接入协议消费会话），反向禁止。
+- CSS：`kaifan.css`（2899 行）拆成 `base / layout / components` 三份，类名一个不改；新增「全局类名 ≤ 3 字符」的棘轮（现存 88 个只减不增）。类名是测试的查询依据，改名是行为变更，不做。
+- `dev/mockIpc.ts` 与 golden 对齐（6.9）；uxaudit 场景保持可用。
+
+## 6.11 测试与守卫策略
+
+**总原则：任何要删的文本守卫，先有对应的行为测试进 CI。** 顺序是「先加新的，再删旧的」，永远不出现空窗。
+
+| 现守卫 | 替代 | 时机 |
+|---|---|---|
+| `run-rust-tests.py` 按完整模块路径点名测试 | 改按**唯一测试函数名**点名（脚本断言名单内无重名）；模块怎么搬都不红 CI | P0（PR-0.5） |
+| `exit_restore.rs` G1–G5（含 8 文件逐字节相等的源码断言） | 计划结构断言（6.5 的三条）+ FakeAdapter 端到端：假适配器记录调用序列，断言退出路径调了 `restore`、更新路径只调 `drain` 不调 `restore` | P3（PR-3.4） |
+| `terminal_launch.rs` G6（函数相邻性断言） | 行为测试：`Script` 假 CLI 跑真实启动路径，断言命令行内容 | P3 |
+| `proxy::tests::vendored_files_are_unmodified`（sha256 清单） | **保留**，随文件搬进 `yeschoy-proxy` crate，由脚本的第二个 cargo 调用执行 | P2 |
+| `only_the_bridges_reach_into_the_vendored_code` | crate 私有性 + 导入扫描（bridges 之外不得 `use yeschoy_proxy`） | P2 |
+| `contracts/desktop-bootstrap/*.json` 的 `include_str!` fixtures | 保留原样（路径不动） | — |
+
+- 新增：`check_module_boundaries.py`（6.2）；`prepare 写 ⊆ Ownership` 守卫（6.6）；golden 对齐三件套（工具清单 6.3、IPC 命令 6.9、mockIpc）。
+- 隔离棘轮（D4 之后）：测试代码直呼 `device_scope()` 的地方清零，用 `device_scope_at(root)`。
+- CI 接线：python 守卫随 `run-rust-tests.py` 跑（ubuntu 也跑，原生 job 不加分钟）。
+
+## 6.12 vendored proxy 的 crate 化与再同步
+
+- **workspace 定义在 `src-tauri/Cargo.toml`**：`members = [".", "crates/yeschoy-proxy"]`。`Cargo.lock` 留在 `src-tauri/`，发布门禁「检查 `src-tauri/Cargo.lock` 里 `yeschoy-desktop` 的版本」不用改；`build-local.mjs` 和交叉编译脚本传的 `--manifest-path src-tauri/Cargo.toml` 不用改。刻意**不**把 workspace 放仓库根（那会移动 lock 文件、牵动所有脚本）。
+- crate 内：vendored 文件 + `VENDOR.md` + sha256 清单测试；对外只暴露桥接需要的最小 API。
+- **CI/脚本联动**（都在 PR-2.4 一并改，见 07）：`ci.yml`/`wsl2-nightly.yml` 的 clippy 与 build 改 `--workspace`；`run-rust-tests.py` 加第二个 cargo 调用跑该 crate 的测试；相关 Python 单测同 PR 更新。
+- **再同步**（S12，上游已从 `06082e18` 走到 v4.0.52）：单独一个 PR 更新 vendored 文件与清单，说明引上游 commit 区间；桥接的 golden fixtures（`transform_codex_chat` 等的输入输出对）保证行为可对比。P2 之后排期，不与搬家混在一个 PR。
+
+## 6.13 何时升级为多 crate（方案 C 的触发条件）
+
+满足**任一**条件即写 ADR 启动拆分，之前不拆：
+
+1. 边界棘轮半年内被评审实际拦下的违规 ≥ 3 次（说明测试挡不住，需要编译器）。
+2. 开发机增量编译超过 2 分钟，明显伤害日常迭代。
+3. 出现真实的非 Tauri 消费者（CLI、无头版、服务化）。
+4. 常驻贡献者超过 3 人。
+
+拆分顺序：`platform` → `tools`（含注册表）→ 其余，布局参照 Yaak 的 `crates/` 与 `crates-tauri/`。GitButler 那种 60+ crate 的粒度永远不追（见 04 · 4.2）。
+
+## 6.14 扩展机制
+
+重构后的四类扩展，各自的**全部**改动面：
+
+**新增一个工具**
+
+1. `tools/adapters/<tool>/`：实现 `ToolAdapter`（`prepare` + `ownership`），按需实现 `Resumable`/`Restorable`/`Refreshable`。
+2. `tools/registry.rs` 的 `TOOLS` 加一行、`ToolId` 加一个变体——编译器立刻指出所有需要穷尽处理的地方（D2/D3 这类漏改从此不存在）。
+3. 前端：`ACTIVATION_TOOL_IDS`/`appCatalog` 加条目（golden 测试会对齐）、i18n 双语、图标、`mockIpc` 场景。
+4. 测试：适配器 fixture、`prepare ⊆ ownership`、still_ours fixture。
+目标：Rust 侧适配器之外必改 1 个文件（registry），前端 4 处（[09](09-acceptance-criteria.md) M1/M3）。
+
+**新增一类站点**：实现 6.8 的两个 trait + `neutral` 加翻译表；不碰 activation/bridges 的任何代码。
+
+**新增一种上游协议**：`bridges/` 加一个 transform 模块（或复用 vendored proxy 的一个 provider），在管线里作为一步挂上；注册到 `ToolSpec.bridge` 的协议选择里。
+
+**新增一个 IPC 命令**：领域函数 + `ipc/` 包装 + golden 加一行 + `src/ipc/` 客户端 + mockIpc + 双语文案。golden 测试保证四处不会漏。
+
+## 6.15 自我批判
+
+本方案可能错的地方，诚实列出：
+
+1. **注册表可能长成上帝对象。** `ToolSpec` 现在规划了 8 个字段，每个「顺手」字段都在朝 LiteLLM 的 36 钩子基类滑。对策：字段必须对应一个已存在的重复点（6.4 的纪律）；到第 12 个字段或第 4 个必需 trait 项时强制 ADR 复审，宁可让 spec 保持贫血。
+2. **所有权声明可能说谎。** `prepare ⊆ ownership` 守卫只能证明「没写没声明的键」，证明不了「声明都是真的」。声明过宽的实际影响是 `still_ours` 误判和 residue 误清理。对策：每个工具一组 still_ours fixture（覆盖「我们写的」「用户改过的」「别人的」三种输入）；声明清单在 PR 评审里逐键过。
+3. **计划/补偿重构是全案风险最高的一步。** 把 22 个回滚分支统一成逆序 undo，「等价」只能被测试逼近，不能被证明。对策：P3 切成三个 PR，每段先加特征测试（`FakeTokens` + `Script` 假 CLI 走完整接入/失败路径）再动代码；G1–G5 的文本守卫**最后**删（PR-3.4），删之前新旧断言并存。
+4. **导入扫描是君子协定。** 绕过它只要一行 `use`，编译器不拦。对策：棘轮 + 评审；真挡不住就触发 6.13 升级到编译器边界。这是这个方案已知最弱的一环。
+5. **目录大挪移的收益可能被高估。** 注册表、计划、管线三笔大收益都不依赖挪目录。挪目录的价值是让 6.2 的矩阵可表达、让边界测试可写。对策：P2 只拆环 + 建目录骨架，物理搬运分散在 P3–P7 顺手做，**不做一次性大 PR**。
+6. **P6 可能永远不做。** 第二类站点不出现，那两个 trait 就是纯成本。对策：P6 标可选，P5 的窄接口已经把最疼的依赖（桥接直捅 account_v2）收住。
+7. **指标可能被作弊达成。** 「必改文件 ≤ 3」完全可以靠把逻辑塞进注册表来达成。对策：09 的指标成对出现（成本指标配安全指标：M1 配 M2/M7，行数配行为测试数）；每阶段 3 条用户路径手工 QA 兜底。
+8. **文档会腐烂。** 本目录和 `CONTRIBUTING.md` 一样会过期。对策：README 的证据约定（与代码冲突以代码为准并顺手修文档）+ 每阶段更新 07 的状态列与 09 的实测值。
+
+## 6.16 明确不做的事
+
+- 不做运行时插件、用户可组合的协议转换（候选 E，claude-code-router 的教训：组合爆炸 + 静默失败 + 计费损失）。
+- 不引入 IPC 代码生成框架（tauri-specta 还是 rc；见 ADR-0004）。
+- 不换状态库（XState/Redux/Zustand），`useReducer` 够用。
+- 不引入 Tailwind，不做 FSD 式目录改名。
+- 不做多窗口、不加路由。
+- **本轮不动任何磁盘格式**：`.sealed` 结构与 AAD、钥匙串服务名与分块、helper 命令行、转发端口与路径、站点令牌命名（见 01 · 1.6 的兼容面与 [08](08-risks.md)）。唯一例外是 PR-4.3 的 journal 多文件条目，且要求前向兼容。
+- 不删 official/partner 渠道代码、不放开 `build.rs` 的来源限制（待 [10](10-open-questions.md) Q4 决策）。

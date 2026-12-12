@@ -687,6 +687,34 @@ pub(crate) fn native_chat_catalog(
 mod tests {
     use super::*;
 
+    /// 和 `src/model-profiles/lookupVectors.test.ts` 跑同一份向量：两侧查能力的结果
+    /// 一致；已知不一致的几条在向量文件里分别写了两边的答案和原因。
+    #[test]
+    fn capability_lookup_follows_the_shared_vectors() {
+        let vectors: Value =
+            serde_json::from_str(include_str!("../../contracts/model-lookup.vectors.json"))
+                .expect("vectors are valid JSON");
+        assert_eq!(vectors["schemaVersion"], 1);
+        let cases = vectors["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let id = case["id"].as_str().expect("id");
+            let expected = match (case.get("expect"), case.get("rust")) {
+                (Some(both), None) => both,
+                (None, Some(rust)) => {
+                    assert!(case["why"].as_str().is_some_and(|why| !why.is_empty()));
+                    rust
+                }
+                _ => panic!("{id:?}: give either expect, or rust + ts + why"),
+            };
+            assert_eq!(
+                capability_profile(id).map(|profile| profile.id.as_str()),
+                expected.as_str(),
+                "{id:?}"
+            );
+        }
+    }
+
     #[test]
     fn site_model_names_in_any_case_get_the_catalog_capabilities() {
         let upper = "DeepSeek-V4.1-Flash-1017";

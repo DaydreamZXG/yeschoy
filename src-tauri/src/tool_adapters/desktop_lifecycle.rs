@@ -76,9 +76,11 @@ pub(crate) fn reloads_installation(tool_id: &str, path: &Path) -> bool {
 }
 
 pub(crate) fn observes_running(tool_id: &str) -> bool {
-    // These reload their configuration while running, so a running copy is
-    // only ever focused, never restarted.
-    requires_reload(tool_id) || matches!(tool_id, "workbuddy" | "dsh_desktop" | "zcode")
+    // Every desktop app is checked for a running copy. Only `requires_reload`
+    // apps are quit and reopened; the rest reload their configuration while
+    // running, so a running copy is only ever focused, never restarted.
+    crate::tool_registry::ToolId::from_slug(tool_id)
+        .is_some_and(crate::tool_registry::ToolId::is_desktop)
 }
 
 pub(crate) async fn open_unless_running(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
@@ -213,14 +215,7 @@ mod platform {
     use super::AdapterFailure;
 
     fn bundle_identifier(tool_id: &str) -> Option<&'static str> {
-        match tool_id {
-            "claude_desktop" => Some("com.anthropic.claudefordesktop"),
-            "codex_desktop" => Some("com.openai.codex"),
-            "workbuddy" => Some("com.tencent.workbuddy.mac"),
-            "dsh_desktop" => Some("com.deepseek.dsh"),
-            "zcode" => Some("dev.zcode.app"),
-            _ => None,
-        }
+        crate::tool_registry::ToolId::from_slug(tool_id)?.macos_bundle_id()
     }
 
     fn normalized(path: &Path) -> PathBuf {
@@ -598,8 +593,20 @@ mod tests {
         ] {
             assert!(!requires_reload(tool), "{tool}");
         }
-        assert!(observes_running("workbuddy"));
-        assert!(observes_running("dsh_desktop"));
-        assert!(!observes_running("pi"));
+        let observed: Vec<&str> = crate::tool_registry::SLUGS
+            .into_iter()
+            .filter(|tool| observes_running(tool))
+            .collect();
+        assert_eq!(
+            observed,
+            [
+                "claude_desktop",
+                "codex_desktop",
+                "workbuddy",
+                "dsh_desktop",
+                "zcode"
+            ]
+        );
+        assert!(!observes_running("future_tool"));
     }
 }

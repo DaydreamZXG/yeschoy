@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::tool_registry::{Install, ToolId};
+
 /// Native-only launch information. It is never accepted from or sent to IPC.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -341,39 +343,31 @@ pub struct DesktopAppSpec {
     pub expected_bundle_id: &'static str,
 }
 
+/// Names and bundle ids come from the tool registry; this module only decides
+/// which desktop apps take part in discovery, and in what order.
+const fn desktop_app(tool: ToolId) -> DesktopAppSpec {
+    let spec = tool.spec();
+    let Install::Desktop { macos_bundle_id } = spec.install else {
+        panic!("only desktop apps take part in desktop discovery");
+    };
+    DesktopAppSpec {
+        id: spec.slug,
+        display_name: spec.display_name,
+        expected_bundle_id: macos_bundle_id,
+    }
+}
+
 pub const PRIMARY_DESKTOP_APP_SPECS: [DesktopAppSpec; 2] = [
-    DesktopAppSpec {
-        id: "claude_desktop",
-        display_name: "Claude Desktop",
-        expected_bundle_id: "com.anthropic.claudefordesktop",
-    },
-    DesktopAppSpec {
-        id: "codex_desktop",
-        display_name: "Codex",
-        expected_bundle_id: "com.openai.codex",
-    },
+    desktop_app(ToolId::ClaudeDesktop),
+    desktop_app(ToolId::CodexDesktop),
 ];
 
 pub const DESKTOP_APP_SPECS: [DesktopAppSpec; 5] = [
     PRIMARY_DESKTOP_APP_SPECS[0],
     PRIMARY_DESKTOP_APP_SPECS[1],
-    DesktopAppSpec {
-        id: "workbuddy",
-        display_name: "WorkBuddy",
-        expected_bundle_id: "com.tencent.workbuddy.mac",
-    },
-    DesktopAppSpec {
-        id: "dsh_desktop",
-        display_name: "DeepSeek Harness",
-        // Real CFBundleIdentifier of the shipped 0.2.0-rc.2 macOS app.
-        expected_bundle_id: "com.deepseek.dsh",
-    },
-    DesktopAppSpec {
-        id: "zcode",
-        display_name: "ZCode",
-        // CFBundleIdentifier of the shipped 4.1.2 macOS app.
-        expected_bundle_id: "dev.zcode.app",
-    },
+    desktop_app(ToolId::Workbuddy),
+    desktop_app(ToolId::DshDesktop),
+    desktop_app(ToolId::Zcode),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

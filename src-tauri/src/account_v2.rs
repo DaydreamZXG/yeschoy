@@ -944,8 +944,15 @@ pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
     }
 }
 
+/// Linux 等：交给桌面环境打开。只装了 xdg-utils 或只有 GLib 的发行版都要能开，
+/// 所以先试 `xdg-open`，再试 `gio open`。URL 作为单个参数传，不经过 shell。
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn open_system_browser(_url: &str) -> Result<(), ()> {
+pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
+    for (program, args) in [("xdg-open", vec![url]), ("gio", vec!["open", url])] {
+        if Command::new(program).args(args).spawn().is_ok() {
+            return Ok(());
+        }
+    }
     Err(())
 }
 
@@ -2815,21 +2822,7 @@ pub async fn account_logout_v2(
         runtime.wallet_url = None;
         runtime.access.take()
     };
-    for tool in [
-        "claude_code",
-        "claude_desktop",
-        "codex_desktop",
-        "pi",
-        "opencode",
-        "dsh_web",
-        "workbuddy",
-        "dsh_desktop",
-        "cline",
-        "hermes",
-        "openclaw",
-        "cursorpp",
-        "zcode",
-    ] {
+    for tool in crate::tool_registry::SLUGS {
         crate::request_diagnostics::clear(tool);
     }
     if let Some(access) = access {

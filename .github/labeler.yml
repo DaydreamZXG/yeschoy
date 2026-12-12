@@ -5,7 +5,8 @@ frontend:
   - changed-files:
       - any-glob-to-any-file:
           - "src/**"
-          - "index.html"
+          - "connect/**"
+          - "download/**"
           - "vite.config.ts"
           - "vitest.config.ts"
           - "postcss.config.cjs"
@@ -44,29 +45,12 @@ documentation:
           - "docs/**"
           - "LICENSE"
 
-mcp:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "src/components/mcp/**"
-          - "src/lib/api/mcp.ts"
-          - "src-tauri/src/mcp/**"
-          - "src-tauri/src/claude_mcp.rs"
-          - "src-tauri/src/gemini_mcp.rs"
-          - "src-tauri/src/commands/mcp.rs"
-
-skills:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "src/components/skills/**"
-          - "src/lib/api/skills.ts"
-          - "src-tauri/src/commands/skill.rs"
-          - "src-tauri/src/services/skill.rs"
-          - "src-tauri/src/database/dao/skills.rs"
-
+# The vendored CC Switch code and the only files allowed to reach into it
+# (see proxy::tests in src-tauri/src/proxy/mod.rs).
 proxy:
   - changed-files:
       - any-glob-to-any-file:
-          - "src/components/proxy/**"
-          - "src/lib/api/proxy.ts"
           - "src-tauri/src/proxy/**"
-          - "src-tauri/src/commands/proxy.rs"
+          - "src-tauri/src/provider.rs"
+          - "src-tauri/src/codex_responses_bridge.rs"
+          - "src-tauri/src/claude_chat_bridge.rs"

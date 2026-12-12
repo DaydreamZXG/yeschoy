@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use futures::{stream, StreamExt};
 use serde::Serialize;
 
+use crate::tool_registry::{Install, ToolId, TOOLS};
 use crate::{desktop_app_discovery, tool_discovery};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,30 +76,6 @@ struct ObservedInstallation {
     location: &'static str,
 }
 
-const TARGETS: [(&str, &str, &str); 13] = [
-    ("claude_code", "Claude Code", "命令行与编辑器工作区"),
-    ("claude_desktop", "Claude Desktop", "Claude 桌面应用"),
-    (
-        "codex_desktop",
-        "Codex",
-        "Codex desktop or CLI (one shared settings file)",
-    ),
-    ("pi", "Pi", "Pi 编程助手"),
-    ("opencode", "OpenCode", "OpenCode 终端编程助手"),
-    ("dsh_web", "DSH web", "DeepSeek Harness 浏览器工作台"),
-    ("workbuddy", "WorkBuddy", "腾讯 AI 办公与开发助手"),
-    (
-        "dsh_desktop",
-        "DeepSeek Harness",
-        "DeepSeek Harness 桌面应用",
-    ),
-    ("cline", "Cline", "Cline 命令行与编辑器扩展"),
-    ("hermes", "Hermes Agent", "Hermes Agent 命令行"),
-    ("openclaw", "OpenClaw", "OpenClaw 命令行"),
-    ("cursorpp", "Cursor++", "已经装好的 Cursor++"),
-    ("zcode", "ZCode", "智谱 ZCode 桌面应用"),
-];
-
 pub(crate) fn user_home() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -118,46 +95,6 @@ pub(crate) fn user_home() -> Option<PathBuf> {
     }
 }
 
-pub(crate) fn executable_for(tool_id: &str) -> Option<&'static str> {
-    match tool_id {
-        "claude_code" => Some("claude"),
-        "pi" => Some("pi"),
-        "opencode" => Some("opencode"),
-        "cline" => Some("cline"),
-        "hermes" => Some("hermes"),
-        "openclaw" => Some("openclaw"),
-        "dsh_web" => Some("dsh"),
-        _ => None,
-    }
-}
-
-pub(crate) fn desktop_id_for(tool_id: &str) -> Option<&'static str> {
-    match tool_id {
-        "claude_desktop" => Some("claude_desktop"),
-        "codex_desktop" => Some("codex_desktop"),
-        "workbuddy" => Some("workbuddy"),
-        "dsh_desktop" => Some("dsh_desktop"),
-        "zcode" => Some("zcode"),
-        _ => None,
-    }
-}
-
-/// The activation tool a CLI executable belongs to; the inverse of
-/// `executable_for`.
-pub(crate) fn cli_tool_for(executable: &str) -> Option<&'static str> {
-    TARGETS
-        .iter()
-        .map(|(tool_id, _, _)| *tool_id)
-        .find(|tool_id| executable_for(tool_id) == Some(executable))
-}
-
-pub(crate) fn display_name_for(tool_id: &str) -> Option<&'static str> {
-    TARGETS
-        .iter()
-        .find(|(id, _, _)| *id == tool_id)
-        .map(|(_, display_name, _)| *display_name)
-}
-
 /// Whether picking an installation is a question worth asking the user.
 ///
 /// It never changes what gets configured: every adapter's `prepare_catalog`
@@ -175,7 +112,7 @@ pub(crate) fn display_name_for(tool_id: &str) -> Option<&'static str> {
 /// Desktop bundles have no `PATH` to arbitrate, and discovery reads a real
 /// version out of them, so there the question is both necessary and answerable.
 fn asks_which_installation(tool_id: &str) -> bool {
-    desktop_id_for(tool_id).is_some()
+    ToolId::from_slug(tool_id).is_some_and(ToolId::is_desktop)
 }
 
 /// A path the user can recognise, with the parts they should not have to see
@@ -238,19 +175,14 @@ fn can_attempt(tool_id: &str, installation: &ObservedInstallation) -> bool {
     // Discovery already establishes product identity. A version is metadata,
     // not evidence that a configuration contract has changed. The transaction
     // parses/readbacks owned fields and the tool request proves usability.
-    match tool_id {
-        "codex_desktop" | "claude_desktop" | "workbuddy" | "dsh_desktop" | "zcode" => {
-            installation.path.exists()
-        }
-        "claude_code" | "pi" | "opencode" | "dsh_web" | "hermes" | "openclaw" => {
-            installation.path.is_file()
-        }
-        // 只有命令行版能一键接。编辑器扩展（文件夹，见
-        // `cline::extension_directories`）另有一份“当前厂商”，不看我们写的设置。
-        "cline" => installation.path.is_file(),
+    match ToolId::from_slug(tool_id).map(|tool| tool.spec().install) {
+        Some(Install::Desktop { .. }) => installation.path.exists(),
+        // 命令行只认文件。Cline 的编辑器扩展是文件夹（见
+        // `cline::extension_directories`），另有一份“当前厂商”，不看我们写的设置。
+        Some(Install::Cli { .. }) => installation.path.is_file(),
         // 只接用户自己装好的 Cursor++：它的配置目录在，才算装了。
-        "cursorpp" => installation.path.is_dir(),
-        _ => false,
+        Some(Install::ConfigFolder) => installation.path.is_dir(),
+        None => false,
     }
 }
 
@@ -298,7 +230,10 @@ fn append_extensions(observed: &mut Vec<ObservedInstallation>, extensions: Vec<P
 }
 
 async fn observe(tool_id: &str) -> Vec<ObservedInstallation> {
-    if tool_id == "cursorpp" {
+    let Some(tool) = ToolId::from_slug(tool_id) else {
+        return Vec::new();
+    };
+    if tool == ToolId::Cursorpp {
         return user_home()
             .map(|home| cursorpp::config_dir(&home))
             .filter(|dir| dir.is_dir())
@@ -310,30 +245,31 @@ async fn observe(tool_id: &str) -> Vec<ObservedInstallation> {
             .into_iter()
             .collect();
     }
-    if let Some(executable) = executable_for(tool_id) {
+    if let Some(executable) = tool.executable() {
         let mut observed = observe_cli(executable).await;
         // Cline 多数人装的是编辑器扩展，不是命令行。扩展也报上去，但只为了
         // 照实说“装在编辑器里，要手动填”，不拿它接入（见 `can_attempt`）。
         // 手动指过位置的不再追加：那是用户说了算。
-        if tool_id == "cline" && !observed.iter().any(|item| item.location == "manual") {
+        if tool == ToolId::Cline && !observed.iter().any(|item| item.location == "manual") {
             if let Some(home) = user_home() {
                 append_extensions(&mut observed, cline::extension_directories(&home));
             }
         }
         return observed;
     }
-    let Some(app_id) = desktop_id_for(tool_id) else {
+    if !tool.is_desktop() {
         return Vec::new();
-    };
-    let observed: Vec<ObservedInstallation> = desktop_app_discovery::activation_candidates(app_id)
-        .into_iter()
-        .map(|candidate| ObservedInstallation {
-            path: candidate.path,
-            version: candidate.version,
-            location: candidate.location_hint,
-        })
-        .collect();
-    if tool_id == "codex_desktop" {
+    }
+    let observed: Vec<ObservedInstallation> =
+        desktop_app_discovery::activation_candidates(tool.slug())
+            .into_iter()
+            .map(|candidate| ObservedInstallation {
+                path: candidate.path,
+                version: candidate.version,
+                location: candidate.location_hint,
+            })
+            .collect();
+    if tool == ToolId::CodexDesktop {
         let cli = observe_cli(codex_desktop::CLI_EXECUTABLE).await;
         return with_codex_cli(observed, cli);
     }
@@ -412,7 +348,7 @@ fn location_label_in(language: crate::ui_language::Language, value: &str) -> &'s
 }
 
 pub(crate) async fn scan_targets() -> Vec<TargetProjection> {
-    stream::iter(0..TARGETS.len())
+    stream::iter(0..TOOLS.len())
         .map(scan_target)
         .buffered(3)
         .collect()
@@ -426,8 +362,11 @@ fn only_in_editor(tool_id: &str, observed: &[ObservedInstallation]) -> bool {
         && observed.iter().all(|item| item.location == "extension")
 }
 
+// 按下标而不是按 `&ToolSpec` 传：把引用放进 `buffered` 的 future 会让 rustc
+// 在 `tokio::spawn` 的 Send 检查里报「FnOnce is not general enough」。
 async fn scan_target(index: usize) -> TargetProjection {
-    let (tool_id, display_name, surface) = TARGETS[index];
+    let spec = &TOOLS[index];
+    let tool_id = spec.slug;
     let observed = observe(tool_id).await;
     let supported_count = observed
         .iter()
@@ -450,8 +389,8 @@ async fn scan_target(index: usize) -> TargetProjection {
     };
     TargetProjection {
         tool_id,
-        display_name,
-        surface,
+        display_name: spec.display_name,
+        surface: spec.surface,
         status,
         installations: projections(tool_id, &observed),
         manual_location: if observed.iter().any(|item| item.location == "manual") {

@@ -3,22 +3,9 @@ use std::io::{self, Write};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::tool_registry::ToolId;
+
 const SERVICE: &str = "com.yeschoy.desktop.tool-credential.v2";
-const ALLOWED_TOOLS: [&str; 13] = [
-    "claude_code",
-    "claude_desktop",
-    "codex_desktop",
-    "pi",
-    "opencode",
-    "dsh_web",
-    "workbuddy",
-    "dsh_desktop",
-    "cline",
-    "hermes",
-    "openclaw",
-    "cursorpp",
-    "zcode",
-];
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -120,13 +107,16 @@ pub(crate) enum CredentialFailure {
 }
 
 fn allowed_tool(tool_id: &str) -> bool {
-    ALLOWED_TOOLS.contains(&tool_id)
+    ToolId::from_slug(tool_id).is_some()
 }
 
-/// 能向 `credential-helper` 要到站点密钥的应用。Cline、Hermes、OpenClaw 的设置
-/// 里只有本机令牌，它们从来不调这个命令，所以不给它们开这个口子。
+/// 能向 `credential-helper` 要到站点密钥的应用：只有把这条命令写进自己配置的三个
+/// （Claude Code 的 `apiKeyHelper`、Pi 的 `!<命令>`、Codex 的 `auth.command`），
+/// 在注册表里标了 `helper_served`。其余应用的配置里只有本机令牌、明文密钥或凭据文件，
+/// 从来不调这个命令；旧版本写过的 helper 命令也只出现在这三个应用里（见
+/// `connection_recovery::legacy_clean`）。多开一个口子，本机任何进程就能多读一把站点密钥。
 fn helper_serves(tool_id: &str) -> bool {
-    allowed_tool(tool_id) && !matches!(tool_id, "cline" | "hermes" | "openclaw")
+    ToolId::from_slug(tool_id).is_some_and(|tool| tool.spec().helper_served)
 }
 
 fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
@@ -525,20 +515,38 @@ fn gateway_helper(tool_id: &str) -> i32 {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum HelperRequest<'a> {
+    Bare(&'a str),
+    Gateway(&'a str),
+    /// 是 helper 子命令，但参数不对或这个应用不归 helper 管：退出码 64。
+    Usage,
+}
+
+/// `None`：不是 helper 子命令，照常启动应用。
+fn helper_request(arguments: &[String]) -> Option<HelperRequest<'_>> {
+    let request = match arguments.get(1).map(String::as_str) {
+        Some("credential-helper") => match arguments {
+            [_, _, tool_id] if helper_serves(tool_id) => HelperRequest::Bare(tool_id),
+            _ => HelperRequest::Usage,
+        },
+        Some("gateway-credential-helper") => match arguments {
+            [_, _, tool_id] if tool_id == "claude_code" => HelperRequest::Gateway(tool_id),
+            _ => HelperRequest::Usage,
+        },
+        _ => return None,
+    };
+    Some(request)
+}
+
 /// Intercepts signed helper modes before Tauri is initialized. Bare-token
 /// consumers use `credential-helper`.
 pub fn credential_helper_exit_code() -> Option<i32> {
     let arguments = std::env::args().collect::<Vec<_>>();
-    let code = match arguments.get(1).map(String::as_str) {
-        Some("credential-helper") => match arguments.as_slice() {
-            [_, _, tool_id] if helper_serves(tool_id) => bare_helper(tool_id),
-            _ => 64,
-        },
-        Some("gateway-credential-helper") => match arguments.as_slice() {
-            [_, _, tool_id] if tool_id == "claude_code" => gateway_helper(tool_id),
-            _ => 64,
-        },
-        _ => return None,
+    let code = match helper_request(&arguments)? {
+        HelperRequest::Bare(tool_id) => bare_helper(tool_id),
+        HelperRequest::Gateway(tool_id) => gateway_helper(tool_id),
+        HelperRequest::Usage => 64,
     };
     Some(code)
 }
@@ -546,6 +554,7 @@ pub fn credential_helper_exit_code() -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_registry::SLUGS;
 
     #[test]
     fn the_helper_path_is_one_cmd_can_run() {
@@ -819,6 +828,130 @@ mod tests {
         for tool in ["claude_code", "pi", "codex_desktop"] {
             assert!(helper_serves(tool), "{tool}");
         }
+    }
+
+    #[test]
+    fn only_apps_that_write_a_helper_command_can_read_the_station_key_through_it() {
+        let served: Vec<&str> = SLUGS
+            .into_iter()
+            .filter(|tool| helper_serves(tool))
+            .collect();
+        assert_eq!(served, ["claude_code", "codex_desktop", "pi"]);
+        for tool in SLUGS.into_iter().filter(|tool| !served.contains(tool)) {
+            assert!(matches!(
+                shell_helper_command(tool),
+                Err(CredentialFailure::Invalid)
+            ));
+        }
+    }
+
+    /// 收窄 helper 名单（03 · D7）的回归。下面是已发布版本真实写过的配置：取出应用
+    /// 会执行的那条命令，按应用执行时拿到的参数交给 helper，必须照样受理，而且这些
+    /// 应用正好就是注册表里标了 `helper_served` 的那几个。同样的写法换成任何别的应用，
+    /// 一律按用法错误拒绝，不去钥匙串里找密钥。
+    #[test]
+    fn helper_commands_in_released_configs_are_still_served() {
+        // `'<路径>' <子命令> <应用>` 按 shell 拆开：路径里可以有空格，后两段没有。
+        fn shell_words(command: &str) -> Vec<String> {
+            let mut words: Vec<&str> = command.rsplitn(3, ' ').collect();
+            words.reverse();
+            let path = words[0]
+                .strip_prefix(['\'', '"'])
+                .and_then(|path| path.strip_suffix(['\'', '"']))
+                .expect("quoted executable");
+            std::iter::once(path)
+                .chain(words[1..].iter().copied())
+                .map(str::to_owned)
+                .collect()
+        }
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let claude_direct = json(
+            r#"{"apiKeyHelper":"'/Applications/野菜 API.app/client' credential-helper claude_code","env":{"ANTHROPIC_BASE_URL":"https://yeschoy.com"}}"#,
+        );
+        let claude_gateway = json(
+            r#"{"apiKeyHelper":"'/Applications/YesChoy.app/Contents/MacOS/yeschoy-desktop' gateway-credential-helper claude_code"}"#,
+        );
+        let pi_models = json(
+            r#"{"providers":{"yeschoy":{"apiKey":"!'/Applications/野菜 API.app/client' credential-helper pi"},"mine":{"apiKey":"!op read op://x"}}}"#,
+        );
+        let pi_windows_kaifan = json(
+            r#"{"providers":{"yeschoy":{"apiKey":"!\"C:\\Users\\a\\AppData\\Local\\开饭\\kaifan-desktop.exe\" credential-helper pi"}}}"#,
+        );
+        let codex: toml_edit::DocumentMut = "model_provider = \"yeschoy\"\n\n\
+             [model_providers.yeschoy.auth]\n\
+             command = \"/Applications/YesChoy.app/Contents/MacOS/yeschoy-desktop\"\n\
+             args = [\"credential-helper\", \"codex_desktop\"]\n\
+             timeout_ms = 5000\n"
+            .parse()
+            .unwrap();
+        let pi_key = |models: &serde_json::Value| {
+            models["providers"]["yeschoy"]["apiKey"]
+                .as_str()
+                .and_then(|key| key.strip_prefix('!'))
+                .unwrap()
+                .to_owned()
+        };
+        let codex_auth = &codex["model_providers"]["yeschoy"]["auth"];
+        let codex_argv: Vec<String> = std::iter::once(codex_auth["command"].as_str().unwrap())
+            .chain(
+                codex_auth["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|arg| arg.as_str().unwrap()),
+            )
+            .map(str::to_owned)
+            .collect();
+        let released = [
+            shell_words(claude_direct["apiKeyHelper"].as_str().unwrap()),
+            shell_words(claude_gateway["apiKeyHelper"].as_str().unwrap()),
+            shell_words(&pi_key(&pi_models)),
+            shell_words(&pi_key(&pi_windows_kaifan)),
+            codex_argv,
+        ];
+
+        let mut served = std::collections::BTreeSet::new();
+        for argv in &released {
+            let tool = match helper_request(argv) {
+                Some(HelperRequest::Bare(tool) | HelperRequest::Gateway(tool)) => tool,
+                other => panic!("{argv:?} -> {other:?}"),
+            };
+            served.insert(tool.to_owned());
+        }
+        let registry: std::collections::BTreeSet<String> = crate::tool_registry::TOOLS
+            .iter()
+            .filter(|spec| spec.helper_served)
+            .map(|spec| spec.slug.to_owned())
+            .collect();
+        assert_eq!(served, registry);
+
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for tool in SLUGS.into_iter().filter(|tool| !registry.contains(*tool)) {
+            for mode in ["credential-helper", "gateway-credential-helper"] {
+                assert_eq!(
+                    helper_request(&argv(&["/opt/yeschoy", mode, tool])),
+                    Some(HelperRequest::Usage),
+                    "{mode} {tool}"
+                );
+            }
+        }
+        assert_eq!(
+            helper_request(&argv(&["/opt/yeschoy", "gateway-credential-helper", "pi"])),
+            Some(HelperRequest::Usage)
+        );
+        for malformed in [
+            &["/opt/yeschoy", "credential-helper"][..],
+            &["/opt/yeschoy", "credential-helper", "pi", "extra"],
+            &["/opt/yeschoy", "credential-helper", "future_tool"],
+        ] {
+            assert_eq!(helper_request(&argv(malformed)), Some(HelperRequest::Usage));
+        }
+        // 不是 helper 子命令：照常启动应用。
+        assert_eq!(helper_request(&argv(&["/opt/yeschoy"])), None);
+        assert_eq!(
+            helper_request(&argv(&["/opt/yeschoy", "--minimized"])),
+            None
+        );
     }
 
     #[test]

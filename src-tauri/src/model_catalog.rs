@@ -40,6 +40,11 @@ const MAX_SHA_BYTES: usize = 256;
 const INPUT_MODALITIES: [&str; 2] = ["text", "image"];
 
 fn cache_path() -> Option<PathBuf> {
+    // 测试只认编进程序的那份目录：开发机上缓存过的远程目录会让查能力的结果
+    // 随机器变，刷新路径也不该往真实的数据目录里写。
+    if cfg!(test) {
+        return None;
+    }
     Some(crate::legacy::data_root(&crate::tool_adapters::user_home()?).join("model-catalog.json"))
 }
 

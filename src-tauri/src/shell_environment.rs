@@ -37,7 +37,7 @@ use std::{collections::BTreeMap, ffi::OsString, sync::OnceLock};
 /// probe prints a handful of known-shaped lines instead of a whole environment,
 /// so shell banners, MOTD noise and values containing `=` cannot confuse it.
 #[cfg(not(target_os = "windows"))]
-const WANTED: [&str; 15] = [
+const WANTED: [&str; 16] = [
     "PATH",
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
@@ -53,6 +53,7 @@ const WANTED: [&str; 15] = [
     "OPENCLAW_STATE_DIR",
     "OPENCLAW_HOME",
     "OPENCLAW_PROFILE",
+    "OPENCODE_CONFIG",
 ];
 
 /// The subset of [`WANTED`] the probe clears before spawning, so a development
@@ -62,7 +63,7 @@ const WANTED: [&str; 15] = [
 /// `export PATH="$PATH:/foo"` producing a leading empty entry, which means the
 /// current directory.
 #[cfg(not(target_os = "windows"))]
-const CLEARED_BEFORE_PROBE: [&str; 14] = [
+const CLEARED_BEFORE_PROBE: [&str; 15] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -77,6 +78,7 @@ const CLEARED_BEFORE_PROBE: [&str; 14] = [
     "OPENCLAW_STATE_DIR",
     "OPENCLAW_HOME",
     "OPENCLAW_PROFILE",
+    "OPENCODE_CONFIG",
 ];
 
 #[cfg(not(target_os = "windows"))]
@@ -326,6 +328,14 @@ mod tests {
     #[test]
     fn the_probe_asks_for_the_variable_the_hermes_adapter_reads() {
         let key = crate::tool_adapters::hermes::HOME_VARIABLE;
+        assert!(WANTED.contains(&key), "{key}");
+        assert!(CLEARED_BEFORE_PROBE.contains(&key), "{key}");
+    }
+
+    /// OpenCode 被这个变量指到别处时要拒绝接入；只写在 rc 文件里也得看得到。
+    #[test]
+    fn the_probe_asks_for_the_variable_that_relocates_opencode_settings() {
+        let key = crate::tool_adapters::opencode::CONFIG_VARIABLE;
         assert!(WANTED.contains(&key), "{key}");
         assert!(CLEARED_BEFORE_PROBE.contains(&key), "{key}");
     }

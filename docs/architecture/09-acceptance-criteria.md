@@ -1,0 +1,98 @@
+# 09 验收标准
+
+> 指标可复测：每条给出基线（本目录研究时实测）、目标、达成阶段和测量方法。基线的测量日期与代码基线（`main@cb453d2`）一致；每个阶段的实测值记在 [9.5](#p0-measurements)。
+
+## 9.1 指标总表
+
+| # | 指标 | 基线（实测） | 目标 | 阶段 | 测量方法 |
+|---|---|---|---|---|---|
+| M1 | 新增一个工具，Rust 侧适配器之外必改的文件数 | 12（ZCode，[02 · 2.8](02-core-flows-and-dependencies.md#tool-change-surface)） | ≤ 1（registry） | P1 | 下一个真实工具接入时，对照 02 · 2.8 的 ZCode 清单逐项打勾 |
+| M2 | 完整 13 项工具列表的手写副本 | 6 | 0 | P1 | `rg '&str; 13]' src-tauri/src` 无结果；列表全部派生 |
+| M3 | 前端工具知识散布点 | ≥ 8 处（activation、appCatalog、joinOutcome、cardInfo、undo、Join、Reveal、mockIpc） | golden 对齐测试 1 处强制，其余只做展示 | P1 | vitest golden 对齐测试绿；`rg` 抽查 |
+| M4 | 跨顶层目录的依赖环 | 30 个模块一个大环 | 0（目录内白名单 ≤ 2 环） | P2 | `python3 docs/architecture/tools/module_graph.py --json`（按目录口径读 `cycles`） |
+| M5 | `configure_desktop_tool_v2` 生产行数 | 929 | < 150 | P3 | `awk '/^pub async fn configure_desktop_tool_v2/,/^}$/' src-tauri/src/activation/*.rs \| wc -l` |
+| M6 | 最大单文件生产行数 | `tool_activation.rs` 3894 | 单文件 < 1500 | P3/P4 | `module_graph.py` 的 `largest_files` |
+| M7 | `delete_created_tokens` 调用点 | 22 | 1（mint 步骤的 undo） | P3 | `rg -c 'delete_created_tokens' src-tauri/src` |
+| M8 | `connection_recovery` 里的工具专属规则 | 约 50 条 / 21 处 | 0（全在 `tools/adapters/*/restore.rs`） | P4 | `rg` + PR 清单逐工具核销 |
+| M9 | 转发请求管线实现份数 | 3 | 1 | P5 | 代码评审 + 同请求 fixture 三路由一致性测试 |
+| M10 | IPC 漂移：未调用命令数 / mockIpc 缺 stub 数 | 12 / 8 | 0 / 0（豁免显式记录在 golden） | P0 | golden 对齐测试（Rust 侧 + 前端扫描 + mockIpc 三件） |
+| M11 | 以源码文本为对象的守卫 | G1–G6（含 8 文件逐字节相等） | 0（sha256 清单与契约 fixtures 除外） | P3/P4 | 守卫清单对照（06 · 6.11 表格逐项核销） |
+| M12 | 测试写真实 HOME 的已知点 | 1（`device_scope`） | 0 | P0 | D4 修复 + 隔离棘轮测试 |
+| M13 | [03](03-problems-and-tech-debt.md) 已核实缺陷 | D1–D12 | 全部关闭或显式归属阶段 | 按 03 · 3.3 矩阵 | 逐条 |
+| M14 | 已知文档过期项 | > 15（`AGENTS.md` §13） | 0 已知 | P0 起持续 | 季度巡检清单 |
+| M15 | CI 时长变化 | 基线记录于 P0 | 每阶段涨幅 ≤ 10% | 全程 | Actions 运行计时对比 |
+
+## 9.2 每阶段退出条件
+
+- **P0**：M10 = 0/0；M12 = 0；D1–D8、D11、D12 关闭；基线列全部有实测值。
+- **P1**：M2 = 0；M3 对齐测试绿；M1 的清单类子项（六列表、bundle id、token_code）清零。
+- **P2**：M4 达标（跨目录环 0）；`--locked --offline` 冒烟通过；M15 达标。
+- **P3**：M5、M6、M7、M11（G1–G6 部分）达标；`cargo test --lib exit_restore` 全绿。
+- **P4**：M8 = 0；M6（recovery < 1000 生产行）达标；旧 journal fixture 仍可还原。
+- **P5**：M9 = 1；D9 关闭（含真实 Claude Desktop 手工验证记录）；T8 脚本绿。
+- **P7**：`rg '@tauri-apps/api/core' src/kaifan` 为 0；`Join.tsx` < 500 行；短类名棘轮生效。
+- **每阶段**：挑 3 条用户路径手工 QA（uxaudit 场景 + 至少一条真机路径：接入、还原、更新）。
+
+## 9.3 反指标（防止为指标而指标）
+
+- **M1 配 M2/M7**：必改文件变少不允许靠把工具逻辑塞进注册表达成。
+- **M5/M6 配行为测试数**：行数下降必须伴随特征测试数量不降。
+- **M11 配不变量清单**：删一个文本守卫必须先在 06 · 6.11 表格里登记它的行为替身，表格本身是核销依据。
+- 任何指标达成但对应行为测试缺失的，视为未达成。
+
+## 9.4 复现命令
+
+```bash
+# M4 / M6 的模块与规模度量
+python3 docs/architecture/tools/module_graph.py          # 人读
+python3 docs/architecture/tools/module_graph.py --json   # 机器读（cycles / largest_files）
+
+# M7 / M8 / M2 的漂移计数
+rg -c 'delete_created_tokens' src-tauri/src
+rg -n '"claude_code"|"zcode"' src-tauri/src --glob '!proxy/**' --glob '!tools/**'   # 残留字面量（含测试）
+rg -n '&str; 13\]' src-tauri/src
+# 只算生产代码的 slug 字面量：看 module_graph.py 输出的 tool_literals；
+# 和别的版本比，先 git archive <rev> src-tauri/src 解到临时目录，再加 --src <目录>/src-tauri/src
+
+# IPC 对齐（P0 之后由测试承担，不再手工数）
+python3 scripts/ci/run-rust-tests.py                    # 名单与忽略集
+cargo test --lib ipc_contract                            # golden 对齐（P0 落地后）
+cargo test --lib tool_registry                           # 注册表快照（P1）
+pnpm exec vitest run src/configuration/toolRegistry.test.ts src/model-profiles/lookupVectors.test.ts src/workbench   # 前端对齐（P1）
+```
+
+<a id="p0-measurements"></a>
+
+## 9.5 实测记录
+
+### P0 之后（本机 macOS arm64）
+
+| # | 基线 | P0 后实测 | 怎么测的 |
+|---|---|---|---|
+| M2 | 6 | 未动，P1 处理 | `rg '&str; 13\]'` 只能命中其中 3 份（`ALLOWED_TOOLS`、`exit_restore::TOOLS`、`CONNECTION_TOOLS`），`TARGETS` 等写法不同。P1 验收改用注册表对齐测试，不再靠这条 `rg` |
+| M4 | 30 个模块一个大环 | 不变：61 个模块（多出的是只在测试里编译的 `ipc_contract`）、184 条边、最大环 30 | `module_graph.py` |
+| M5 | 929 | 929 | 9.4 的 `awk` |
+| M6 | `tool_activation.rs` 3894 | 3896（D4 的 `device_scope_at` 多 2 行） | `module_graph.py` |
+| M7 | 22 | 22 | `rg -c` 计 24 行：定义 1 行、`configure_desktop_tool_v2` 内 22 处、`restore_after_failure` 内 1 处。基线的 22 指函数内的调用点 |
+| M10 | 12 / 8 | 0 / 0：golden 共 46 条，34 条 active，12 条 exempted 且都写了理由；mockIpc 缺 stub 0 | `cargo test --lib ipc_contract`、`pnpm exec vitest run src/dev/ipcContract.test.ts` |
+| M12 | 1 | 0 | D4 修复和 `device_scope_at` 的测试；真实 `~/.yeschoy/device-id` 未被改动 |
+| M13 | D1–D12 | D2–D8、D11、D12 已修；D1 等作者；D9 归 P5；D10 待决 | 07 · 7.1 状态列 |
+| M14 | > 15 | `AGENTS.md` §13「文档与代码不一致」原有 8 条，其中 4 条文档类已修。剩下 4 条是代码或仓库卫生问题（`download/yeschoyDownload.ts`、两个疑似废弃的脚本、`tests/work_packages/`、未使用的依赖），改文档解决不了，仍留在 §13 | 逐条对照 |
+| M15 | 记录于 P0 | 基线：`cb453d2` 的 CI 运行共 4 分 42 秒，其中 Windows 原生 4 分 32 秒、macOS 原生 3 分 01 秒、前端 51 秒。同一天 main 上另两次运行：Windows 5 分 03 秒～7 分 47 秒，macOS 2 分 06 秒～3 分 02 秒。P0 之后的时长要推送后才能测 | `gh run view <id> --json jobs` |
+
+同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 994 个测试通过、4 个声明过的忽略；`pnpm typecheck` 通过；`pnpm test:unit` 59 个测试文件、682 个测试通过；`scripts/ci` 13 个、`deploy/yeschoy-app` 10 个 Python 单测通过；T8 安全回归脚本通过。
+
+<a id="p1-measurements"></a>
+
+### P1 之后（本机 macOS arm64）
+
+| # | 基线 | P1 后实测 | 怎么测的 |
+|---|---|---|---|
+| M1 | 12 | 清单类子项清零：工具清单、3 处 bundle id、`token_code`/`token_label`、可执行文件名、展示名都只在 `tool_registry.rs` 写一次。M1 本身没有测：要等下一个真实工具接入。照现行的 `docs/adding-a-tool.md`，适配器之外仍要改分派（`tool_activation`、`open_connection`）、还原规则（`connection_recovery`）、转发恢复（`lib.rs`），桌面应用还要改检测和 Windows exe 名 | 对照 `docs/adding-a-tool.md` |
+| M2 | 6 | 0 | `rg -n '&str; 13\]' src-tauri/src` 无结果；`TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS` 已删除，`allowed()`、`exit_restore::TOOLS`、`account_v2` 清理循环改读注册表；`tool_registry::tests::the_golden_snapshot_matches_the_table` 守快照 |
+| M3 | ≥ 8 处 | 1 处强制：`src/configuration/toolRegistry.test.ts` 核对 `ACTIVATION_TOOL_IDS` 的顺序、`WORKBENCH_APPS`/`RETIRED_APPS` 和 `acceptsNew`、应用名和 `displayName`，绿。`joinOutcome`、`cardInfo`、`undo`、`Join`、`Reveal`、`mockIpc` 仍手写，只做展示 | `pnpm exec vitest run src/configuration/toolRegistry.test.ts` |
+| M4 | 30 个模块一个大环 | 62 个模块、192 条边、最大环 30，另有 `native_shell`/`ui_language` 两模块环。多出的 8 条边都指向 `tool_registry`，它不引用任何模块，不在环里 | `module_graph.py` |
+| M6 | `tool_activation.rs` 3894 | 3808 | `module_graph.py` 的 `largest_files` |
+| — | slug 字面量（生产代码） | 644 → 428。降得多的：`tool_activation.rs` 195 → 117、`tool_adapters/mod.rs` 53 → 3、`open_connection.rs` 52 → 26、`tool_credentials.rs` 23 → 7、`lib.rs` 16 → 8、`desktop_lifecycle.rs` 11 → 3、`exit_restore.rs` 与 `account_v2.rs` 各 13 → 0；新增 `tool_registry.rs` 19。没动的：`app_installation/catalog.rs` 49、`desktop_app_discovery.rs` 40、`manual_locations.rs` 13、`app_installation/cli.rs` 14 等。`tool_activation.rs` 的 117 里有 13 个在只给测试用的 `token_name` 里 | `module_graph.py` 的 `tool_literals`；基线用 `git archive cb453d2` 的源码加 `--src` 测 |
+
+同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 999 个测试通过、4 个声明过的忽略；`pnpm typecheck` 通过；`pnpm test:unit` 61 个测试文件、702 个测试通过；`pnpm format:check` 只报 `src/installation/installerLocalization.test.ts`，这个文件在 `cb453d2` 上就不合格式，P1 没碰它。P1 没改 Python 脚本和 `connect/`，Python 单测和 T8 脚本没有重跑。Windows 分支本机编译不了，要靠 CI 的 Windows 任务。

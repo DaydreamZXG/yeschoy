@@ -29,6 +29,8 @@ mod desktop_app_discovery;
 mod desktop_app_discovery_core;
 mod feedback;
 mod hermes_bridge;
+#[cfg(test)]
+mod ipc_contract;
 mod legacy;
 #[cfg(target_os = "linux")]
 mod linux_renderer;
@@ -69,6 +71,7 @@ mod tool_discovery;
 mod tool_discovery_core;
 mod tool_discovery_v2;
 mod tool_model_profile;
+mod tool_registry;
 mod tool_selection_core;
 mod ui_language;
 mod window_appearance;
@@ -587,10 +590,17 @@ fn begin_user_shutdown<R: tauri::Runtime>(
                             // The renderer told us its language at startup; the
                             // native box follows it (see ui_language).
                             let language = ui_language::current();
-                            let names = response.failed_tools.iter().map(|tool| match tool.as_str() {
-                                "codex_desktop" => "Codex", "claude_desktop" => "Claude Desktop",
-                                "claude_code" => "Claude Code", "pi" => "Pi", "opencode" => "OpenCode", "cline" => "Cline", "hermes" => "Hermes Agent", "openclaw" => "OpenClaw", _ => "DSH web",
-                            }).collect::<Vec<_>>().join(language.pick("、", ", "));
+                            // 展示名统一从应用注册表取：这里曾经自己写一份
+                            // match，漏掉的工具全被叫成「DSH web」。
+                            let names = response
+                                .failed_tools
+                                .iter()
+                                .map(|tool| {
+                                    tool_registry::display_name(tool)
+                                        .unwrap_or(tool.as_str())
+                                })
+                                .collect::<Vec<_>>()
+                                .join(language.pick("、", ", "));
                             let message = HSTRING::from(language.pick(
                                 &format!("未完成恢复：{names}。助手尚未退出。\n请保存并关闭相关应用后重试。若界面不可用，再点窗口关闭按钮，可选择重试恢复或保留设置退出。"),
                                 &format!("Restore did not finish for: {names}. The assistant has not quit.\nSave and close those apps, then try again. If the window is unusable, click the close button again to retry the restore or quit keeping the settings."),

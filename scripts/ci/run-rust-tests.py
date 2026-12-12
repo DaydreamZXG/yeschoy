@@ -18,15 +18,19 @@ for stream in (sys.stdout, sys.stderr):
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = "yeschoy_desktop_lib"
+
+# 下面三份名单都按**测试函数名**点名，不写模块路径：把测试挪到别的模块（拆文件、
+# 改目录）不该让 CI 变红。代价是名字必须在整套测试里唯一，否则就点不准是哪一个
+# —— `resolve_named` 遇到重名直接失败，要么改测试名，要么别把它放进名单。
 REQUIRED_TESTS = frozenset(
     {
-        "connectivity_core::tests::diagnostics_contract_catalog_is_exact_and_fixed_to_tls_port",
-        "connectivity_core::tests::diagnostics_contract_layer_catalog_is_fixed_and_ordered",
-        "connectivity_core::tests::diagnostics_contract_request_id_rejects_network_or_path_input",
-        "tool_discovery_core::tests::detected_version_is_exact_and_read_only",
-        "tool_discovery_core::tests::fixed_catalog_and_empty_state",
-        "tool_discovery_core::tests::multiple_installations_fail_closed",
-        "tool_discovery_core::tests::probe_failure_and_timeout_are_isolated",
+        "diagnostics_contract_catalog_is_exact_and_fixed_to_tls_port",
+        "diagnostics_contract_layer_catalog_is_fixed_and_ordered",
+        "diagnostics_contract_request_id_rejects_network_or_path_input",
+        "detected_version_is_exact_and_read_only",
+        "fixed_catalog_and_empty_state",
+        "multiple_installations_fail_closed",
+        "probe_failure_and_timeout_are_isolated",
     }
 )
 
@@ -39,24 +43,25 @@ REQUIRED_TESTS = frozenset(
 # 照样把 CI 弄红：那种才是「悄悄不跑了」。
 ALLOWED_IGNORED = frozenset(
     {
-        "codex_responses_bridge::tests::real_codex_cli_drives_the_bridge_end_to_end",
+        # codex_responses_bridge：要本机装着 codex CLI、15731 空闲。
+        "real_codex_cli_drives_the_bridge_end_to_end",
         # 真的连官方下载源把命令行应用装一遍再运行：要联网、要下几百兆，CI 里不跑。
-        "app_installation::tests::cli_tools::real_official_cli_packages_install_and_run",
+        "real_official_cli_packages_install_and_run",
     }
 )
 # 平台专属的真机 e2e（需要真装好的 DeepSeek Harness，由 dsh-*-discovery.yml 跑）。
 # 只在对应平台编译进来，所以按平台点名。
 PLATFORM_IGNORED = {
     "win32": {
-        "desktop_app_discovery::tests::e2e_windows_dsh_desktop_is_discovered",
-        "desktop_app_discovery::tests::e2e_windows_workbuddy_is_discovered",
+        "e2e_windows_dsh_desktop_is_discovered",
+        "e2e_windows_workbuddy_is_discovered",
     },
     "darwin": {
-        "desktop_app_discovery::tests::e2e_macos_dsh_desktop_is_discovered",
-        "desktop_app_discovery::tests::e2e_macos_workbuddy_is_discovered",
+        "e2e_macos_dsh_desktop_is_discovered",
+        "e2e_macos_workbuddy_is_discovered",
     },
 }
-EXPECTED_IGNORED = ALLOWED_IGNORED | PLATFORM_IGNORED.get(sys.platform, set())
+EXPECTED_IGNORED = frozenset(ALLOWED_IGNORED | PLATFORM_IGNORED.get(sys.platform, set()))
 
 
 class VerificationError(RuntimeError):
@@ -115,14 +120,46 @@ def select_test_binary(output: str) -> str:
     return binaries[0]
 
 
-def listed_tests(output: str) -> set[str]:
+def test_name(path: str) -> str:
+    """`a::tests::b` → `b`：名单只认函数名。"""
+    return path.rsplit("::", 1)[-1]
+
+
+def resolve_named(paths: set[str], wanted: frozenset[str], label: str) -> dict[str, str]:
+    """把名单里的每个名字对到唯一的完整路径；缺了或重名都失败。"""
+    found: dict[str, list[str]] = {name: [] for name in wanted}
+    for path in paths:
+        name = test_name(path)
+        if name in found:
+            found[name].append(path)
+    missing = sorted(name for name, hits in found.items() if not hits)
+    if missing:
+        raise VerificationError(f"{label} are missing: {missing}")
+    ambiguous = {name: sorted(hits) for name, hits in found.items() if len(hits) > 1}
+    if ambiguous:
+        raise VerificationError(
+            f"{label} must have unique test names to be named here: {ambiguous}"
+        )
+    return {name: hits[0] for name, hits in found.items()}
+
+
+def listed_tests(output: str, required: frozenset[str] = REQUIRED_TESTS) -> set[str]:
     names = re.findall(r"^([^\s]+): test$", output, flags=re.MULTILINE)
     if not names or len(names) != len(set(names)):
         raise VerificationError("Native test discovery is empty or duplicated")
-    missing = REQUIRED_TESTS - set(names)
-    if missing:
-        raise VerificationError(f"Current candidate tests are missing: {sorted(missing)}")
+    resolve_named(set(names), required, "Current candidate tests")
     return set(names)
+
+
+def verify_ignored(
+    names: set[str], ignored: set[str], expected: frozenset[str] = EXPECTED_IGNORED
+) -> None:
+    resolve_named(names, expected, "Declared ignored tests")
+    if {test_name(path) for path in ignored} != expected or len(ignored) != len(expected):
+        raise VerificationError(
+            f"Ignored tests changed; expected {sorted(expected)}, "
+            f"found {sorted(ignored)}"
+        )
 
 
 def verify_test_summary(output: str, expected_count: int, ignored_count: int) -> None:
@@ -171,11 +208,7 @@ def verify(root: Path = ROOT) -> int:
             flags=re.MULTILINE,
         )
     )
-    if ignored != EXPECTED_IGNORED:
-        raise VerificationError(
-            f"Ignored tests changed; expected {sorted(EXPECTED_IGNORED)}, "
-            f"found {sorted(ignored)}"
-        )
+    verify_ignored(names, ignored)
     output = run_command(
         [binary, "--test-threads=1", "--color=never"], root, timeout=300
     )

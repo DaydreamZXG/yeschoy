@@ -351,7 +351,14 @@ fn replace(temp: &Path, target: &Path) -> io::Result<()> {
 
 #[cfg(not(target_os = "windows"))]
 fn replace(temp: &Path, target: &Path) -> io::Result<()> {
-    fs::rename(temp, target)
+    fs::rename(temp, target)?;
+    // rename 本身不保证目录项落盘：断电后改名可能整个消失，文件退回旧内容，
+    // 事务写入的最后一环就断在这里。fsync 父目录补上它（Windows 分支的
+    // MOVEFILE_WRITE_THROUGH 自带同等保证）。
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent directory"))?;
+    File::open(parent)?.sync_all()
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -979,6 +986,26 @@ mod tests {
         assert_eq!(loopback_no_proxy_from(Some("*".into())), "*");
     }
     use super::*;
+
+    /// 原子写在 rename 之后要 fsync 父目录，否则断电可能把改名本身丢掉、文件
+    /// 退回旧内容。这里盯住实现没把正常写入弄坏：新建父目录和覆盖已有文件都
+    /// 成功，读回的字节也对，临时文件没有残留。
+    #[test]
+    fn atomic_write_creates_and_replaces_through_a_synced_directory() {
+        let root = temporary_working_directory("atomic-write-sync").unwrap();
+        let path = root.join("nested/deeper/config.json");
+        atomic_write(&path, b"{\"first\":true}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"{\"first\":true}");
+        atomic_write(&path, b"{\"second\":true}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"{\"second\":true}");
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() != "config.json")
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left behind");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[cfg(unix)]
     #[tokio::test]

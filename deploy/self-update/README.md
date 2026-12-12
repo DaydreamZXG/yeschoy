@@ -1,8 +1,51 @@
-> 开源整理（2026-10-20）：下载服务器运维文件（`download-origin/`、`vendor-sync/`、部署回执）以及依赖它们的 `test_variant_release.py`、`probe_public_release.py` 已移出公开仓库，请保存在私有运维仓库。本目录只保留官方包构建与签名脚本。
+# 构建与发布脚本
 
-# YesChoy 桌面端本地构建与双通道发布（0.4.16 起）
+> 本目录现在的用途：给 `.github/workflows/release.yml` 打社区版安装包。社区版是唯一的发行版。后面两节「历史方案存档」记录的是已经停用的流程，只供追溯，不要照着发版。
 
-当前使用用户确认的本地打包流程，不依赖 GitHub Actions 额度或 Secret。主版与朋友版第一次必须手动安装各自的 0.4.16 或更新版本；0.4.15 及更早版本的共用更新地址无法区分版别，永久返回 HTTP 204。
+## 现行发布流程（`release.yml`）
+
+在 GitHub Actions 里手动运行 **YesChoy Release**，填三个参数：`version`（必须等于 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 里的版本）、`mode`（先 `dry-run`，再 `publish`）、`notes`（1–600 字）。
+
+1. **gate**（ubuntu-24.04）：`publish` 只能从 `main` 运行；四处版本一致，并且严格大于最新的 GitHub release；依次跑 `pnpm typecheck`、`pnpm test:unit`、`deploy/yeschoy-app` 和 `scripts/ci` 两组 Python unittest、`cargo fmt --check`。
+2. **renderer**：`pnpm build:renderer`，把 `dist/` 交给后面三个打包任务。
+3. **windows**（ubuntu-24.04）：`scripts/ci/setup-windows-cross.sh` 装好 cargo-xwin、Zig 和 NSIS，再用 `build-local.mjs windows community <输出目录>` 交叉编译。没有 Authenticode 签名。
+4. **macos**（macos-15）：临时钥匙串导入 Developer ID 证书；`build-local.mjs macos community`；`notarize-local.mjs` 公证 App 和 DMG（`scripts/ci/notarize-wait.sh` 轮询结果）；最后 `build-local.mjs macos-finalize`。
+5. **linux**（ubuntu-22.04，glibc 较老，打出来的包在新发行版上也能跑）：`build-local.mjs linux community` 打 AppImage 和 deb。
+6. **release**：`community-release.mjs` 用 `src-tauri/community-updater.pub` 逐个验签，写出 `latest.json` 和 `SHA256SUMS.txt`。`publish` 模式下要先在 `yeschoy-release` 环境审批，然后 `gh release create v<版本> --latest`，再跑 `scripts/ci/mirror-gitee-release.py` 镜像到 Gitee。镜像这一步失败不会挡住 GitHub 发布。
+
+三个打包任务都从 `yeschoy-signing` 环境取密钥：`UPDATER_KEY_COMMUNITY`（社区版更新签名私钥）。macOS 另外需要 `APPLE_DEVELOPER_ID_P12`、`APPLE_DEVELOPER_ID_P12_PASSWORD`、`KEYCHAIN_PASSWORD`，以及公证用的 `APPLE_API_KEY_P8`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`（或者 `APPLE_ID`、`APPLE_APP_PASSWORD`、`APPLE_TEAM_ID`）。镜像 Gitee 用 `GITEE_TOKEN`，没配置就跳过。缺了哪一项，对应任务在第一步就会失败，并列出缺失的名字。
+
+下载站 yeschoy.app 不用手动改：服务器上的 `deploy/yeschoy-app/refresh-release.py` 每 10 分钟读一次最新 release，见 [`docs/download-page.md`](../../docs/download-page.md)。
+
+## 本地构建
+
+```sh
+node deploy/self-update/build-local.mjs <windows|macos|macos-finalize|linux> community /绝对路径/release/internal/<本次目录>
+```
+
+- 输出目录必须在仓库的 `release/internal/` 下（已被 gitignore）；脚本不会覆盖已有的安装包。
+- 固定用 Rust 1.94.0（开发和 CI 用 1.95）。社区版构建会注入 `src-tauri/community-updater.pub` 作为更新公钥。
+- 可选环境变量：`YESCHOY_MODEL_CATALOG_URL`（远程模型目录，必须是 https）、`YESCHOY_CARGO_XWIN`、`YESCHOY_NSIS_HOME`、`YESCHOY_ZIG`。
+- `official`、`partner` 两个旧版别仍然被接受，只用于桥接：设 `YESCHOY_BRIDGE_TO_COMMUNITY=1` 时按社区版编译，但用旧通道的密钥签名，让旧版用户最后一次从旧通道升级到社区版。
+
+## 本目录的文件
+
+| 文件 | 现行流程用不用 |
+|---|---|
+| `build-local.mjs` | 用。三个平台的打包入口 |
+| `notarize-local.mjs` | 用。macOS 公证、生成 DMG、校验 |
+| `community-release.mjs` | 用。验签，生成 `latest.json` 和 `SHA256SUMS.txt` |
+| `local-signing.mjs` | 用。`build-local.mjs` 调它给更新构件签名；`scripts/ci/restore-updater-key.sh` 和 `verify-updater-key.sh` 依赖它的密钥目录 |
+| `llvm-rc` | 用。Windows 资源编译的包装脚本 |
+| `prepare-candidate.mjs`、`publish.py`、`publish_variant.py`、`probe_variant_release.py`、`activate-origin.py` | 不用。旧双通道发布在下载服务器上用的工具，`release.yml` 不调用 |
+
+---
+
+# 历史方案存档一：0.4.16 起的本地构建与双通道发布（已停用）
+
+> 下面记录的是 official/partner 双通道、ergou 下载服务器和 SSH 上传的旧流程。当时的 `yeschoy-release.yml` 已经删除；2026-10-20 开源整理时，下载服务器运维文件（`download-origin/`、`vendor-sync/`、部署回执）和依赖它们的 `test_variant_release.py`、`probe_public_release.py` 已移到私有运维仓库。
+
+当时使用用户确认的本地打包流程，不依赖 GitHub Actions 额度或 Secret。主版与朋友版第一次必须手动安装各自的 0.4.16 或更新版本；0.4.15 及更早版本的共用更新地址无法区分版别，永久返回 HTTP 204。
 
 | 版别 | 登录确认页 | 更新清单 | 官网下载清单 |
 | --- | --- | --- | --- |
@@ -18,7 +61,7 @@
 
 版别由构建时登录确认页配置决定，不读取用户会话、IPC 或网址参数。账户/API/线路配置没有因为分通道而更换。两版各有独立的 Tauri 公钥；注册表见 `src-tauri/update-channels.json`。这是更新通道隔离，不是同时安装两个独立应用：两版仍使用同一应用标识和安装目录。
 
-## 当前本地流程
+## 当时的本地流程
 
 1. 同步 `package.json`、Cargo 与 Tauri 版本，生成一次 renderer 生产构建。使用 Rust 1.94.0、已缓存的 cargo-xwin/NSIS 和 Xcode；Windows 资源由 Zig RC 当次编译，不能复用上一版资源。
 2. `node deploy/self-update/local-signing.mjs init official`（或 `partner`）只在首次生成密钥。密钥位于用户配置目录的 `yeschoy-release/updater-v2`，另有同机 `updater-v2-backup`。目录 0700、文件 0600；**这是无口令私钥的本地权限保护，不是加密备份，也不是异地备份**。不要删除、重新生成、提交或上传私钥。
@@ -51,11 +94,11 @@ python3 publish_variant.py disable --root /srv/yeschoy-download/public \
 
 回滚要求当前更新和官网清单都仍等于本次发布收据，拒绝覆盖后来发布。停用只撤下指定更新清单，不影响该版手动下载。两种操作都保留另一版、第三方目录、不可变安装包和版本水位。
 
-测试：`python3 -m pytest deploy/self-update/test_variant_release.py -q`。测试使用隔离临时目录、临时密钥和真实密码学验证；不是完整安装器 UI 冒烟。
+测试：当时用 `deploy/self-update/test_variant_release.py`，已随运维文件移出公开仓库。
 
 边界：现有 `vendor-sync` 定时器仅把第三方构件同步到私有暂存区，现有公开第三方目录保留。本次不调用旧的第三方人工发布器；其健康协议仍要求 `updatesPublished: false`，后续再次提升第三方构件前需要迁移到共享锁和保留双通道字段的协议，不能用旧发布器覆盖当前健康状态。
 
-## GitHub Actions 发布（`.github/workflows/yeschoy-release.yml`）
+## 当时的 GitHub Actions 发布（`yeschoy-release.yml`，已删除）
 
 与上面的本地流程等价，复用同一批脚本：Windows 在 Linux 上用 cargo-xwin + Zig RC + makensis 3.12（`scripts/ci/setup-windows-cross.sh`）执行 `build-local.mjs windows`；Mac 在 macos-14 上执行 `build-local.mjs macos` → `notarize-local.mjs`（通过 `scripts/ci/notarize-wait.sh` 轮询）→ `macos-finalize`；`prepare-candidate.mjs` 汇总 12 个文件，并对以线上清单为种子的临时根目录试发布两版。`mode=dry-run` 到此为止；`mode=publish` 在 `yeschoy-release` 环境审批后经 SSH 上传到 `incoming/` 并调用服务器上 root 所有的 `/opt/yeschoy-download/bin/yeschoy-publish`，最后运行 `probe_variant_release.py`。
 
@@ -65,7 +108,7 @@ Environment `yeschoy-signing`：`UPDATER_KEY_OFFICIAL`、`UPDATER_KEY_PARTNER`�
 
 ---
 
-# 历史方案存档（0.4.15 单通道 GitHub 工作流，不再用于本次发布）
+# 历史方案存档二：0.4.15 单通道 GitHub 工作流（已停用）
 
 以下是旧流程记录；共用清单已经退役，不能用它发布 0.4.16+ 双通道。旧 `publish.py` 的文件工具函数由新发布器复用，但旧 CLI 不是当前发布入口。
 

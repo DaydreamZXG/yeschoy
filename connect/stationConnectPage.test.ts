@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   canonicalStationHttpsOrigin,
   lineIdForStationConnectOrigin,
+  REFUSED_STATION_HOSTS,
   stationConnectPageUrl,
+  stationHostIsRefused,
   STATION_CONNECT_PAGE_PATH,
 } from "./stationConnectPage";
 
@@ -50,5 +54,43 @@ describe("canonicalStationHttpsOrigin", () => {
 
   it("rejects non-default ports", () => {
     expect(canonicalStationHttpsOrigin("https://host:8443")).toBeNull();
+  });
+
+  it("rejects the refused station and its subdomains, like the native check", () => {
+    for (const refused of [
+      "https://open-design.ai",
+      "open-design.ai",
+      "https://api.open-design.ai",
+      "https://a.b.open-design.ai/login",
+      "OPEN-DESIGN.AI",
+      "https://open-design.ai.",
+    ]) {
+      expect(canonicalStationHttpsOrigin(refused), refused).toBeNull();
+    }
+    expect(stationHostIsRefused("Api.Open-Design.AI.")).toBe(true);
+    // 只是名字里带着这几个字的别家站点照常能连。
+    for (const other of [
+      "https://not-open-design.ai",
+      "https://open-design.ai.example.com",
+    ]) {
+      expect(canonicalStationHttpsOrigin(other), other).toBe(other);
+    }
+  });
+});
+
+describe("REFUSED_STATION_HOSTS", () => {
+  it("matches the list in station_connect.rs", () => {
+    const rust = readFileSync(
+      resolve(process.cwd(), "src-tauri/src/station_connect.rs"),
+      "utf8",
+    );
+    const literal = rust.match(
+      /const REFUSED_STATION_HOSTS: &\[&str\] = &\[([^\]]*)\];/,
+    );
+    expect(literal, "REFUSED_STATION_HOSTS literal not found").not.toBeNull();
+    const hosts = [...(literal?.[1] ?? "").matchAll(/"([^"]+)"/g)].map(
+      (m) => m[1],
+    );
+    expect(hosts).toEqual([...REFUSED_STATION_HOSTS]);
   });
 });

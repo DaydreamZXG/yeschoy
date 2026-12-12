@@ -147,22 +147,7 @@ pub(crate) fn operation_lock() -> Result<std::fs::File> {
 }
 
 fn allowed(tool: &str) -> bool {
-    matches!(
-        tool,
-        "claude_code"
-            | "claude_desktop"
-            | "codex_desktop"
-            | "pi"
-            | "opencode"
-            | "dsh_web"
-            | "workbuddy"
-            | "dsh_desktop"
-            | "cline"
-            | "hermes"
-            | "openclaw"
-            | "cursorpp"
-            | "zcode"
-    )
+    crate::tool_registry::ToolId::from_slug(tool).is_some()
 }
 
 fn encode(key: &[u8; 32], tool: &str, record: &Record) -> Result<Vec<u8>> {
@@ -1398,7 +1383,11 @@ pub(crate) fn follow_client_location() {
     let Ok(Some(store)) = Store::open(false) else {
         return;
     };
-    for tool in ["claude_code", "pi", "codex_desktop"] {
+    let served = crate::tool_registry::TOOLS
+        .iter()
+        .filter(|spec| spec.helper_served)
+        .map(|spec| spec.slug);
+    for tool in served {
         let outcome = match follow_helper(
             &store,
             tool,

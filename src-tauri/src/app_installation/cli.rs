@@ -55,7 +55,9 @@ pub(super) fn owns(tool: &str) -> bool {
 }
 
 fn executable(source: Source) -> String {
-    let name = crate::tool_adapters::executable_for(source.tool).unwrap_or(source.tool);
+    let name = crate::tool_registry::ToolId::from_slug(source.tool)
+        .and_then(crate::tool_registry::ToolId::executable)
+        .unwrap_or(source.tool);
     if cfg!(windows) {
         format!("{name}.exe")
     } else {

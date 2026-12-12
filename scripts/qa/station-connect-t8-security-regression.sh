@@ -18,10 +18,13 @@ cargo test origins_redirects_and_authorization_inputs_are_closed --manifest-path
 echo "== Frontend: connect.js contract tests =="
 pnpm exec vitest run connect/yeschoy-connect.test.ts
 
-echo "== Invariants: upstream attribution (LICENSE + README one-liner + VENDOR.md) =="
+echo "== Invariants: upstream attribution (LICENSE + README one-liner + THIRD_PARTY_NOTICES -> VENDOR.md) =="
 grep -q "Jason Young" "$ROOT/LICENSE" || fail "LICENSE missing Jason Young / CC Switch copyright line"
 grep -q "CC Switch" "$ROOT/README.md" || fail "README missing lightweight CC Switch attribution"
-grep -q "VENDOR.md" "$ROOT/README.md" || fail "README must link VENDOR.md"
+# README keeps a one-line thanks; the file-level detail lives one hop away.
+grep -q "THIRD_PARTY_NOTICES.md" "$ROOT/README.md" || fail "README must link THIRD_PARTY_NOTICES.md"
+test -f "$ROOT/THIRD_PARTY_NOTICES.md" || fail "THIRD_PARTY_NOTICES.md missing"
+grep -q "src-tauri/src/proxy/VENDOR.md" "$ROOT/THIRD_PARTY_NOTICES.md" || fail "THIRD_PARTY_NOTICES.md must point to VENDOR.md"
 test -f "$ROOT/src-tauri/src/proxy/VENDOR.md" || fail "VENDOR.md missing"
 grep -qi "cc-switch" "$ROOT/src-tauri/src/proxy/VENDOR.md" || fail "VENDOR.md missing upstream reference"
 
@@ -36,7 +39,7 @@ if grep -q "ergou" "$ROOT/public/connect.js"; then
   fail "public/connect.js must not reference ergou update CDN"
 fi
 if grep -q "ergou.qzz.io" "$ROOT/docs/station-connect-embed.md" && \
-  ! grep -q "Do not\|never\|禁止\|**not**" "$ROOT/docs/station-connect-embed.md"; then
+  ! grep -qF -e "Do not" -e "never" -e "禁止" "$ROOT/docs/station-connect-embed.md"; then
   fail "embed doc mentions ergou without prohibition context"
 fi
 

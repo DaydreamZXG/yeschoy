@@ -19,6 +19,9 @@ use crate::{
 };
 
 pub(crate) const PROVIDER_ID: &str = "yeschoy";
+/// OpenCode 认这个变量指的设置文件，不再读默认位置。只写在 rc 文件里的，
+/// 从 Dock 启动时要靠登录 shell 才看得到，所以 `shell_environment` 必须问它。
+pub(crate) const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG";
 
 pub(crate) struct Prepared {
     transaction: FileTransaction,
@@ -180,7 +183,7 @@ pub(crate) fn prepare_catalog(
 ) -> Result<Prepared, AdapterFailure> {
     common::validate_catalog(model, model_ids)?;
     // 用户用 OPENCODE_CONFIG 指到了别处：我们写的那份它不会读。
-    if crate::shell_environment::is_set_anywhere("OPENCODE_CONFIG") {
+    if crate::shell_environment::is_set_anywhere(CONFIG_VARIABLE) {
         return Err(AdapterFailure::ExternalOverride);
     }
     let local_token = local_token

@@ -1,0 +1,451 @@
+//! 接入的应用：一张表，其余地方从它派生。
+//!
+//! 13 个应用的清单以前在 Rust 里手写了好几份（扫描、接入校验、凭据、还原、退出、
+//! 登出清理……），彼此没有一致性检查。漏改一份不会编译失败，只会在运行时出错：
+//! Windows 还原失败提示把不认识的应用都叫成「DSH web」，就是这么来的。
+//!
+//! 现在应用的身份和那些「不止一处在用」的固定属性只记在 `TOOLS` 里，别处要么从
+//! 它派生，要么对 `ToolId` 做穷尽匹配，新增应用时由编译器指出要补的分支。
+//!
+//! 这里只收已经在两处以上重复的事实。怎么写配置、怎么还原、要不要本地转发，仍归
+//! 各自的适配器，不要往这张表里塞逻辑。
+//!
+//! `contracts/tool-registry.golden.json` 是这张表的快照：前端测试拿它核对
+//! `ACTIVATION_TOOL_IDS` 和应用名单；表一改，快照测试就失败，改法见本文件的测试。
+
+/// 一个接入的应用。顺序就是扫描结果、连接列表和退出还原的顺序，
+/// 前端的 `ACTIVATION_TOOL_IDS` 也照这个顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ToolId {
+    ClaudeCode,
+    ClaudeDesktop,
+    CodexDesktop,
+    Pi,
+    Opencode,
+    DshWeb,
+    Workbuddy,
+    DshDesktop,
+    Cline,
+    Hermes,
+    Openclaw,
+    Cursorpp,
+    Zcode,
+}
+
+/// 应用装在本机是什么形态：决定去哪里找它、找到的东西怎样才算能接。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Install {
+    /// 命令行工具，按可执行文件名找；找到的必须是文件。
+    Cli { executable: &'static str },
+    /// 桌面应用，按 slug 交给桌面应用发现。macOS 上靠 bundle id 认身份、
+    /// 找正在运行的进程。
+    Desktop { macos_bundle_id: &'static str },
+    /// 不找程序，只认配置目录在不在（Cursor++：只接用户自己装好的）。
+    ConfigFolder,
+}
+
+pub(crate) struct ToolSpec {
+    pub(crate) id: ToolId,
+    /// IPC、钥匙串账户名、恢复日志文件名里用的那个字符串。改了就认不出用户
+    /// 已有的接入，所以它一旦发布就不能再改。
+    pub(crate) slug: &'static str,
+    /// 给人看的名字：扫描结果、Windows 还原失败提示。
+    pub(crate) display_name: &'static str,
+    /// 扫描结果里的一句说明（`TargetProjection.surface`）。
+    pub(crate) surface: &'static str,
+    pub(crate) install: Install,
+    /// 旧密钥名里的两字母代码（`野菜API cx-…`）。站点上的旧密钥靠它认领，
+    /// 两个应用不能共用。
+    pub(crate) token_code: &'static str,
+    /// 新密钥名里的应用名（`野菜API Codex-…`）。站点对密钥名有 50 字节上限，
+    /// 所以不带空格。
+    pub(crate) token_label: &'static str,
+    /// false：只能还原以前的接入，不再接受新接入。
+    pub(crate) accepts_new: bool,
+    /// `credential-helper` 给不给它发站点密钥。只有把这条命令写进自己配置的
+    /// 应用才需要；多开一个，本机任何进程就能多读一把站点密钥（03 · D7）。
+    /// 打开它还要让 `connection_recovery::followed_bytes` 认得这个应用写命令的
+    /// 位置，不然客户端挪了位置，启动时不会把它配置里的命令跟着改过去。
+    pub(crate) helper_served: bool,
+}
+
+pub(crate) const TOOLS: &[ToolSpec; 13] = &[
+    ToolSpec {
+        id: ToolId::ClaudeCode,
+        slug: "claude_code",
+        display_name: "Claude Code",
+        surface: "命令行与编辑器工作区",
+        install: Install::Cli {
+            executable: "claude",
+        },
+        token_code: "cc",
+        token_label: "ClaudeCode",
+        accepts_new: true,
+        // `apiKeyHelper`
+        helper_served: true,
+    },
+    ToolSpec {
+        id: ToolId::ClaudeDesktop,
+        slug: "claude_desktop",
+        display_name: "Claude Desktop",
+        surface: "Claude 桌面应用",
+        install: Install::Desktop {
+            macos_bundle_id: "com.anthropic.claudefordesktop",
+        },
+        token_code: "cd",
+        token_label: "ClaudeDesktop",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::CodexDesktop,
+        slug: "codex_desktop",
+        display_name: "Codex",
+        surface: "Codex desktop or CLI (one shared settings file)",
+        install: Install::Desktop {
+            macos_bundle_id: "com.openai.codex",
+        },
+        token_code: "cx",
+        token_label: "Codex",
+        accepts_new: true,
+        // `auth.command`
+        helper_served: true,
+    },
+    ToolSpec {
+        id: ToolId::Pi,
+        slug: "pi",
+        display_name: "Pi",
+        surface: "Pi 编程助手",
+        install: Install::Cli { executable: "pi" },
+        token_code: "pi",
+        token_label: "Pi",
+        accepts_new: true,
+        // `!<命令>` 形式的 apiKey
+        helper_served: true,
+    },
+    ToolSpec {
+        id: ToolId::Opencode,
+        slug: "opencode",
+        display_name: "OpenCode",
+        surface: "OpenCode 终端编程助手",
+        install: Install::Cli {
+            executable: "opencode",
+        },
+        token_code: "oc",
+        token_label: "OpenCode",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::DshWeb,
+        slug: "dsh_web",
+        display_name: "DSH web",
+        surface: "DeepSeek Harness 浏览器工作台",
+        install: Install::Cli { executable: "dsh" },
+        token_code: "ds",
+        token_label: "DSH",
+        // DSH 改成桌面应用（`dsh_desktop`）以后网页版退役：以前接过的还能还原。
+        accepts_new: false,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::Workbuddy,
+        slug: "workbuddy",
+        display_name: "WorkBuddy",
+        surface: "腾讯 AI 办公与开发助手",
+        install: Install::Desktop {
+            macos_bundle_id: "com.tencent.workbuddy.mac",
+        },
+        token_code: "wb",
+        token_label: "WorkBuddy",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::DshDesktop,
+        slug: "dsh_desktop",
+        display_name: "DeepSeek Harness",
+        surface: "DeepSeek Harness 桌面应用",
+        install: Install::Desktop {
+            // 0.2.0-rc.2 macOS 版实际的 CFBundleIdentifier。
+            macos_bundle_id: "com.deepseek.dsh",
+        },
+        token_code: "dd",
+        token_label: "DSHDesktop",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::Cline,
+        slug: "cline",
+        display_name: "Cline",
+        surface: "Cline 命令行与编辑器扩展",
+        // 只有命令行版能一键接；编辑器扩展另有一份「当前厂商」，不看我们写的设置。
+        install: Install::Cli {
+            executable: "cline",
+        },
+        token_code: "cl",
+        token_label: "Cline",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::Hermes,
+        slug: "hermes",
+        display_name: "Hermes Agent",
+        surface: "Hermes Agent 命令行",
+        install: Install::Cli {
+            executable: "hermes",
+        },
+        token_code: "hm",
+        token_label: "Hermes",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::Openclaw,
+        slug: "openclaw",
+        display_name: "OpenClaw",
+        surface: "OpenClaw 命令行",
+        install: Install::Cli {
+            executable: "openclaw",
+        },
+        // 不能再用 `oc`：那是 OpenCode 旧密钥名里的代码，撞了就会把它的旧密钥
+        // 当成自己的收走。
+        token_code: "cw",
+        token_label: "OpenClaw",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::Cursorpp,
+        slug: "cursorpp",
+        display_name: "Cursor++",
+        surface: "已经装好的 Cursor++",
+        install: Install::ConfigFolder,
+        token_code: "cp",
+        token_label: "CursorPP",
+        accepts_new: true,
+        helper_served: false,
+    },
+    ToolSpec {
+        id: ToolId::Zcode,
+        slug: "zcode",
+        display_name: "ZCode",
+        surface: "智谱 ZCode 桌面应用",
+        install: Install::Desktop {
+            // 4.1.2 macOS 版实际的 CFBundleIdentifier。
+            macos_bundle_id: "dev.zcode.app",
+        },
+        token_code: "zc",
+        token_label: "ZCode",
+        accepts_new: true,
+        helper_served: false,
+    },
+];
+
+// `spec()` 按下标取行，所以第 i 行必须就是第 i 个变体。新增应用：变体加在
+// 枚举末尾，行加在表的末尾，数组长度跟着改。
+const _: () = {
+    let mut row = 0;
+    while row < TOOLS.len() {
+        assert!(
+            TOOLS[row].id as usize == row,
+            "TOOLS rows must follow the ToolId variant order"
+        );
+        row += 1;
+    }
+};
+
+/// 全部 slug，按 `TOOLS` 的顺序。
+pub(crate) const SLUGS: [&str; TOOLS.len()] = {
+    let mut slugs = [""; TOOLS.len()];
+    let mut row = 0;
+    while row < TOOLS.len() {
+        slugs[row] = TOOLS[row].slug;
+        row += 1;
+    }
+    slugs
+};
+
+impl ToolId {
+    pub(crate) const ALL: [ToolId; TOOLS.len()] = {
+        let mut ids = [ToolId::ClaudeCode; TOOLS.len()];
+        let mut row = 0;
+        while row < TOOLS.len() {
+            ids[row] = TOOLS[row].id;
+            row += 1;
+        }
+        ids
+    };
+
+    pub(crate) const fn spec(self) -> &'static ToolSpec {
+        &TOOLS[self as usize]
+    }
+
+    pub(crate) const fn slug(self) -> &'static str {
+        self.spec().slug
+    }
+
+    /// 认不出的字符串（渲染进程传来的、旧版本留下的）一律是 `None`，
+    /// 由调用方决定怎么拒绝。
+    pub(crate) fn from_slug(slug: &str) -> Option<Self> {
+        TOOLS
+            .iter()
+            .find(|spec| spec.slug == slug)
+            .map(|spec| spec.id)
+    }
+
+    /// 命令行工具的可执行文件名。
+    pub(crate) const fn executable(self) -> Option<&'static str> {
+        match self.spec().install {
+            Install::Cli { executable } => Some(executable),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn macos_bundle_id(self) -> Option<&'static str> {
+        match self.spec().install {
+            Install::Desktop { macos_bundle_id } => Some(macos_bundle_id),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn is_desktop(self) -> bool {
+        matches!(self.spec().install, Install::Desktop { .. })
+    }
+}
+
+/// 按 slug 查展示名；认不出就是 `None`，让调用方自己决定兜底（不要猜成别的应用）。
+pub(crate) fn display_name(slug: &str) -> Option<&'static str> {
+    ToolId::from_slug(slug).map(|id| id.spec().display_name)
+}
+
+/// 这个可执行文件属于哪个应用：`ToolId::executable` 的反查。
+pub(crate) fn cli_tool_for(executable: &str) -> Option<ToolId> {
+    ToolId::ALL
+        .into_iter()
+        .find(|id| id.executable() == Some(executable))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    const GOLDEN_PATH: &str = "../contracts/tool-registry.golden.json";
+    const GOLDEN: &str = include_str!("../../contracts/tool-registry.golden.json");
+
+    fn snapshot() -> Value {
+        let tools: Vec<Value> = TOOLS
+            .iter()
+            .map(|spec| {
+                let install = match spec.install {
+                    Install::Cli { executable } => json!({"kind": "cli", "executable": executable}),
+                    Install::Desktop { macos_bundle_id } => {
+                        json!({"kind": "desktop", "macosBundleId": macos_bundle_id})
+                    }
+                    Install::ConfigFolder => json!({"kind": "config_folder"}),
+                };
+                json!({
+                    "id": spec.slug,
+                    "displayName": spec.display_name,
+                    "surface": spec.surface,
+                    "install": install,
+                    "tokenCode": spec.token_code,
+                    "tokenLabel": spec.token_label,
+                    "acceptsNew": spec.accepts_new,
+                    "helperServed": spec.helper_served,
+                })
+            })
+            .collect();
+        json!({ "schemaVersion": 1, "tools": tools })
+    }
+
+    /// 表和快照必须一致。故意改表时，用下面的命令重写快照，再把快照的 diff
+    /// 一起提交（slug、密钥名、helper 名单的变化都要在评审里看得见）：
+    ///
+    /// `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry`
+    #[test]
+    fn the_golden_snapshot_matches_the_table() {
+        let expected = snapshot();
+        if std::env::var_os("YESCHOY_UPDATE_GOLDEN").is_some() {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN_PATH);
+            let text = serde_json::to_string_pretty(&expected).unwrap() + "\n";
+            std::fs::write(path, text).unwrap();
+            return;
+        }
+        let golden: Value = serde_json::from_str(GOLDEN).expect("golden is valid JSON");
+        assert_eq!(
+            golden, expected,
+            "contracts/tool-registry.golden.json is stale; rerun with \
+             YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry and commit the diff"
+        );
+    }
+
+    #[test]
+    fn every_variant_has_its_own_row() {
+        for (row, id) in ToolId::ALL.into_iter().enumerate() {
+            assert_eq!(id.spec().id, id);
+            assert_eq!(id as usize, row);
+            assert_eq!(ToolId::from_slug(id.slug()), Some(id));
+        }
+    }
+
+    /// slug、展示名、两种密钥名都是「认人」用的：重了就会把一个应用当成另一个，
+    /// 轻则提示叫错名字，重则把别的应用的站点密钥当成自己的换掉、删掉。
+    #[test]
+    fn identifying_fields_never_repeat() {
+        type Field = fn(&ToolSpec) -> &'static str;
+        let fields: [(&str, Field); 4] = [
+            ("slug", |spec| spec.slug),
+            ("display_name", |spec| spec.display_name),
+            ("token_code", |spec| spec.token_code),
+            ("token_label", |spec| spec.token_label),
+        ];
+        for (name, field) in fields {
+            let values: BTreeSet<&str> = TOOLS.iter().map(field).collect();
+            assert_eq!(values.len(), TOOLS.len(), "duplicate {name}");
+            assert!(values.iter().all(|value| !value.is_empty()), "empty {name}");
+        }
+        let executables: Vec<&str> = ToolId::ALL
+            .into_iter()
+            .filter_map(ToolId::executable)
+            .collect();
+        let unique: BTreeSet<&str> = executables.iter().copied().collect();
+        assert_eq!(unique.len(), executables.len(), "duplicate executable");
+    }
+
+    #[test]
+    fn unknown_ids_are_refused_rather_than_guessed() {
+        for unknown in ["", "future_tool", "DSH web", "claude", "Claude_Code", " pi"] {
+            assert_eq!(ToolId::from_slug(unknown), None, "{unknown:?}");
+            assert_eq!(display_name(unknown), None, "{unknown:?}");
+        }
+        assert_eq!(display_name("zcode"), Some("ZCode"));
+        assert_eq!(display_name("workbuddy"), Some("WorkBuddy"));
+        // 和 `lib.rs` 里 Windows 还原失败提示同一个写法（那段代码只在 Windows 上
+        // 编译，这里替它做类型与借用检查）：认不出就显示 ID 原文，不猜成别的应用。
+        let failed = [String::from("future_tool"), String::from("zcode")];
+        let names: Vec<&str> = failed
+            .iter()
+            .map(|tool| display_name(tool).unwrap_or(tool.as_str()))
+            .collect();
+        assert_eq!(names, ["future_tool", "ZCode"]);
+    }
+
+    #[test]
+    fn executables_map_back_to_their_tool() {
+        for id in ToolId::ALL {
+            if let Some(executable) = id.executable() {
+                assert_eq!(cli_tool_for(executable), Some(id));
+            }
+        }
+        assert_eq!(cli_tool_for("dsh"), Some(ToolId::DshWeb));
+        assert_eq!(cli_tool_for("codex"), None);
+        assert_eq!(cli_tool_for("ZCode"), None);
+    }
+}

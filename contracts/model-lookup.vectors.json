@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "description": "查型号能力的共享测试向量：Rust 的 tool_model_profile::capability_profile 和 TS 的 src/model-profiles/profile.ts 各跑一遍。expect 是两侧都该查到的目录条目（null 表示查不到、不猜）。两侧答案不同的条目分开写 rust 和 ts，并在 why 里说明；改任何一侧的查找规则，都要先改这里。",
+  "cases": [
+    { "id": "gpt-6-astra", "expect": "gpt-6-astra" },
+    { "id": "claude-sonnet-4-6", "expect": "claude-sonnet-4-6" },
+    { "id": "DeepSeek-V4.1-Flash-1017", "expect": "deepseek-v4.1-flash-1017", "note": "站点后台填的大小写随人，目录里一律小写" },
+    { "id": "gemini-3.7-flash-high", "expect": "gemini-3.7-flash", "note": "档位钉在 id 里，摘掉后缀查基础型号" },
+    { "id": "gpt-5.5-xhigh", "expect": "gpt-5.5", "note": "-xhigh 要先于 -high 匹配" },
+    { "id": "o3-high", "expect": "o3" },
+    { "id": "claude-opus-4-7-high", "expect": "claude-opus-4-7" },
+    { "id": "qwen3.8-max", "expect": "qwen3.8-max", "note": "完整型号名精确命中，-max 不是档位" },
+    { "id": "glm-5.3-high", "expect": null, "note": "只有 gpt/o/claude/gemini 几族拆档位后缀" },
+    { "id": "org/gemini-3.7-flash-high", "expect": null, "note": "命名空间前缀不透明，目录里没有带前缀的基础型号" },
+    { "id": "codex-auto-review", "expect": null, "note": "路由别名，目录不收" },
+    { "id": "not-a-real-model", "expect": null },
+    { "id": "", "expect": null },
+    {
+      "id": "Claude-Sonnet-4-6",
+      "rust": null,
+      "ts": "claude-sonnet-4-6",
+      "why": "Rust 的 profile 对 claude- 开头的 id 只认官方写法（7ecca46 起），写进 Claude 配置的能力族和路由不猜；界面只是显示，大小写不同也照样标注。"
+    },
+    {
+      "id": "Gemini-3.7-Flash-HIGH",
+      "rust": null,
+      "ts": "gemini-3.7-flash",
+      "why": "TS 拆档位后缀不分大小写（profile.test.ts 有专门的用例），Rust 的 split_effort_suffix 区分大小写。疑似只修了一侧，是否对齐见 docs/architecture/10-open-questions.md。"
+    }
+  ]
+}

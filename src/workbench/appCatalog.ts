@@ -17,9 +17,10 @@ import type { ActivationToolId } from "../configuration/activation";
  * - `WORKBENCH_APPS`：已支持接入的应用。Claude Code / Claude Desktop / Codex / WorkBuddy / DeepSeek Harness / Pi / OpenCode / Cline / Hermes Agent / OpenClaw / Cursor++ / ZCode。
  * - `COMING_SOON_APPS`：标注「即将支持」的应用，只展示、不提供接入入口。
  *
- * 这份清单和 `ACTIVATION_TOOL_IDS`（activation.ts，Rust 扫描/接入协议契约）
- * 必须完全一致，由 appCatalog.test.ts 强校验；增删工具先改这里并通过强校验，
- * 再同步协议与 Rust。
+ * 这份清单加上 `RETIRED_APPS`，和 `ACTIVATION_TOOL_IDS`（activation.ts）以及
+ * 原生注册表的快照（contracts/tool-registry.golden.json）必须是同一批应用，名字
+ * 也要一致，由 appCatalog.test.ts 和 configuration/toolRegistry.test.ts 检查。
+ * 增删工具先改原生注册表，再同步这里。
  */
 export const WORKBENCH_APPS: {
   id: ActivationToolId;

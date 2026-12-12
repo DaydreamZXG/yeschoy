@@ -10,6 +10,7 @@ use crate::{
         dsh_web, hermes, openclaw, opencode, pi, terminal_launch, workbuddy, zcode, AdapterFailure,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential},
+    tool_registry::ToolId,
 };
 
 #[derive(Deserialize)]
@@ -56,22 +57,7 @@ fn valid_request(request: &OpenRequest) -> bool {
             .request_id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        && matches!(
-            request.tool_id.as_str(),
-            "claude_code"
-                | "claude_desktop"
-                | "codex_desktop"
-                | "pi"
-                | "opencode"
-                | "dsh_web"
-                | "workbuddy"
-                | "dsh_desktop"
-                | "cline"
-                | "hermes"
-                | "openclaw"
-                | "cursorpp"
-                | "zcode"
-        )
+        && ToolId::from_slug(&request.tool_id).is_some()
 }
 
 pub(crate) fn validate_settings(
@@ -260,9 +246,10 @@ pub async fn open_tool_connection_v1(
     dsh: tauri::State<'_, dsh_web::DshRuntimeState>,
     request: OpenRequest,
 ) -> Result<OpenResponse, String> {
-    if !valid_request(&request) {
-        return Err("invalid_open_request".into());
-    }
+    let tool = match ToolId::from_slug(&request.tool_id) {
+        Some(tool) if valid_request(&request) => tool,
+        _ => return Err("invalid_open_request".into()),
+    };
     let result = async {
         let permit = crate::shutdown_coordinator::global()
             .admit_operation()
@@ -287,15 +274,16 @@ pub async fn open_tool_connection_v1(
         // first request cannot race the loopback listener.
         let launched = permit
             .cancel_safe(async {
-                match request.tool_id.as_str() {
-                    "claude_desktop" => {
+                // 穷尽匹配：新增应用不在这里写明怎么打开就编译不过。
+                match tool {
+                    ToolId::ClaudeDesktop => {
                         claude.start(credential).await.map_err(launch_failure)?;
                         if permit.is_cancelled() {
                             return Err(st("busy"));
                         }
                         Ok(claude_desktop::launch(&installation.path))
                     }
-                    "codex_desktop" => {
+                    ToolId::CodexDesktop => {
                         // Codex's config.toml points at `127.0.0.1:15731`; the
                         // bridge must be listening before the app is opened,
                         // exactly as activation does in `start_local_adapter`.
@@ -316,8 +304,10 @@ pub async fn open_tool_connection_v1(
                         }
                         Ok(codex_desktop::launch(&installation.path))
                     }
-                    "dsh_web" => Ok(dsh_web::open_existing(&dsh, &installation, &credential).await),
-                    "claude_code" => {
+                    ToolId::DshWeb => {
+                        Ok(dsh_web::open_existing(&dsh, &installation, &credential).await)
+                    }
+                    ToolId::ClaudeCode => {
                         claude_code
                             .start(credential)
                             .await
@@ -330,7 +320,7 @@ pub async fn open_tool_connection_v1(
                                 .await,
                         )
                     }
-                    "cline" => {
+                    ToolId::Cline => {
                         crate::cline_bridge::global()
                             .start(credential)
                             .await
@@ -343,7 +333,7 @@ pub async fn open_tool_connection_v1(
                                 .await,
                         )
                     }
-                    "openclaw" => {
+                    ToolId::Openclaw => {
                         crate::openclaw_bridge::global()
                             .start(credential)
                             .await
@@ -356,7 +346,7 @@ pub async fn open_tool_connection_v1(
                                 .await,
                         )
                     }
-                    "hermes" => {
+                    ToolId::Hermes => {
                         crate::hermes_bridge::global()
                             .start(credential)
                             .await
@@ -369,7 +359,7 @@ pub async fn open_tool_connection_v1(
                                 .await,
                         )
                     }
-                    "opencode" => {
+                    ToolId::Opencode => {
                         crate::opencode_bridge::global()
                             .start(credential)
                             .await
@@ -382,7 +372,7 @@ pub async fn open_tool_connection_v1(
                                 .await,
                         )
                     }
-                    "pi" => {
+                    ToolId::Pi => {
                         if permit.is_cancelled() {
                             return Err(st("busy"));
                         }
@@ -391,15 +381,14 @@ pub async fn open_tool_connection_v1(
                                 .await,
                         )
                     }
-                    "workbuddy" | "dsh_desktop" | "zcode" => {
+                    ToolId::Workbuddy | ToolId::DshDesktop | ToolId::Zcode => {
                         Ok(desktop_lifecycle::open_unless_running(
                             &request.tool_id,
                             &installation.path,
                         )
                         .await)
                     }
-                    "cursorpp" => Ok(Ok(())),
-                    _ => unreachable!(),
+                    ToolId::Cursorpp => Ok(Ok(())),
                 }
             })
             .await

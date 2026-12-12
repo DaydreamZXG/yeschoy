@@ -13,6 +13,7 @@
 //! automatic scan takes over and the entry works again once the drive is back.
 
 use crate::tool_discovery::{executable_filenames, is_executable_candidate, validate_request_id};
+use crate::tool_registry::{Install, ToolId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,9 +35,12 @@ pub(crate) enum Kind {
 }
 
 pub(crate) fn kind(tool_id: &str) -> Option<Kind> {
-    crate::tool_adapters::executable_for(tool_id)
-        .map(Kind::Cli)
-        .or_else(|| crate::tool_adapters::desktop_id_for(tool_id).map(Kind::Desktop))
+    let tool = ToolId::from_slug(tool_id)?;
+    match tool.spec().install {
+        Install::Cli { executable } => Some(Kind::Cli(executable)),
+        Install::Desktop { .. } => Some(Kind::Desktop(tool.slug())),
+        Install::ConfigFolder => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,8 +175,8 @@ pub(crate) fn validate_cli(executable: &str, path: &Path) -> Result<PathBuf, Rej
 
 /// The remembered CLI for this executable, if it still checks out.
 pub(crate) fn cli_location(executable: &str) -> Option<PathBuf> {
-    let tool_id = crate::tool_adapters::cli_tool_for(executable)?;
-    validate_cli(executable, &stored(tool_id)?).ok()
+    let tool = crate::tool_registry::cli_tool_for(executable)?;
+    validate_cli(executable, &stored(tool.slug())?).ok()
 }
 
 /// The remembered desktop application, unchecked; desktop discovery owns the
@@ -227,7 +231,7 @@ pub async fn manual_location_pick(
     request: ManualLocationRequest,
 ) -> Result<ManualLocationResult, String> {
     let kind = checked(&request)?;
-    let display_name = crate::tool_adapters::display_name_for(&request.tool_id).unwrap_or_default();
+    let display_name = crate::tool_registry::display_name(&request.tool_id).unwrap_or_default();
     let picked = match picker::pick(&window, kind, display_name).await {
         Ok(Some(path)) => path,
         Ok(None) => return Ok(result(request, "cancelled")),

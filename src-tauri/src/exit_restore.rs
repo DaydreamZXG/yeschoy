@@ -62,21 +62,8 @@ pub(crate) fn attempt() -> &'static Mutex<ExitAttempt> {
     ATTEMPT.get_or_init(Mutex::default)
 }
 
-pub(crate) const TOOLS: [&str; 13] = [
-    "claude_code",
-    "claude_desktop",
-    "codex_desktop",
-    "pi",
-    "opencode",
-    "dsh_web",
-    "workbuddy",
-    "dsh_desktop",
-    "cline",
-    "hermes",
-    "openclaw",
-    "cursorpp",
-    "zcode",
-];
+/// 退出时逐个还原的应用，顺序同注册表。
+pub(crate) const TOOLS: [&str; crate::tool_registry::TOOLS.len()] = crate::tool_registry::SLUGS;
 
 /// Continue other tools after a recoverable failure; callers retain journals.
 pub(crate) async fn restore_all<F, Fut>(mut restore: F) -> Vec<String>

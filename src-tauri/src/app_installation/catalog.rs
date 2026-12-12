@@ -1,5 +1,7 @@
 use reqwest::Url;
 
+use crate::tool_registry::ToolId;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Source {
     pub tool: &'static str,
@@ -91,12 +93,17 @@ pub(super) fn source(tool: &str, os: &str, arch: &str) -> Option<Source> {
         _ => return None,
     };
     let codex = tool == "codex_desktop";
+    let app = if codex {
+        ToolId::CodexDesktop
+    } else {
+        ToolId::ClaudeDesktop
+    };
     Some(Source {
-        tool: if codex { "codex_desktop" } else { "claude_desktop" },
+        tool: app.slug(),
         url, extension,
+        // macOS 上认 bundle id，和桌面应用发现、运行检测用的是注册表里同一个。
         identity: match (codex, os) {
-            (true, "macos") => "com.openai.codex",
-            (false, "macos") => "com.anthropic.claudefordesktop",
+            (_, "macos") => app.macos_bundle_id()?,
             (true, _) => "OpenAI.Codex",
             (false, _) => "Claude",
         },

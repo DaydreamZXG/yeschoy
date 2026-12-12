@@ -2,9 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AccountLineId } from "./preview";
 
-// PRD §3.2 定案：与 Rust 侧 tool_adapters::TARGETS / CONNECTION_TOOLS 保持
-// 一致（13 个已支持工具）。
-// 增删工具须先改 appCatalog 展示源并通过强校验，再同步此处与 Rust。
+// 和原生注册表（src-tauri/src/tool_registry.rs 的 TOOLS）同一批应用、同一个顺序，
+// 由 toolRegistry.test.ts 对照 contracts/tool-registry.golden.json 检查。
+// 增删工具：先改注册表并重写快照，再同步这里和 appCatalog。
 export const ACTIVATION_TOOL_IDS = [
   "claude_code",
   "claude_desktop",
