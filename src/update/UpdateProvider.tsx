@@ -18,6 +18,7 @@ import {
   type UpdateProjection,
 } from "./contract";
 import { canStartInstall, shouldCheckAfterReturning } from "./scheduling";
+import { nextRequestId } from "../ipc/requestId";
 
 const BACKGROUND_CHECK_DELAY_MS = 1_500;
 const CHECK_REPLY_DEADLINE_MS = 15_000;
@@ -37,12 +38,6 @@ const UpdateContext = createContext<UpdateContextValue>({
   check: () => undefined,
   install: () => undefined,
 });
-
-let requestSequence = 0;
-const nextRequestId = (prefix: "check" | "install") => {
-  requestSequence += 1;
-  return `update-${prefix}-${Date.now().toString(36)}-${requestSequence}`;
-};
 
 export function UpdateProvider({ children }: { children: ReactNode }) {
   const [projection, setProjection] = useState(idleUpdateProjection);
@@ -83,7 +78,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     // double-click/focus-event window that could otherwise start two checks.
     phase.current = "checking";
     lastCheckStartedAt.current = Date.now();
-    const requestId = nextRequestId("check");
+    const requestId = nextRequestId("update-check");
     activeRequest.current = requestId;
     clearDeadline();
     setProjection((current) => ({
@@ -139,7 +134,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     // admission authority, so two clicks in the same render cannot launch two
     // native installers for the same release.
     if (!canStartInstall(phase.current, projection.availableVersion)) return;
-    const requestId = nextRequestId("install");
+    const requestId = nextRequestId("update-install");
     const expectedVersion = projection.availableVersion;
     activeRequest.current = requestId;
     phase.current = "downloading";

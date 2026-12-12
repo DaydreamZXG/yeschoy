@@ -1,3 +1,4 @@
+import { isRecord } from "../ipc/contract";
 export const UPDATE_PROGRESS_EVENT = "yeschoy://update-progress";
 
 export type NativeUpdatePhase =
@@ -32,9 +33,6 @@ const PHASES = new Set<NativeUpdatePhase>([
   "unavailable",
   "failed",
 ]);
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const boundedString = (
   value: unknown,

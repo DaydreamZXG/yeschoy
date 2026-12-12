@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
 import { decodeUpdateProjection, type UpdateProjection } from "./contract";
+import { invoke } from "../ipc/invoke";
 
 type UpdateAction = "check" | "install";
 

@@ -1,3 +1,4 @@
+import { isRecord } from "../ipc/contract";
 export const STATION_CONNECT_PROGRESS_EVENT =
   "yeschoy://station-connect-progress";
 
@@ -16,14 +17,10 @@ export interface StationConnectProgressEvent {
   recoverable: boolean;
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
 export function decodeStationConnectProgress(
   value: unknown,
 ): StationConnectProgressEvent | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   const phase = value.phase;
   if (
     phase !== "connecting" &&

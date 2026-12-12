@@ -413,8 +413,12 @@ describe("desktop tool activation boundary", () => {
   });
 
   it("scans exact local targets through the read-only native command", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(2222);
-    native.mockResolvedValue(targetScan("target-scan-1pq-1"));
+    // 原生回显请求带来的 requestId；序号是全前端共用的，不能在测试里猜它是几。
+    native.mockImplementation(async (_command, args) =>
+      targetScan(
+        (args as { request: { requestId: string } }).request.requestId,
+      ),
+    );
     const result = await scanActivationTargets();
     expect(result.targets.map((target) => target.toolId)).toEqual([
       "claude_code",

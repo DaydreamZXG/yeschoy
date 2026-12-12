@@ -1,5 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import { ACTIVATION_TOOL_IDS, type ActivationToolId } from "./activation";
+import { isReasonCode } from "../ipc/contract";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 export const OPENABLE_TOOLS = ACTIVATION_TOOL_IDS;
 export const OPEN_STATUSES = [
@@ -28,13 +30,12 @@ export interface OpenResult {
 // cover bridge startup and IPC delivery while still guaranteeing that a lost
 // native reply cannot leave the renderer in a permanent busy state.
 export const OPEN_REQUEST_DEADLINE_MS = 20_000;
-let sequence = 0;
 export async function openConnection(
   toolId: ActivationToolId,
 ): Promise<OpenResult> {
   if (!(OPENABLE_TOOLS as readonly string[]).includes(toolId))
     throw Error("invalid_open_target");
-  const requestId = `open-${Date.now().toString(36)}-${++sequence}`;
+  const requestId = nextRequestId("open");
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const raw = await Promise.race([
     invoke<unknown>("open_tool_connection_v1", {
@@ -58,8 +59,7 @@ export async function openConnection(
     value.toolId !== toolId ||
     value.schemaVersion !== 2 ||
     !OPEN_STATUSES.includes(value.status as OpenStatus) ||
-    typeof value.reasonCode !== "string" ||
-    !/^[a-z0-9_]{1,80}$/.test(value.reasonCode)
+    !isReasonCode(value.reasonCode)
   )
     throw Error("invalid_open_reply");
   return {

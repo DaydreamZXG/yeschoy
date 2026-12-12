@@ -1,4 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import { isRecord } from "../ipc/contract";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 /**
  * 公告读取。
@@ -38,10 +40,6 @@ export type AnnouncementsProjection = {
 
 const UNAVAILABLE: AnnouncementsProjection = { available: false, notices: [] };
 
-function object(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** 公告是服务端自由文本，渲染前当不可信数据处理（后端已过滤一遍，这里是第二道）。 */
 function epochMs(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -50,7 +48,7 @@ function epochMs(value: unknown): number {
 }
 
 function decodeNotice(value: unknown): Notice | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   const title = typeof value.title === "string" ? value.title : "";
   if (title.length === 0) return null;
   return {
@@ -74,9 +72,9 @@ export async function readAnnouncements(
   // 公告读不到只是没有公告。它绝不能影响登录或接入，所以这里吞掉所有错误。
   try {
     const result = await invoke("account_announcements_read_v2", {
-      request: { requestId: `announcements-${Date.now()}`, lineId },
+      request: { requestId: nextRequestId("announcements"), lineId },
     });
-    if (!object(result)) return UNAVAILABLE;
+    if (!isRecord(result)) return UNAVAILABLE;
     if (result.available !== true)
       return result.missed === true
         ? { ...UNAVAILABLE, missed: true }
@@ -98,7 +96,7 @@ export async function followAnnouncement(
   try {
     await invoke("account_announcement_action_v2", {
       request: {
-        requestId: `announcement-action-${Date.now()}`,
+        requestId: nextRequestId("announcement-action"),
         lineId,
         noticeId,
       },

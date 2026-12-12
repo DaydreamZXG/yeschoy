@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import {
   canonicalStationHttpsOrigin,
   lineIdForStationConnectOrigin,
@@ -9,6 +8,7 @@ import {
   isOfficialDistribution,
   REFERENCE_STATION_ORIGIN,
 } from "../distribution/identity";
+import { invoke } from "../ipc/invoke";
 
 export const STATION_ORIGIN_DRAFT_KEY = "kaifan.stationConnectOriginDraft";
 

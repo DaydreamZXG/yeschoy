@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { openStationConnectPage } from "../account/openStationConnectPage";
 import { connectWithKey } from "../account/session";
@@ -7,6 +6,7 @@ import {
   STATION_KEY_LINE_PREFIX,
   type AccountLineId,
 } from "../configuration/preview";
+import { openProviderKeyPage } from "../ipc/desktop";
 import { BUILTIN_STATION_ORIGINS } from "../station/stationProbe";
 import { appDisplayName, findApp } from "../workbench/appCatalog";
 import {
@@ -128,7 +128,7 @@ export function Connect({
   const openKeyPage = async () => {
     if (!preset) return;
     try {
-      await invoke("provider_open_key_page_v1", { id: preset.id });
+      await openProviderKeyPage(preset.id);
     } catch {
       say(t("kaifan.connect.keyPageFailed"), "panic");
     }

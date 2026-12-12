@@ -79,9 +79,9 @@ describe("canonicalStationHttpsOrigin", () => {
 });
 
 describe("REFUSED_STATION_HOSTS", () => {
-  it("matches the list in station_connect.rs", () => {
+  it("matches the list in station_origin.rs", () => {
     const rust = readFileSync(
-      resolve(process.cwd(), "src-tauri/src/station_connect.rs"),
+      resolve(process.cwd(), "src-tauri/src/station_origin.rs"),
       "utf8",
     );
     const literal = rust.match(

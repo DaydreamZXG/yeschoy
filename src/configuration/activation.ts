@@ -1,6 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AccountLineId } from "./preview";
+import { hasExactKeys, isRecord } from "../ipc/contract";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 // 和原生注册表（src-tauri/src/tool_registry.rs 的 TOOLS）同一批应用、同一个顺序，
 // 由 toolRegistry.test.ts 对照 contracts/tool-registry.golden.json 检查。
@@ -32,8 +34,8 @@ export function decodeModelBindings(value: unknown): ModelBinding[] | null {
   if (
     value.some(
       (v) =>
-        !object(v) ||
-        !exactKeys(v, ["modelId", "billingGroup"]) ||
+        !isRecord(v) ||
+        !hasExactKeys(v, ["modelId", "billingGroup"]) ||
         !safeText(v.modelId, 200, false) ||
         !safeText(v.billingGroup, 128, false) ||
         v.billingGroup === "auto",
@@ -54,8 +56,8 @@ export function decodeSkippedBindings(value: unknown): SkippedBinding[] | null {
   if (
     value.some(
       (v) =>
-        !object(v) ||
-        !exactKeys(v, ["modelId", "billingGroup", "reasonCode"]) ||
+        !isRecord(v) ||
+        !hasExactKeys(v, ["modelId", "billingGroup", "reasonCode"]) ||
         !safeText(v.modelId, 200, false) ||
         !safeText(v.billingGroup, 128, false) ||
         !safeText(v.reasonCode, 80, false),
@@ -207,9 +209,9 @@ export interface ActivationProgress {
 export function decodeActivationProgress(
   value: unknown,
 ): ActivationProgress | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   if (
-    !exactKeys(value, [
+    !hasExactKeys(value, [
       "requestId",
       "toolId",
       "stage",
@@ -231,17 +233,6 @@ export function decodeActivationProgress(
   return value as unknown as ActivationProgress;
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function exactKeys(value: Record<string, unknown>, keys: readonly string[]) {
-  return (
-    Object.keys(value).length === keys.length &&
-    keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
-  );
-}
-
 function safeText(
   value: unknown,
   maximum: number,
@@ -256,7 +247,7 @@ function safeText(
 }
 
 function decodeInstallation(value: unknown): ActivationInstallation | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   const keys = [
     "installationId",
     "label",
@@ -269,7 +260,7 @@ function decodeInstallation(value: unknown): ActivationInstallation | null {
     keys.push("terminal");
   }
   if (
-    !exactKeys(value, keys) ||
+    !hasExactKeys(value, keys) ||
     !/^i[0-9a-f]{16}$/.test(String(value.installationId)) ||
     !safeText(value.label, 100, false) ||
     !safeText(value.version, 80) ||
@@ -281,9 +272,9 @@ function decodeInstallation(value: unknown): ActivationInstallation | null {
 }
 
 function decodeTarget(value: unknown): ActivationTarget | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   if (
-    !exactKeys(value, [
+    !hasExactKeys(value, [
       "toolId",
       "displayName",
       "surface",
@@ -316,9 +307,14 @@ export function decodeActivationTargetScan(
   value: unknown,
   requestId: string,
 ): ActivationTargetScan | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   if (
-    !exactKeys(value, ["requestId", "schemaVersion", "platform", "targets"]) ||
+    !hasExactKeys(value, [
+      "requestId",
+      "schemaVersion",
+      "platform",
+      "targets",
+    ]) ||
     value.requestId !== requestId ||
     value.schemaVersion !== 1 ||
     !["macos", "windows", "linux", "unknown"].includes(
@@ -346,11 +342,11 @@ export function decodeToolActivation(
   value: unknown,
   requestId: string,
 ): ToolActivationProjection | null {
-  if (!object(value)) return null;
+  if (!isRecord(value)) return null;
   if (
     // 4 起带 `models`，5 起多带一个 `skipped`。`exactKeys` 是键集精确比对，
     // 所以每加一个字段都必须升版本 —— 不能在旧版本号上悄悄多带一个键。
-    !exactKeys(value, [
+    !hasExactKeys(value, [
       "requestId",
       "schemaVersion",
       "status",
@@ -385,12 +381,8 @@ export function decodeToolActivation(
   return value as unknown as ToolActivationProjection;
 }
 
-let scanSequence = 0;
-let activationSequence = 0;
-
 export async function scanActivationTargets(): Promise<ActivationTargetScan> {
-  scanSequence += 1;
-  const requestId = `target-scan-${Date.now().toString(36)}-${scanSequence.toString(36)}`;
+  const requestId = nextRequestId("target-scan");
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const raw = await Promise.race([
     invoke<unknown>("scan_activation_targets_v1", {
@@ -433,8 +425,7 @@ export async function activateDesktopTool(input: {
       ))
   )
     throw new Error("invalid_model_set");
-  activationSequence += 1;
-  const requestId = `activate-${Date.now().toString(36)}-${activationSequence.toString(36)}`;
+  const requestId = nextRequestId("activate");
   input.onRequestId?.(requestId);
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const nativeRequest = invoke<unknown>("configure_desktop_tool_v2", {
@@ -522,8 +513,8 @@ export async function cancelDesktopToolActivation(
     request: { requestId },
   });
   if (
-    !object(raw) ||
-    !exactKeys(raw, ["requestId", "status"]) ||
+    !isRecord(raw) ||
+    !hasExactKeys(raw, ["requestId", "status"]) ||
     raw.requestId !== requestId ||
     !["cancel_requested", "not_found"].includes(String(raw.status))
   )

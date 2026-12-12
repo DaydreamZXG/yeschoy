@@ -1,6 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
 import catalog from "./catalog.json";
 import { applyModelCatalogOverride } from "./profile";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 /**
  * Remote model-capability catalog refresh (batch 2 / M5).
@@ -172,7 +173,7 @@ export async function refreshModelCatalog(): Promise<RemoteCatalogOutcome> {
   let raw: unknown;
   try {
     raw = await invoke("refresh_model_catalog_v1", {
-      requestId: `catalog-${Date.now().toString(36)}`,
+      requestId: nextRequestId("catalog"),
     });
   } catch {
     return { status: "bundled", reason: "fetch_failed" };

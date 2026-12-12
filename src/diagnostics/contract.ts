@@ -1,3 +1,4 @@
+import { isRecord } from "../ipc/contract";
 export type ConnectivityLineId = "mainland_optimized" | "global_accelerated";
 
 export type ConnectivityLayerId = "dns" | "tcp" | "tls" | "api_key";
@@ -96,10 +97,6 @@ const REASON_CONSTRAINTS: Record<LayerReasonCode, ReasonConstraint> = {
   session_probe_unavailable: { status: "skipped", layer: "api_key" },
 };
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
 function timestamp(value: unknown): value is number {
   return (
     Number.isSafeInteger(value) &&
@@ -165,7 +162,7 @@ function lineMatches(
   )
     return false;
   return value.layers.every((layer, index) => {
-    if (!record(layer)) return false;
+    if (!isRecord(layer)) return false;
     if (layer.layer !== CONNECTIVITY_LAYER_IDS[index]) return false;
     return layerMatches(layer);
   });
@@ -184,7 +181,7 @@ export function decodeConnectivityProjection(
 ): DecodedConnectivityProjection | null {
   if (
     !/^[A-Za-z0-9_-]{1,64}$/.test(expectedRequestId) ||
-    !record(value) ||
+    !isRecord(value) ||
     Object.keys(value).length !== 5 ||
     !("requestId" in value) ||
     !("schemaVersion" in value) ||
@@ -204,7 +201,7 @@ export function decodeConnectivityProjection(
   for (const expected of CONNECTIVITY_LINES) {
     const candidates = value.lines.filter(
       (line): line is Record<string, unknown> =>
-        record(line) && line.lineId === expected.lineId,
+        isRecord(line) && line.lineId === expected.lineId,
     );
     if (candidates.length !== 1 || !lineMatches(candidates[0], expected))
       continue;

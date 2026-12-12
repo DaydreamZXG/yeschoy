@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import {
   ACTIVATION_TOOL_IDS,
   decodeModelBindings,
@@ -6,6 +5,9 @@ import {
   type ModelBinding,
 } from "../configuration/activation";
 import type { AccountLineId } from "../configuration/preview";
+import { isReasonCode } from "../ipc/contract";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 export interface InstallationIntent {
   lineId: AccountLineId;
@@ -96,8 +98,7 @@ export function decodeInstallation(
     !/^[A-Za-z0-9_-]{0,64}$/.test(v.jobId) ||
     typeof v.installationId !== "string" ||
     !/^[A-Za-z0-9_-]{0,128}$/.test(v.installationId) ||
-    typeof v.reasonCode !== "string" ||
-    !/^[a-z0-9_]{1,80}$/.test(v.reasonCode) ||
+    !isReasonCode(v.reasonCode) ||
     typeof v.canCancel !== "boolean" ||
     ![v.downloadedBytes, v.totalBytes].every(
       (n) =>
@@ -119,7 +120,6 @@ export function decodeInstallation(
     return null;
   return value as InstallationProgress;
 }
-let sequence = 0;
 export async function installationAction(
   toolId: ActivationToolId,
   action: InstallationAction,
@@ -136,7 +136,7 @@ export async function installationAction(
       ))
   )
     throw new Error("invalid_installation_intent");
-  const requestId = `install-${Date.now().toString(36)}-${++sequence}`;
+  const requestId = nextRequestId("install");
   const value = await invoke<unknown>("manage_app_installation_v2", {
     request: {
       requestId,

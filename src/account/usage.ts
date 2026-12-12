@@ -1,3 +1,4 @@
+import { isRecord } from "../ipc/contract";
 // PRD 6.6 用量账单：/api/log/self 分页明细（30 天窗口）的前端类型、
 // 解码守卫与工具×模型聚合。金额换算由原生侧完成（价格以 NewAPI 为准），
 // 前端只聚合展示，不猜任何能力。
@@ -42,10 +43,6 @@ export interface UsageAggregateRow {
 
 const MAX_RECORDS = 500;
 
-function object(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
 function safeText(
   value: unknown,
   maximum: number,
@@ -71,7 +68,7 @@ function decimalText(value: unknown): value is string {
 
 export function isUsageLogReport(value: unknown): value is UsageLogReport {
   if (
-    !object(value) ||
+    !isRecord(value) ||
     !["available", "empty", "unavailable"].includes(value.status as string) ||
     !safeText(value.reasonCode, 80, false) ||
     !nonNegativeInteger(value.recordCount) ||
@@ -88,7 +85,7 @@ export function isUsageLogReport(value: unknown): value is UsageLogReport {
   }
   return value.records.every(
     (row) =>
-      object(row) &&
+      isRecord(row) &&
       safeText(row.toolId, 64) &&
       safeText(row.modelId, 200, false) &&
       nonNegativeInteger(row.observedAtEpochMs) &&

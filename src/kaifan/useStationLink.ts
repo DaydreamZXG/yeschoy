@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
   decodeStationConnectProgress,
@@ -8,6 +7,7 @@ import {
 } from "../account/stationConnect";
 import type { AccountProjection } from "../account/session";
 import { isAccountLineId, type AccountLineId } from "../configuration/preview";
+import { answerStationTrust } from "../ipc/desktop";
 
 export type LinkEvent =
   | { phase: "connecting" }
@@ -110,10 +110,7 @@ export function useStationLink(options: {
       if (!trustOrigin) return null;
       let failure: string | null = null;
       try {
-        await invoke("station_connect_confirm_origin_v1", {
-          origin: trustOrigin,
-          accept,
-        });
+        await answerStationTrust(trustOrigin, accept);
       } catch (error) {
         failure = String(error);
       }

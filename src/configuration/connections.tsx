@@ -7,7 +7,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import i18n from "i18next";
 import { useQuery } from "@tanstack/react-query";
 import { queryClient } from "../lib/query/queryClient";
@@ -19,6 +18,9 @@ import {
 } from "./activation";
 import { isAccountLineId, type AccountLineId } from "./preview";
 import { openConnection, type OpenResult } from "./launchApi";
+import { hasExactKeys, isRecord } from "../ipc/contract";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 export const CONNECTION_INSPECTION_DEADLINE_MS = 15_000;
 export const CONNECTION_RESTORE_DEADLINE_MS = 60_000;
@@ -107,11 +109,6 @@ export interface ConnectionResponse {
   connections: ToolConnection[];
   reasonCode: string;
 }
-const object = (v: unknown): v is Record<string, unknown> =>
-  !!v && typeof v === "object" && !Array.isArray(v);
-const keys = (v: Record<string, unknown>, names: string[]) =>
-  Object.keys(v).length === names.length &&
-  names.every((k) => Object.prototype.hasOwnProperty.call(v, k));
 const text = (v: unknown, max: number) =>
   typeof v === "string" &&
   v.length <= max &&
@@ -121,8 +118,8 @@ export function decodeConnections(
   requestId: string,
 ): ConnectionResponse | null {
   if (
-    !object(value) ||
-    !keys(value, [
+    !isRecord(value) ||
+    !hasExactKeys(value, [
       "requestId",
       "schemaVersion",
       "status",
@@ -141,8 +138,8 @@ export function decodeConnections(
     return null;
   for (const c of value.connections) {
     if (
-      !object(c) ||
-      !keys(c, [
+      !isRecord(c) ||
+      !hasExactKeys(c, [
         "toolId",
         "state",
         "modelId",
@@ -188,8 +185,8 @@ export function decodeConnections(
 }
 function validObservation(v: unknown): v is RequestObservation {
   return (
-    object(v) &&
-    keys(v, [
+    isRecord(v) &&
+    hasExactKeys(v, [
       "modelId",
       "billingGroup",
       "lineId",
@@ -218,13 +215,12 @@ function validObservation(v: unknown): v is RequestObservation {
     Number(v.observedAtEpochMs) >= 0
   );
 }
-let sequence = 0;
 async function manage(
   operation: "inspect" | "restore",
   toolId: ActivationToolId | "" = "",
   revokeTokens?: boolean,
 ) {
-  const requestId = `connections-${Date.now().toString(36)}-${++sequence}`;
+  const requestId = nextRequestId("connections");
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const deadlineMs =
     operation === "inspect"

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  backgroundDesktopAssistant,
+  dismissDesktopExitPrompt,
+  quitDesktopAssistant,
+  readDesktopExitState,
+} from "../ipc/desktop";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { ACTIVATION_TOOL_IDS } from "../configuration/activation";
@@ -101,7 +106,7 @@ export function ShutdownHost() {
   const refreshState = useCallback(
     async (openIfRequested = false) => {
       try {
-        const raw = await invoke<unknown>("read_desktop_exit_state");
+        const raw = await readDesktopExitState();
         const state = exitState(raw);
         if (!mounted.current || !state) return;
         if (state.shutdown) {
@@ -182,14 +187,14 @@ export function ShutdownHost() {
 
   const dismiss = () => {
     setVisible(false);
-    void invoke("dismiss_desktop_exit_prompt").catch(() => {});
+    void dismissDesktopExitPrompt().catch(() => {});
     // Hiding progress after confirmation never revokes shutdown or reopens
     // operation admission. Local cleanup still completes before native exit.
   };
 
   const background = async () => {
     try {
-      await invoke("background_desktop_assistant");
+      await backgroundDesktopAssistant();
       if (mounted.current) setVisible(false);
     } catch {
       if (mounted.current) setError(true);
@@ -204,9 +209,7 @@ export function ShutdownHost() {
     setError(false);
     setPhase("exiting");
     try {
-      const response = await invoke<unknown>("quit_desktop_assistant", {
-        restoreSettings,
-      });
+      const response = await quitDesktopAssistant(restoreSettings);
       if (!mounted.current || sequence !== requestSequence.current) return;
       if (!applyProgress(response)) {
         setPhase("retryable_error");

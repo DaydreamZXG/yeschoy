@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import type { TFunction } from "i18next";
+import { readProviderPresets } from "../ipc/desktop";
 import { hostOf } from "./station";
 
 /** 内置的一家云厂商。表在原生侧（provider_presets.rs），这里只是照着画。 */
@@ -84,7 +84,7 @@ let loading: Promise<ProviderPreset[]> | null = null;
 
 /** 读不到就当没有：连接屏只是少了「云厂商」那一组，填网址那条路照旧。 */
 export function loadProviderPresets(): Promise<ProviderPreset[]> {
-  loading ??= invoke<unknown>("provider_presets_v1")
+  loading ??= readProviderPresets()
     .then(decodeProviderPresets)
     .catch(() => {
       loading = null;

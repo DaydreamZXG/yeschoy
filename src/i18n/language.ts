@@ -66,7 +66,7 @@ export function applyHtmlLang(value: Language): void {
  * 渲染层的语言不受影响。
  */
 export function announceLanguageToNative(value: Language): void {
-  void import("@tauri-apps/api/core")
+  void import("../ipc/invoke")
     .then(({ invoke }) => invoke("set_ui_language_v1", { language: value }))
     .catch(() => {
       /* 原生侧不在（浏览器预览）或命令不存在（旧版壳）都不是错误。 */

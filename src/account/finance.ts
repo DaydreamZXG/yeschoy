@@ -1,3 +1,4 @@
+import { hasExactKeys, isRecord } from "../ipc/contract";
 export interface AccountMoney {
   currency: "" | "CNY" | "USD";
   balanceAmount: string;
@@ -58,15 +59,6 @@ export interface RecentSavings {
   newestAtEpochMs: number;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-function exact(value: Record<string, unknown>, keys: string[]) {
-  return (
-    Object.keys(value).length === keys.length &&
-    keys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
-  );
-}
 function decimal(value: unknown, signed = false): value is string {
   return (
     typeof value === "string" &&
@@ -83,8 +75,8 @@ function decimal(value: unknown, signed = false): value is string {
 
 export function isAccountMoney(value: unknown): value is AccountMoney {
   if (
-    !record(value) ||
-    !exact(value, [
+    !isRecord(value) ||
+    !hasExactKeys(value, [
       "currency",
       "balanceAmount",
       "consumedAmount",
@@ -114,8 +106,8 @@ export function isAccountMoney(value: unknown): value is AccountMoney {
 
 export function isRecentSavings(value: unknown): value is RecentSavings {
   if (
-    !record(value) ||
-    !exact(value, [
+    !isRecord(value) ||
+    !hasExactKeys(value, [
       "status",
       "reasonCode",
       "officialAmount",

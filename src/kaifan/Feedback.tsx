@@ -1,6 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { openFeedback } from "../ipc/desktop";
 
 const KINDS = ["bug", "experience"] as const;
 type FeedbackKind = (typeof KINDS)[number];
@@ -30,7 +30,7 @@ export function Feedback() {
 
   const send = async (kind: FeedbackKind) => {
     try {
-      await invoke("open_feedback_v1", { kind });
+      await openFeedback(kind);
       setFailed(false);
       setOpen(false);
     } catch {

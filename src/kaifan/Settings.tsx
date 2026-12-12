@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -6,6 +5,8 @@ import type {
   ToolConnection,
 } from "../configuration/connections";
 import { DESKTOP_DOWNLOAD_PAGE_URL } from "../distribution/desktopDownload";
+import { isReasonCode } from "../ipc/contract";
+import { purgeAllData } from "../ipc/desktop";
 import {
   LANGUAGE_NAME,
   SUPPORTED_LANGUAGES,
@@ -126,13 +127,10 @@ export function Settings({
     setPurging(true);
     setSaid({ text: t("kaifan.settings.purge.working"), mood: "idle" });
     try {
-      await invoke("purge_all_data_v1", { request: { removeApp: true } });
+      await purgeAllData();
       setSaid({ text: t("kaifan.settings.purge.leaving"), mood: "idle" });
     } catch (error) {
-      const code =
-        typeof error === "string" && /^[a-z0-9_]{1,80}$/.test(error)
-          ? error
-          : "generic";
+      const code = isReasonCode(error) ? error : "generic";
       setSaid({
         text: t(`kaifan.settings.purge.fail.${code}`, {
           defaultValue: t("kaifan.settings.purge.fail.generic"),

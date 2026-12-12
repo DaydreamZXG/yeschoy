@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import type { AccountLineId } from "../configuration/preview";
 import {
   isAccountMoney,
@@ -7,6 +6,9 @@ import {
   type RecentSavings,
 } from "./finance";
 import { isUsageLogReport, type UsageLogReport } from "./usage";
+import { hasExactKeys, isRecord, type RecordValue } from "../ipc/contract";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 export const ACCOUNT_STATUSES = [
   "signed_out",
@@ -126,19 +128,6 @@ export interface AccountProjection {
   usageLog?: UsageLogReport;
 }
 
-type RecordValue = Record<string, unknown>;
-
-function object(value: unknown): value is RecordValue {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function exactKeys(value: RecordValue, names: string[]): boolean {
-  return (
-    Object.keys(value).length === names.length &&
-    names.every((name) => Object.prototype.hasOwnProperty.call(value, name))
-  );
-}
-
 function safeText(
   value: unknown,
   maximum: number,
@@ -175,8 +164,8 @@ function decimalText(value: unknown, empty = true): value is string {
 
 function account(value: unknown): value is AccountSummary {
   return (
-    object(value) &&
-    exactKeys(value, [
+    isRecord(value) &&
+    hasExactKeys(value, [
       "available",
       "displayName",
       "username",
@@ -206,8 +195,8 @@ function account(value: unknown): value is AccountSummary {
 
 function usage(value: unknown): value is UsageSummary {
   return (
-    object(value) &&
-    exactKeys(value, [
+    isRecord(value) &&
+    hasExactKeys(value, [
       "available",
       "consumedQuota",
       "requestRate",
@@ -234,9 +223,9 @@ function planPricing(value: unknown): value is PlanPricing {
     list === undefined ||
     (Array.isArray(list) &&
       list.length <= 8 &&
-      list.every((item) => object(item) && row(item)));
+      list.every((item) => isRecord(item) && row(item)));
   return (
-    object(value) &&
+    isRecord(value) &&
     only(value, [
       "label",
       "currency",
@@ -302,12 +291,12 @@ function model(value: unknown): value is AccountModel {
     "actualOutputCnyPerMillion",
   ];
   if (
-    !object(value) ||
+    !isRecord(value) ||
     !(
-      exactKeys(value, baseKeys) ||
-      exactKeys(value, [...baseKeys, "supportedEndpointTypes"]) ||
-      exactKeys(value, [...baseKeys, "billing"]) ||
-      exactKeys(value, [...baseKeys, "supportedEndpointTypes", "billing"])
+      hasExactKeys(value, baseKeys) ||
+      hasExactKeys(value, [...baseKeys, "supportedEndpointTypes"]) ||
+      hasExactKeys(value, [...baseKeys, "billing"]) ||
+      hasExactKeys(value, [...baseKeys, "supportedEndpointTypes", "billing"])
     ) ||
     !safeText(value.id, 200, false) ||
     !safeText(value.description, 500) ||
@@ -322,8 +311,8 @@ function model(value: unknown): value is AccountModel {
     const amount = (n: unknown) =>
       n === null || (typeof n === "number" && Number.isFinite(n) && n >= 0);
     if (
-      !object(billing) ||
-      !exactKeys(billing, [
+      !isRecord(billing) ||
+      !hasExactKeys(billing, [
         "groups",
         "baseInputUsd",
         "baseOutputUsd",
@@ -342,8 +331,8 @@ function model(value: unknown): value is AccountModel {
       billing.groups.length > 128 ||
       !billing.groups.every(
         (g) =>
-          object(g) &&
-          exactKeys(g, [
+          isRecord(g) &&
+          hasExactKeys(g, [
             "id",
             "description",
             "ratio",
@@ -398,7 +387,7 @@ export function decodeAccountProjection(
 ): AccountProjection | null {
   let finance: { money: AccountMoney; savings: RecentSavings } | undefined;
   let usageLog: UsageLogReport | undefined;
-  if (object(value) && value.schemaVersion === 6) {
+  if (isRecord(value) && value.schemaVersion === 6) {
     // v6：新增用量账单投影（PRD 6.6，批次 3 #1）。校验后剥离，降级走 v5 链。
     if (!isUsageLogReport(value.usageLog)) return null;
     if (value.status !== "signed_in" && value.usageLog.status !== "unavailable")
@@ -408,7 +397,7 @@ export function decodeAccountProjection(
     delete legacy.usageLog;
     value = { ...legacy, schemaVersion: 5 };
   }
-  if (object(value) && value.schemaVersion === 5) {
+  if (isRecord(value) && value.schemaVersion === 5) {
     if (!isAccountMoney(value.money) || !isRecentSavings(value.savings))
       return null;
     if (
@@ -420,7 +409,7 @@ export function decodeAccountProjection(
     finance = { money, savings };
     value = { ...legacy, schemaVersion: 4 };
   }
-  if (object(value) && value.schemaVersion === 4) {
+  if (isRecord(value) && value.schemaVersion === 4) {
     if (!Array.isArray(value.models)) return null;
     const normalized = value.models.map(normalizeModelV4);
     if (normalized.some((m) => m === null)) return null;
@@ -428,8 +417,8 @@ export function decodeAccountProjection(
     value = { ...value, schemaVersion: 3, models: normalized };
   }
   if (
-    !object(value) ||
-    !exactKeys(value, [
+    !isRecord(value) ||
+    !hasExactKeys(value, [
       "requestId",
       "schemaVersion",
       "status",
@@ -494,13 +483,13 @@ export function decodeAccountProjection(
 
 function normalizeModelV4(value: unknown): unknown | null {
   if (
-    !object(value) ||
+    !isRecord(value) ||
     (value.supportedEndpointTypes !== undefined &&
       !Array.isArray(value.supportedEndpointTypes))
   )
     return null;
   if (value.billing === undefined) return { ...value, billing: null };
-  if (!object(value.billing) || !Array.isArray(value.billing.groups))
+  if (!isRecord(value.billing) || !Array.isArray(value.billing.groups))
     return null;
   const billing = value.billing;
   const amountKeys = [
@@ -525,7 +514,7 @@ function normalizeModelV4(value: unknown): unknown | null {
   const groups = [];
   for (const group of billing.groups as unknown[]) {
     if (
-      !object(group) ||
+      !isRecord(group) ||
       ("ratio" in group &&
         !(
           typeof group.ratio === "number" &&
@@ -546,13 +535,6 @@ function normalizeModelV4(value: unknown): unknown | null {
       ),
     },
   };
-}
-
-let sequence = 0;
-
-export function nextAccountRequestId(prefix = "account"): string {
-  sequence += 1;
-  return `${prefix}-${Date.now().toString(36)}-${sequence.toString(36)}`;
 }
 
 const EMPTY_ACCOUNT_SUMMARY: AccountSummary = {
@@ -603,7 +585,7 @@ export async function runAccountCommand(
   command: AccountCommand,
   lineId: AccountLineId,
 ): Promise<AccountProjection> {
-  const requestId = nextAccountRequestId();
+  const requestId = nextRequestId("account");
   const raw = await invoke<unknown>(command, {
     request: { requestId, lineId },
   });
@@ -620,7 +602,7 @@ export async function connectWithKey(
   origin: string,
   token: string,
 ): Promise<AccountProjection> {
-  const requestId = nextAccountRequestId();
+  const requestId = nextRequestId("account");
   const raw = await invoke<unknown>("account_connect_with_key_v1", {
     request: { requestId, origin, token },
   });
@@ -630,7 +612,7 @@ export async function connectWithKey(
 }
 
 export async function openAccountWallet(lineId: AccountLineId): Promise<void> {
-  const requestId = nextAccountRequestId("wallet");
+  const requestId = nextRequestId("wallet");
   await invoke("account_open_wallet_v2", {
     request: { requestId, lineId },
   });

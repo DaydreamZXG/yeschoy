@@ -1,8 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
 import {
   ACTIVATION_TOOL_IDS,
   type ActivationToolId,
 } from "../configuration/activation";
+import { invoke } from "../ipc/invoke";
+import { nextRequestId } from "../ipc/requestId";
 
 /**
  * 手动指定安装位置。
@@ -23,15 +24,12 @@ export const MANUAL_LOCATION_OUTCOMES = [
 
 export type ManualLocationOutcome = (typeof MANUAL_LOCATION_OUTCOMES)[number];
 
-let sequence = 0;
-
 async function call(
   command: "manual_location_pick" | "manual_location_clear",
   toolId: ActivationToolId,
 ): Promise<ManualLocationOutcome> {
   if (!ACTIVATION_TOOL_IDS.includes(toolId)) return "unavailable";
-  sequence += 1;
-  const requestId = `manual-${Date.now().toString(36)}-${sequence.toString(36)}`;
+  const requestId = nextRequestId("manual");
   try {
     const raw = await invoke<unknown>(command, {
       request: { requestId, toolId },
