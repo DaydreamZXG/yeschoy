@@ -90,7 +90,7 @@ fn forwarded_header(name: &str, desktop: bool) -> bool {
         return FORWARDED_HEADERS.contains(&name);
     }
     !CLAUDE_CODE_DROPPED_HEADERS.contains(&name)
-        && !crate::account_v2::app_token::is_reserved(name)
+        && !crate::upstream_auth::is_reserved(name)
         && !name.starts_with("proxy-")
         && !name.starts_with("x-forwarded-")
 }
@@ -529,7 +529,7 @@ async fn send_upstream(
     ) {
         outbound = outbound.header(name, mark);
     }
-    crate::account_v2::app_token::attach(outbound, &url)
+    crate::upstream_auth::attach(outbound, &url)
         .send_with_fallback()
         .await
 }

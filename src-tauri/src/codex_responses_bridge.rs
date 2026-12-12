@@ -343,7 +343,7 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         "{}/chat/completions",
         crate::provider_presets::openai_base(&credential.origin)
     );
-    let upstream = crate::account_v2::app_token::attach(
+    let upstream = crate::upstream_auth::attach(
         crate::local_bridge::with_app_headers(state.client.post(&url), &app_headers),
         &url,
     )
@@ -429,7 +429,7 @@ async fn forward_verbatim(
         "{}/responses",
         crate::provider_presets::openai_base(&credential.origin)
     );
-    let upstream = crate::account_v2::app_token::attach(
+    let upstream = crate::upstream_auth::attach(
         crate::local_bridge::with_app_headers(state.client.post(&url), app_headers),
         &url,
     )

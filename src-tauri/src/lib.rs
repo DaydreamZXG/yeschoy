@@ -76,6 +76,7 @@ mod tool_model_profile;
 mod tool_registry;
 mod tool_selection_core;
 mod ui_language;
+mod upstream_auth;
 mod window_appearance;
 mod windows_cli_locations;
 

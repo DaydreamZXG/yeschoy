@@ -8,7 +8,7 @@
 - 每个顶层模块（`src/<name>.rs` 或 `src/<name>/`）都要在 LAYERS 里登记；新模块
   不登记、登记的模块已不存在，都失败。
 - 同层随便引用；跨层只能引用 ALLOWED 里列出的层。EXCEPTIONS 把一条跨层边限定到
-  具体路径前缀（例如转发只许碰 `account_v2::app_token`）。
+  具体路径前缀（例如转发只许碰 `upstream_auth`）。
 - KNOWN_VIOLATIONS 是迁移期的棘轮：现存违规逐条点名。新增的失败；已经修掉却还
   留在名单里的也失败，名单只会变短。
 - 层内的模块环只许是 INTRA_LAYER_CYCLES 点名的那几个，同样双向核对。
@@ -64,6 +64,8 @@ LAYERS = {
         "station_origin",
         "station_probe",
         "station_trust",
+        # 转发给站点的请求贴设备凭据的窄口子，背后是 account_v2::app_token。
+        "upstream_auth",
     },
     # 钥匙串里的应用凭据。转发要读它，所以单独一层、在转发之下。
     "credentials": {"tool_credentials"},
@@ -125,8 +127,8 @@ ALLOWED = {
 
 # 跨层边只放行到这些路径前缀（层不在 ALLOWED 里也可以靠这里放行一部分）。
 EXCEPTIONS = {
-    # 转发给上游请求贴站点令牌；P5 收成 station::upstream_auth 窄接口。
-    ("bridges", "station"): ("account_v2::app_token",),
+    # 转发给上游请求贴站点令牌，只许经 upstream_auth 这个窄口子；P6 若引入站点 trait 就把这条删掉。
+    ("bridges", "station"): ("upstream_auth",),
     # 存下来的凭据只认合规的站点地址，和连接时同一条规则。
     ("credentials", "station"): ("station_origin::connect_origin_is_acceptable",),
 }
