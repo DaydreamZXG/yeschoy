@@ -59,6 +59,10 @@ it("publishes an isolated branch and only advances it to a newer catalog", () =>
     }
     mkdirSync(path.dirname(path.join(cwd, catalog)), { recursive: true });
     git("add", script, "scripts/ops/publish-model-catalog.mjs");
+    revision("2099-31-12", "Invalid month");
+    const invalidFirst = publish();
+    expect(invalidFirst.status).not.toBe(0);
+    expect(invalidFirst.stderr).toContain("Invalid catalog verifiedAt");
     revision("2099-01-01", "Initial");
 
     expect(publish().status).toBe(0);
@@ -78,6 +82,12 @@ it("publishes an isolated branch and only advances it to a newer catalog", () =>
     );
     git("switch", "main");
     expect(publish().status).toBe(0);
+    expect(published("rev-parse", ref)).toBe(first);
+
+    revision("2099-02-29", "Invalid leap day");
+    const invalidUpdate = publish();
+    expect(invalidUpdate.status).not.toBe(0);
+    expect(invalidUpdate.stderr).toContain("Invalid catalog verifiedAt");
     expect(published("rev-parse", ref)).toBe(first);
 
     revision("2099-01-01", "Changed without a version bump");
