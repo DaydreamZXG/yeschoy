@@ -38,6 +38,9 @@ jobs:
     name: Version, notes and test gate
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      checks: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -60,9 +63,9 @@ jobs:
           if (!/^\d+\.\d+\.\d+$/.test(v || '')) throw new Error(`version must be x.y.z, got "${v}"`);
           const found = {
             'package.json': JSON.parse(fs.readFileSync('package.json')).version,
-            'src-tauri/tauri.conf.json': JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json')).version,
-            'src-tauri/Cargo.toml': fs.readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1],
-            'src-tauri/Cargo.lock': fs.readFileSync('src-tauri/Cargo.lock', 'utf8').match(/name = "yeschoy-desktop"\nversion = "([^"]+)"/)?.[1],
+            'apps/desktop/src-tauri/tauri.conf.json': JSON.parse(fs.readFileSync('apps/desktop/src-tauri/tauri.conf.json')).version,
+            'apps/desktop/src-tauri/Cargo.toml': fs.readFileSync('apps/desktop/src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1],
+            'Cargo.lock': fs.readFileSync('Cargo.lock', 'utf8').match(/name = "yeschoy-desktop"\nversion = "([^"]+)"/)?.[1],
           };
           const bad = Object.entries(found).filter(([, value]) => value !== v);
           if (bad.length) throw new Error(`version mismatch with input ${v}: ${JSON.stringify(found)}`);
@@ -84,6 +87,17 @@ jobs:
               sys.exit(f"::error::{new} is not newer than the latest release {live}")
           print(f"latest release {live} -> {new}")
           PY
+      # clippy 和原生测试不在这个 job 里重编：Linux 不在 CI 矩阵里，在这里装 Tauri 的系统依赖再
+      # 整个编一遍既慢，又会第一次在 Linux 上跑原生测试。改成核对 ci.yml 在这个提交上已经跑绿。
+      # dry-run 只提示不拦截，当作 publish 的预演。
+      - name: Native CI (clippy and Rust tests) must be green on this commit
+        continue-on-error: ${{ inputs.mode != 'publish' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/check-runs.json"
+          python3 scripts/ci/require_green_ci.py "$RUNNER_TEMP/check-runs.json"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
@@ -99,9 +113,10 @@ jobs:
         with:
           toolchain: "1.95"
           components: rustfmt
-      # Native tests run on Windows and macOS in YesChoy CI for every PR;
-      # here only formatting is re-checked on the exact release commit.
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      # Native tests run on Windows and macOS in YesChoy CI for every PR and push
+      # to main; the step above requires that run to be green. Only formatting is
+      # re-checked here on the exact release commit.
+      - run: cargo fmt --all -- --check
 
   renderer:
     name: Renderer production build
@@ -169,12 +184,14 @@ jobs:
           scripts/ci/restore-updater-key.sh "${{ matrix.variant }}"
           scripts/ci/verify-updater-key.sh "${{ matrix.variant }}"
       - name: Fetch crates (build-local builds offline)
-        run: cargo +1.94.0 fetch --locked --manifest-path src-tauri/Cargo.toml
+        run: cargo +1.94.0 fetch --locked
       - name: build-local.mjs windows ${{ matrix.variant }}
         run: node deploy/self-update/build-local.mjs windows "${{ matrix.variant }}" "$GITHUB_WORKSPACE/$OUT"
         env:
           # 远程模型目录：只在官方仓库、且设置了仓库变量时编入；为空则客户端只用内置目录。
           YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+          # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
+          YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Show build log on failure
         if: failure()
         run: tail -n 200 "$OUT"/windows/evidence/*-build.log || true
@@ -241,7 +258,7 @@ jobs:
       - name: Rust 1.94.0 with both Apple targets
         run: |
           rustup toolchain install 1.94.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
-          cargo +1.94.0 fetch --locked --manifest-path src-tauri/Cargo.toml
+          cargo +1.94.0 fetch --locked
           brew install minisign
       - name: Temporary keychain with the Developer ID identity and notary profile
         run: |
@@ -281,6 +298,8 @@ jobs:
         env:
           # 远程模型目录：只在官方仓库、且设置了仓库变量时编入；为空则客户端只用内置目录。
           YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+          # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
+          YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Notarize the app
         run: |
           root="$GITHUB_WORKSPACE/$OUT/macos"
@@ -371,7 +390,7 @@ jobs:
       - name: Rust 1.94.0
         run: |
           rustup toolchain install 1.94.0 --profile minimal --target x86_64-unknown-linux-gnu
-          cargo +1.94.0 fetch --locked --manifest-path src-tauri/Cargo.toml
+          cargo +1.94.0 fetch --locked
       - name: Restore and verify the ${{ matrix.variant }} updater key
         run: |
           scripts/ci/restore-updater-key.sh "${{ matrix.variant }}"
@@ -381,6 +400,8 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.94.0
           YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+          # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
+          YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Show build log on failure
         if: failure()
         run: tail -n 200 "$OUT"/linux/evidence/*-build.log || true

@@ -5,9 +5,9 @@ import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { server } from "./msw/server";
 import "./msw/tauriMocks";
-import { queryClient } from "../src/lib/query/queryClient";
-import en from "../src/i18n/locales/en.json";
-import zh from "../src/i18n/locales/zh.json";
+import { queryClient } from "../apps/desktop/ui/platform/query/queryClient";
+import en from "../apps/desktop/ui/platform/i18n/locales/en.json";
+import zh from "../apps/desktop/ui/platform/i18n/locales/zh.json";
 
 beforeAll(async () => {
   server.listen({ onUnhandledRequest: "warn" });

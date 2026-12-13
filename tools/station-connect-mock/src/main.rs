@@ -122,7 +122,7 @@ async fn harness_page() -> Html<&'static str> {
 }
 
 async fn connect_page() -> Html<&'static str> {
-    Html(include_str!("../../../public/desktop/connect.html"))
+    Html(include_str!("../../../web/site/desktop/connect.html"))
 }
 
 async fn bootstrap(headers: HeaderMap) -> Response {

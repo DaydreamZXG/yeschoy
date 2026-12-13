@@ -9,15 +9,16 @@
     "tauri": "tauri",
     "dev:renderer": "vite --host 127.0.0.1 --port 1420",
     "build:renderer": "vite build",
-    "build:connect": "vite build --config connect/vite.config.mjs",
-    "build:download": "vite build --config download/vite.config.mjs",
-    "build:candidate": "pnpm tauri build --config src-tauri/tauri.candidate.conf.json",
+    "build:connect": "vite build --config web/connect/vite.config.mjs",
+    "build:download": "vite build --config web/download/vite.config.mjs",
+    "build:candidate": "pnpm tauri build --config apps/desktop/src-tauri/tauri.candidate.conf.json",
     "typecheck": "tsc --noEmit",
-    "format": "prettier --write \"src/**/*.{js,jsx,ts,tsx,css,json}\"",
-    "format:check": "prettier --check \"src/**/*.{js,jsx,ts,tsx,css,json}\"",
-    "test:unit": "vitest run src connect download --exclude 'release/**' --exclude 'work/**' --exclude 'tests/**'",
+    "format": "prettier --write \"apps/desktop/ui/**/*.{js,jsx,ts,tsx,css,json}\"",
+    "format:check": "prettier --check \"apps/desktop/ui/**/*.{js,jsx,ts,tsx,css,json}\"",
+    "test:unit": "vitest run apps/desktop/ui web/connect web/download --exclude 'release/**' --exclude 'work/**' --exclude 'tests/**'",
     "test:unit:watch": "vitest watch",
-    "verify:catalog": "node scripts/qa/verify-model-catalog.mjs"
+    "verify:catalog": "node scripts/qa/verify-model-catalog.mjs",
+    "gen:registry": "node scripts/gen-registry.mjs"
   },
   "keywords": [],
   "author": "YesChoy contributors",
@@ -45,14 +46,9 @@
   "dependencies": {
     "@tanstack/react-query": "^5.90.3",
     "@tauri-apps/api": "2.10.1",
-    "@tauri-apps/plugin-dialog": "^2.4.0",
-    "@tauri-apps/plugin-log": "2.8.0",
-    "@tauri-apps/plugin-process": "^2.0.0",
-    "@tauri-apps/plugin-updater": "^2.0.0",
     "i18next": "^25.5.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "react-i18next": "^16.0.0",
-    "sonner": "^2.0.7"
+    "react-i18next": "^16.0.0"
   }
 }

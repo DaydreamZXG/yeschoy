@@ -80,7 +80,7 @@ new-api 补丁跟着站点的显示设置走：显示人民币就给人民币，
 ## 不要做的
 
 - 不要把长期凭证（密钥、登录凭证）放进网址里。补丁只在网址里放一次性的连接码，5 分钟过期，只能用一次。
-- 自己编译客户端时，远程模型目录（`YESCHOY_MODEL_CATALOG_URL`）不要填 YesChoy 官方的地址。要用就自己发布一份 https 的，或者留空用内置目录。
+- 自己编译客户端时，远程模型目录（`YESCHOY_MODEL_CATALOG_URL`）不要填 YesChoy 官方的地址。要用就自己发布一份 https 的，或者留空用内置目录。自己发布的话，建议同时用 minisign 给目录签名并编入 `YESCHOY_MODEL_CATALOG_PUBKEY`（做法见 [OPEN_SOURCE.md](OPEN_SOURCE.md)），不然目录的真实性只靠你的下载主机。
 - 社区版的自动更新走 GitHub Releases，和你的站无关，不用管。
 
 ## 再往下看

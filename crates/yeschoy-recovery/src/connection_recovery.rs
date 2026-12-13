@@ -1,0 +1,3356 @@
+//! A single encrypted recovery baseline per tool, never a backup history.
+//! Nothing in this module exposes file contents or paths to the renderer.
+//!
+//! The baseline is sealed with a key held in the OS keyring. Because the
+//! originals live nowhere else once activation has rewritten the real config
+//! files, losing that keyring entry would otherwise make them unrecoverable, so
+//! `save` also drops an owner-only plain copy under `original/<tool>/` with a
+//! note explaining how to put the files back by hand. The sealed journal stays
+//! the only path the application itself ever reads.
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+use aes_gcm::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+
+use crate::tool_adapters::common::{self, FileChange};
+use crate::tool_adapters::recovery::{self, Legacy, LegacyOutcome, ToolRecovery};
+use crate::tool_credentials::ToolCredential;
+use crate::tool_registry::ToolId;
+
+mod follow;
+mod merge;
+
+pub use follow::{follow_client_location, refresh_model_profiles};
+#[cfg(test)]
+use follow::{follow_helper, refresh_profiles, refreshed_bytes};
+pub use merge::restore_bytes;
+use merge::{document, owned_values_restored, serialize};
+
+const SERVICE: &str = "com.yeschoy.desktop.connection-recovery.v1";
+// Four config files, before/after and one in-flight predecessor, with JSON
+// encoding overhead. This is a bounded journal, not an unbounded history.
+const MAX_JOURNAL: u64 = 128 * 1024 * 1024;
+const MAGIC: &[u8] = b"YC-RECOVERY-1\0";
+const MAX_BREAK_GLASS_FILE: u64 = 2 * 1024 * 1024;
+// A UTF-8 BOM and CRLF line endings, because the person most likely to open
+// this file is on Windows, in Notepad, after something already went wrong.
+const BREAK_GLASS_README: &str =
+    "\u{feff}这个文件夹里是 YesChoy 改动你的配置之前，那些文件的原始内容。\r\n\
+\r\n\
+正常情况下你用不到它：在助手里点「恢复原设置」就行。\r\n\
+只有当助手说恢复失败（通常是系统钥匙串里的密钥没了，比如重置过登录\r\n\
+钥匙串、换过开机密码、清过 Windows 凭据管理器），才需要手动来。\r\n\
+\r\n\
+怎么做：\r\n\
+1. 先完全退出对应的应用（Claude Desktop / Codex 等）。\r\n\
+2. 打开 manifest.json，里面每一项是一个文件：\r\n\
+   - copy                    这个文件夹里的副本文件名（0、1、2……）\r\n\
+   - restoreTo               要还原到的完整路径\r\n\
+   - existedBeforeActivation 接入之前这个文件是否存在\r\n\
+3. existedBeforeActivation 是 true：把 copy 覆盖回 restoreTo。\r\n\
+   existedBeforeActivation 是 false：直接删掉 restoreTo 那个文件。\r\n\
+4. 重新打开应用。\r\n\
+\r\n\
+这些副本可能包含你自己的密钥，权限已设为仅本人可读，别放进网盘或\r\n\
+同步目录，也别直接发给客服。\r\n";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Receipt {
+    pub tool_id: String,
+    pub model_id: String,
+    pub line_id: String,
+    pub billing_group: String,
+    pub updated_at_epoch_ms: u64,
+    pub requires_background: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    version: u8,
+    pub receipt: Receipt,
+    pub original_known: bool,
+    pub files: Vec<FileChange>,
+    pub pending: bool,
+    // Only present while a configuration command is in flight. Discarded when
+    // it commits; used to preserve the preceding baseline on failed switching.
+    previous: Option<Box<Record>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollback_checkpoint: Option<RollbackCheckpoint>,
+}
+
+// Encrypted with the journal and present only during a desktop transaction.
+// `files` retains the immediate predecessor, unlike the original-use baseline.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RollbackCheckpoint {
+    files: Vec<FileChange>,
+    credential: Option<ToolCredential>,
+}
+
+impl Record {
+    pub fn rollback_credential(&self) -> Option<&ToolCredential> {
+        self.rollback_checkpoint
+            .as_ref()
+            .and_then(|checkpoint| checkpoint.credential.as_ref())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Storage,
+    Invalid,
+    Changed,
+    Io,
+}
+type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingRecoveryFailure {
+    Load,
+    Files,
+    Credential,
+    Receipt,
+}
+
+pub struct Store {
+    root: PathBuf,
+    key: [u8; 32],
+}
+
+// OS-released lock: a crash cannot strand the lock, and separate application
+// processes cannot initialize different keys or interleave configuration writes.
+pub fn operation_lock_at(root: &Path) -> Result<std::fs::File> {
+    let path = root.join("operation.lock");
+    common::ensure_safe_target(&path, 64).map_err(|_| Failure::Storage)?;
+    std::fs::create_dir_all(root).map_err(|_| Failure::Storage)?;
+    common::ensure_safe_target(&path, 64).map_err(|_| Failure::Storage)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path).map_err(|_| Failure::Storage)?;
+    file.try_lock().map_err(|_| Failure::Changed)?;
+    Ok(file)
+}
+
+/// 「彻底卸载」用：所有应用都改回去、加密备份都没了之后，删掉备份用的密钥。
+/// 还有 `.sealed` 文件时调用方不会走到这里。
+pub fn forget_encryption_key() -> std::result::Result<(), ()> {
+    crate::legacy::delete_secret(SERVICE, "encryption-key").map_err(|_| ())
+}
+
+pub fn operation_lock() -> Result<std::fs::File> {
+    let home = crate::platform::user_home().ok_or(Failure::Storage)?;
+    operation_lock_at(&crate::legacy::data_root(&home).join("connection-recovery"))
+}
+
+fn allowed(tool: &str) -> bool {
+    crate::tool_registry::ToolId::from_slug(tool).is_some()
+}
+
+fn encode(key: &[u8; 32], tool: &str, record: &Record) -> Result<Vec<u8>> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| Failure::Storage)?;
+    let mut nonce = [0; 12];
+    getrandom::fill(&mut nonce).map_err(|_| Failure::Storage)?;
+    let plain = serde_json::to_vec(record).map_err(|_| Failure::Invalid)?;
+    if plain.len() as u64 > MAX_JOURNAL - 128 {
+        return Err(Failure::Invalid);
+    }
+    let encrypted = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &plain,
+                aad: tool.as_bytes(),
+            },
+        )
+        .map_err(|_| Failure::Storage)?;
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&nonce);
+    bytes.extend_from_slice(&encrypted);
+    Ok(bytes)
+}
+
+fn decode(key: &[u8; 32], tool: &str, bytes: &[u8]) -> Result<Record> {
+    if bytes.len() as u64 > MAX_JOURNAL
+        || !bytes.starts_with(MAGIC)
+        || bytes.len() < MAGIC.len() + 28
+    {
+        return Err(Failure::Invalid);
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| Failure::Storage)?;
+    let nonce = &bytes[MAGIC.len()..MAGIC.len() + 12];
+    let plain = cipher
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: &bytes[MAGIC.len() + 12..],
+                aad: tool.as_bytes(),
+            },
+        )
+        .map_err(|_| Failure::Invalid)?;
+    let record: Record = serde_json::from_slice(&plain).map_err(|_| Failure::Invalid)?;
+    validate_record(tool, &record)?;
+    Ok(record)
+}
+
+fn validate_record(tool: &str, record: &Record) -> Result<()> {
+    if !allowed(tool)
+        || record.version != 1
+        || record.receipt.tool_id != tool
+        || record.files.is_empty()
+        || record.files.len() > 4
+        || record
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.pending || previous.previous.is_some())
+    {
+        return Err(Failure::Invalid);
+    }
+    let mut paths = BTreeSet::new();
+    for file in &record.files {
+        if !file.path.is_absolute()
+            || file
+                .path
+                .components()
+                .any(|p| matches!(p, std::path::Component::ParentDir))
+            || !paths.insert(&file.path)
+            || file.after.len() > 2 * 1024 * 1024
+            || file
+                .before
+                .as_ref()
+                .is_some_and(|b| b.len() > 2 * 1024 * 1024)
+        {
+            return Err(Failure::Invalid);
+        }
+    }
+    if let Some(previous) = &record.previous {
+        validate_record(tool, previous)?;
+    }
+    if let Some(checkpoint) = &record.rollback_checkpoint {
+        if !record.pending
+            || !recovery_rules(tool).is_some_and(|rules| rules.keeps_rollback_checkpoint())
+            || checkpoint
+                .files
+                .iter()
+                .map(|file| &file.path)
+                .collect::<BTreeSet<_>>()
+                != paths
+            || checkpoint.files.len() != record.files.len()
+        {
+            return Err(Failure::Invalid);
+        }
+        let mut attempt = record.clone();
+        attempt.files = checkpoint.files.clone();
+        attempt.previous = None;
+        attempt.rollback_checkpoint = None;
+        validate_record(tool, &attempt)?;
+    }
+    Ok(())
+}
+
+// Taking the operation lock creates this directory before legacy credentials
+// are inspected. Its existence alone does not mean a recovery key was lost.
+fn recovery_store_is_uninitialized(root: &Path) -> Result<bool> {
+    common::ensure_safe_target(&root.join("operation.lock"), 64).map_err(|_| Failure::Storage)?;
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(_) => return Err(Failure::Storage),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|_| Failure::Storage)?;
+        // Unknown files, including unfinished records, may contain recovery
+        // material. Never replace their missing key or silently ignore them.
+        if entry.file_name() != "operation.lock" {
+            return Ok(false);
+        }
+        let metadata = std::fs::symlink_metadata(entry.path()).map_err(|_| Failure::Storage)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 64 {
+            return Err(Failure::Storage);
+        }
+    }
+    Ok(true)
+}
+
+impl Store {
+    pub fn open(create: bool) -> Result<Option<Self>> {
+        let home = crate::platform::user_home().ok_or(Failure::Storage)?;
+        let root = crate::legacy::data_root(&home).join("connection-recovery");
+        // 改名前的恢复记录是用旧名字下那把钥匙封的：读的时候搬过来，记录照样解得开。
+        let key = match crate::legacy::read_secret(SERVICE, "encryption-key") {
+            Ok(Some(encoded)) => STANDARD
+                .decode(encoded)
+                .map_err(|_| Failure::Storage)?
+                .try_into()
+                .map_err(|_| Failure::Storage)?,
+            Ok(None) => {
+                if !recovery_store_is_uninitialized(&root)? {
+                    return Err(Failure::Storage);
+                }
+                if !create {
+                    return Ok(None);
+                }
+                let mut key = [0; 32];
+                getrandom::fill(&mut key).map_err(|_| Failure::Storage)?;
+                crate::legacy::write_secret(SERVICE, "encryption-key", &STANDARD.encode(key))
+                    .map_err(|_| Failure::Storage)?;
+                key
+            }
+            Err(_) => return Err(Failure::Storage),
+        };
+        Ok(Some(Self { root, key }))
+    }
+
+    fn path(&self, tool: &str) -> Result<PathBuf> {
+        if !allowed(tool) {
+            return Err(Failure::Invalid);
+        }
+        Ok(self.root.join(format!("{tool}.sealed")))
+    }
+
+    pub fn load(&self, tool: &str) -> Result<Option<Record>> {
+        common::snapshot_bounded(&self.path(tool)?, MAX_JOURNAL)
+            .map_err(|_| Failure::Io)?
+            .map(|bytes| decode(&self.key, tool, &bytes))
+            .transpose()
+    }
+
+    pub fn save(&self, record: &Record) -> Result<()> {
+        validate_record(&record.receipt.tool_id, record)?;
+        let path = self.path(&record.receipt.tool_id)?;
+        let bytes = encode(&self.key, &record.receipt.tool_id, record)?;
+        common::atomic_write_bounded(&path, &bytes, MAX_JOURNAL).map_err(|_| Failure::Io)?;
+        if common::snapshot_bounded(&path, MAX_JOURNAL).map_err(|_| Failure::Io)? != Some(bytes) {
+            return Err(Failure::Io);
+        }
+        // Best effort, and deliberately not fatal: the sealed journal above is
+        // the real recovery path. This is only the break-glass copy.
+        let _ = self.write_break_glass_copy(record);
+        Ok(())
+    }
+
+    /// An unencrypted, owner-only copy of the files as they were before we
+    /// touched them, plus a note telling the user how to put them back.
+    ///
+    /// The sealed journal is encrypted with a key kept in the OS keyring, and
+    /// the originals exist nowhere else — the config files on disk already hold
+    /// our values. So losing that keyring entry (a reset macOS login keychain, a
+    /// cleared Windows credential store, a Linux box with no secret service)
+    /// used to mean the user's original Claude Desktop or Codex configuration
+    /// was gone for good, with the UI able to say nothing better than "恢复失败".
+    ///
+    /// This copy holds the user's own configuration, which may well contain
+    /// their own credentials, so the directory is 0700 and every file 0600 —
+    /// no more exposed than the originals, and usually less.
+    fn write_break_glass_copy(&self, record: &Record) -> Result<()> {
+        let directory = self.break_glass_directory(&record.receipt.tool_id)?;
+        // Fail closed. This copy is readable by anyone who can read the file,
+        // so it is only worth having when it is provably owner-only — on
+        // Windows that means an ACL this build machine cannot test. Anything
+        // that goes wrong leaves no copy at all, which is exactly the behaviour
+        // that existed before it, rather than a half-written readable one.
+        match self.fill_break_glass_copy(record, &directory) {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                Err(failure)
+            }
+        }
+    }
+
+    fn fill_break_glass_copy(&self, record: &Record, directory: &Path) -> Result<()> {
+        let tool = &record.receipt.tool_id;
+        std::fs::create_dir_all(directory).map_err(|_| Failure::Io)?;
+        common::restrict_directory(directory).map_err(|_| Failure::Io)?;
+        let mut manifest = Vec::with_capacity(record.files.len());
+        for (index, file) in record.files.iter().enumerate() {
+            let entry = directory.join(index.to_string());
+            match &file.before {
+                Some(bytes) => write_protected(&entry, bytes)?,
+                // The file did not exist before activation. Recording that is
+                // the whole instruction: delete it to get back to the original.
+                None if entry.exists() => {
+                    std::fs::remove_file(&entry).map_err(|_| Failure::Io)?;
+                }
+                None => {}
+            }
+            manifest.push(serde_json::json!({
+                "copy": index.to_string(),
+                "restoreTo": file.path.to_string_lossy(),
+                "existedBeforeActivation": file.before.is_some(),
+            }));
+        }
+        let manifest_bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "tool": tool,
+            "updatedAtEpochMs": record.receipt.updated_at_epoch_ms,
+            "files": manifest,
+        }))
+        .map_err(|_| Failure::Io)?;
+        write_protected(&directory.join("manifest.json"), &manifest_bytes)?;
+        write_protected(
+            &directory.join("如何手动恢复.txt"),
+            BREAK_GLASS_README.as_bytes(),
+        )
+    }
+
+    fn break_glass_directory(&self, tool: &str) -> Result<PathBuf> {
+        if !allowed(tool) {
+            return Err(Failure::Invalid);
+        }
+        Ok(self.root.join("original").join(tool))
+    }
+
+    pub fn remove(&self, tool: &str) -> Result<()> {
+        let path = self.path(tool)?;
+        if common::snapshot_bounded(&path, MAX_JOURNAL)
+            .map_err(|_| Failure::Io)?
+            .is_some()
+        {
+            std::fs::remove_file(path).map_err(|_| Failure::Io)?;
+        }
+        // The baseline is gone, so the break-glass copy would only mislead.
+        if let Ok(directory) = self.break_glass_directory(tool) {
+            let _ = std::fs::remove_dir_all(directory);
+        }
+        Ok(())
+    }
+
+    /// Complete only an interrupted transaction for this exact tool. A
+    /// completed baseline remains available for explicit restore and switching.
+    /// The pending receipt is removed/replaced last so partial file or
+    /// credential failures stay recoverable.
+    pub fn recover_pending(
+        &self,
+        tool: &str,
+        restore_credential: impl FnOnce() -> bool,
+    ) -> std::result::Result<bool, PendingRecoveryFailure> {
+        let Some(record) = self.load(tool).map_err(|_| PendingRecoveryFailure::Load)? else {
+            return Ok(false);
+        };
+        if !record.pending {
+            return Ok(false);
+        }
+        if record.rollback_checkpoint.is_some() {
+            restore_attempt(&record).map_err(|_| PendingRecoveryFailure::Files)?;
+        } else {
+            restore_files(&record).map_err(|_| PendingRecoveryFailure::Files)?;
+        }
+        if !restore_credential() {
+            return Err(PendingRecoveryFailure::Credential);
+        }
+        if record.rollback_checkpoint.is_some() {
+            self.abandon(&record)
+                .map_err(|_| PendingRecoveryFailure::Receipt)?;
+        } else {
+            self.remove(tool)
+                .map_err(|_| PendingRecoveryFailure::Receipt)?;
+        }
+        Ok(true)
+    }
+
+    pub fn begin(
+        &self,
+        receipt: Receipt,
+        changes: &[FileChange],
+        legacy: Option<&ToolCredential>,
+    ) -> Result<Record> {
+        let previous = self.load(&receipt.tool_id)?;
+        if previous.as_ref().is_some_and(|r| r.pending) {
+            return Err(Failure::Changed);
+        }
+        let mut files = changes.to_vec();
+        if let Some(previous) = &previous {
+            // A relocated custom profile must be restored first. Never abandon
+            // the original files silently or grow a cross-profile history.
+            if !same_file_set(&receipt.tool_id, &previous.files, &files)? {
+                return Err(Failure::Changed);
+            }
+            for file in &mut files {
+                // A file this tool had not written before has no baseline to
+                // rebase: what is on disk now is the user's original, except
+                // for a DSH patch that DSH 0.2 filled by importing the
+                // `settings.yaml` we wrote. That copy of our configuration is
+                // not theirs and must not come back on disconnect.
+                let Some(original) = previous.files.iter().find(|f| f.path == file.path) else {
+                    if let Some(before) = file.before.as_deref() {
+                        if let Some(stripped) = recovery_rules(&receipt.tool_id)
+                            .and_then(|rules| rules.without_imported_copy(&file.path, before))
+                        {
+                            file.before = Some(stripped.map_err(|_| Failure::Invalid)?);
+                        }
+                    }
+                    continue;
+                };
+                // Rebase unrelated or later user edits, not the old YesChoy
+                // values. This keeps the original owned values across switches.
+                file.before = restore_bytes(&receipt.tool_id, original, file.before.as_deref())?.0;
+            }
+        } else if let Some(credential) = legacy {
+            let rules = recovery_rules(&receipt.tool_id);
+            let owns_mode = rules.is_some_and(|rules| {
+                changes.iter().any(|file| {
+                    document(&file.path, file.before.as_deref())
+                        .is_ok_and(|value| rules.legacy_claims_mode(&value))
+                })
+            });
+            for file in &mut files {
+                file.before = legacy_clean(
+                    &receipt.tool_id,
+                    &file.path,
+                    file.before.as_deref(),
+                    credential,
+                    owns_mode,
+                )?;
+            }
+        }
+        let record = Record {
+            version: 1,
+            rollback_checkpoint: recovery_rules(&receipt.tool_id)
+                .is_some_and(|rules| rules.keeps_rollback_checkpoint())
+                .then(|| RollbackCheckpoint {
+                    files: changes.to_vec(),
+                    credential: legacy.cloned(),
+                }),
+            receipt,
+            original_known: previous
+                .as_ref()
+                .map_or(legacy.is_none(), |p| p.original_known),
+            files,
+            pending: true,
+            previous: previous.map(Box::new),
+        };
+        self.save(&record)?;
+        Ok(record)
+    }
+
+    pub fn finish(&self, record: &mut Record) -> Result<()> {
+        let mut completed = record.clone();
+        completed.pending = false;
+        completed.previous = None;
+        completed.rollback_checkpoint = None;
+        self.save(&completed)?;
+        *record = completed;
+        Ok(())
+    }
+
+    pub fn abandon(&self, record: &Record) -> Result<()> {
+        if let Some(previous) = &record.previous {
+            self.save(previous)
+        } else {
+            self.remove(&record.receipt.tool_id)
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// 别的模块的测试用：临时目录里的一份日志，固定钥匙，不碰钥匙串。
+    pub fn at(root: PathBuf) -> Self {
+        Self {
+            root,
+            key: [42; 32],
+        }
+    }
+}
+
+/// Whether a new activation may take over the previous record's files.
+///
+/// The rule is "the same files", so that switching never silently abandons an
+/// original. DSH is the one tool whose file set legitimately moves between
+/// releases of the tool itself: this assistant used to write only
+/// `settings.yaml`, now writes the web profile's `cordis.patch.yml` as well,
+/// and DSH 0.2 renames `settings.yaml` away after importing it. So for DSH a
+/// file may be added, and one may be dropped only once it no longer exists,
+/// which means nothing of the user's is left in it to restore.
+fn same_file_set(tool: &str, previous: &[FileChange], next: &[FileChange]) -> Result<bool> {
+    let before = previous.iter().map(|f| &f.path).collect::<BTreeSet<_>>();
+    let after = next.iter().map(|f| &f.path).collect::<BTreeSet<_>>();
+    if before == after {
+        return Ok(true);
+    }
+    if !recovery_rules(tool).is_some_and(|rules| rules.file_set_may_move()) {
+        return Ok(false);
+    }
+    for dropped in before.difference(&after) {
+        if common::snapshot(dropped)
+            .map_err(|_| Failure::Io)?
+            .is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Write a break-glass file and narrow it, in that order.
+///
+/// The narrowing has to come *after*. On unix `atomic_write` copies the
+/// target's mode onto the replacement, so tightening first would also work; on
+/// Windows the renamed temporary brings its own security descriptor, inherited
+/// from the directory, and anything set on the old target is simply gone.
+fn write_protected(path: &Path, bytes: &[u8]) -> Result<()> {
+    common::atomic_write_bounded(path, bytes, MAX_BREAK_GLASS_FILE).map_err(|_| Failure::Io)?;
+    common::restrict_to_owner(path).map_err(|_| Failure::Io)
+}
+
+pub fn restore_files(record: &Record) -> Result<bool> {
+    restore_files_inner(record, false)
+}
+
+// Restoring an interrupted switch is not the user's explicit "disconnect and
+// restore original settings" action. Never remove the preceding good setup.
+pub fn restore_attempt(record: &Record) -> Result<bool> {
+    let checkpoint = record
+        .rollback_checkpoint
+        .as_ref()
+        .ok_or(Failure::Invalid)?;
+    let mut attempt = record.clone();
+    attempt.files = checkpoint.files.clone();
+    attempt.previous = None;
+    attempt.rollback_checkpoint = None;
+    attempt.pending = false;
+    restore_files_inner(&attempt, true)
+}
+
+fn restore_files_inner(record: &Record, require_owned_restored: bool) -> Result<bool> {
+    // Some tools' own writers (DSH: its Models page, the model picker,
+    // Desktop's startup) take locks; holding them from the first snapshot to
+    // the last write keeps a concurrent edit from landing in between.
+    let paths = record
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    let tool = record.receipt.tool_id.as_str();
+    let _locks = recovery_rules(tool)
+        .ok_or(Failure::Invalid)?
+        .lock_for_restore(&paths)
+        .map_err(|_| Failure::Changed)?;
+    // Plan every file before changing any. An invalid document must not cause
+    // half of an otherwise valid restoration to be applied.
+    let mut plan = Vec::new();
+    let mut preserved = false;
+    for file in &record.files {
+        let current = common::snapshot(&file.path).map_err(|_| Failure::Io)?;
+        let (mut desired, kept) = restore_bytes(tool, file, current.as_deref())?;
+        preserved |= kept;
+        // If a switch crashed before writing this file it may still contain
+        // the previous receipt, not the pending receipt.
+        if record.pending {
+            if let Some(previous) = record
+                .previous
+                .as_ref()
+                .and_then(|p| p.files.iter().find(|f| f.path == file.path))
+            {
+                let (previous_desired, kept) = restore_bytes(tool, previous, desired.as_deref())?;
+                desired = previous_desired;
+                preserved |= kept;
+            }
+        }
+        if require_owned_restored
+            && !owned_values_restored(
+                file.before
+                    .as_deref()
+                    .map(|bytes| document(&file.path, Some(bytes)))
+                    .transpose()?
+                    .as_ref(),
+                Some(&document(&file.path, Some(&file.after))?),
+                desired
+                    .as_deref()
+                    .map(|bytes| document(&file.path, Some(bytes)))
+                    .transpose()?
+                    .as_ref(),
+            )
+        {
+            return Err(Failure::Changed);
+        }
+        plan.push((file.path.clone(), current, desired));
+    }
+    for (path, current, desired) in plan {
+        if common::snapshot(&path).map_err(|_| Failure::Io)? != current {
+            return Err(Failure::Changed);
+        }
+        common::restore(&path, desired.as_deref()).map_err(|_| Failure::Io)?;
+        if common::snapshot(&path).map_err(|_| Failure::Io)? != desired {
+            return Err(Failure::Io);
+        }
+    }
+    Ok(preserved)
+}
+
+/// 文件是不是还是接入时写下的那样。一字不差当然算；Cline、Hermes、OpenClaw、ZCode
+/// 的设置文件它们自己和用户平时都会改，看的是我们写的那一块还在不在、还是不是
+/// 那个样子，别处动了不算。
+pub fn configuration_matches(record: &Record) -> bool {
+    record.files.iter().all(|file| {
+        let Some(current) = common::snapshot(&file.path).ok().flatten() else {
+            return false;
+        };
+        current == file.after
+            || still_ours(&record.receipt.tool_id, &file.path, &file.after, &current)
+    })
+}
+
+/// 引擎不认识任何一个应用：谁家的文件、怎么算还是我们的，问适配器（见 `tool_adapters::recovery`）。
+fn recovery_rules(tool: &str) -> Option<&'static dyn ToolRecovery> {
+    ToolId::from_slug(tool).map(recovery::rules)
+}
+
+fn still_ours(tool: &str, path: &Path, ours: &[u8], now: &[u8]) -> bool {
+    recovery_rules(tool)
+        .and_then(|rules| rules.still_ours(path, ours, now))
+        .unwrap_or(false)
+}
+
+/// Detects receipts whose endpoint architecture changed across releases.
+/// Retired Codex/Pi/DSH loopbacks move to direct relay access; previous direct
+/// Claude Code receipts move to the compatibility pass-through that normalizes
+/// native picker markers. Byte-identical stale settings must still be re-applied.
+///
+/// Each tool says which old shapes are its own (`ToolRecovery::outdated_gateway`):
+/// they pass `configuration_matches` (the live file is exactly what the old
+/// release wrote) yet fail today's `validate_settings`, so the list said
+/// "connected" and "open" answered `settings_changed` with no way out.
+///
+/// Reporting is all this does. The user's files are never rewritten here.
+pub fn requires_gateway_migration(tool: &str, record: &Record) -> bool {
+    recovery_rules(tool).is_some_and(|rules| rules.outdated_gateway(&record.files))
+}
+
+/// A legacy cleanup never invents previous models, credentials or providers.
+/// Only exact adapter-owned YesChoy identities are eligible for removal.
+pub fn legacy_clean(
+    tool: &str,
+    path: &Path,
+    bytes: Option<&[u8]>,
+    credential: &ToolCredential,
+    owns_mode: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let tool = ToolId::from_slug(tool).ok_or(Failure::Invalid)?;
+    let rules = recovery::rules(tool);
+    if let Some(stripped) = rules.without_imported_copy(path, bytes) {
+        return stripped.map(Some).map_err(|_| Failure::Invalid);
+    }
+    let mut value = document(path, Some(bytes))?;
+    let original = value.clone();
+    let legacy = Legacy {
+        tool,
+        path,
+        credential,
+        origin_v1: crate::provider_presets::openai_base(&credential.origin),
+        owns_mode,
+    };
+    match rules
+        .legacy_clean(&legacy, &mut value)
+        .map_err(|_| Failure::Invalid)?
+    {
+        LegacyOutcome::Keep => return Ok(Some(bytes.to_vec())),
+        LegacyOutcome::Remove => return Ok(None),
+        LegacyOutcome::Edited => {}
+    }
+    if value == original {
+        Ok(Some(bytes.to_vec()))
+    } else {
+        serialize(path, Some(bytes), &value).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    struct Fixture(Store);
+    impl Fixture {
+        fn new() -> Self {
+            Self(Store {
+                root: common::temporary_working_directory("recovery-test").unwrap(),
+                key: [42; 32],
+            })
+        }
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.root.join(name)
+        }
+        fn change(&self, name: &str, before: Option<&[u8]>, after: &[u8]) -> FileChange {
+            common::FileTransaction::stage_with_snapshot(
+                self.path(name),
+                before.map(Vec::from),
+                after.to_vec(),
+            )
+            .unwrap()
+            .changes()[0]
+                .clone()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0.root);
+        }
+    }
+    fn receipt(tool: &str) -> Receipt {
+        Receipt {
+            tool_id: tool.into(),
+            model_id: "model-new".into(),
+            line_id: "mainland_optimized".into(),
+            billing_group: "default".into(),
+            updated_at_epoch_ms: 1,
+            requires_background: false,
+        }
+    }
+    fn credential() -> ToolCredential {
+        ToolCredential {
+            pasted_key: false,
+            api_key: "synthetic-never-a-real-key".into(),
+            origin: "https://yeschoy.com".into(),
+            model_id: "model-new".into(),
+            local_gateway_token: None,
+            codex_transport: None,
+            claude_transport: None,
+            models: vec![],
+        }
+    }
+    fn merged(tool: &str, file: &FileChange, now: Value) -> (Value, bool) {
+        let (bytes, kept) =
+            restore_bytes(tool, file, Some(&serde_json::to_vec(&now).unwrap())).unwrap();
+        (document(&file.path, bytes.as_deref()).unwrap(), kept)
+    }
+
+    #[test]
+    fn a_dsh_profile_patch_we_created_is_removed_but_the_users_rows_stay() {
+        let fixture = Fixture::new();
+        let patch = "profiles/web/cordis.patch.yml";
+        std::fs::create_dir_all(fixture.path("profiles/web")).unwrap();
+        let after = b"- id: llm-pi-ai\n  config:\n    providers:\n      yeschoy: {baseURL: https://yeschoy.com/v1}\n- id: agent-default-model\n  config: {provider: yeschoy, model: m}\n";
+        let file = fixture.change(patch, None, after);
+        // Unchanged since we wrote it: the file goes, as it never existed.
+        assert_eq!(
+            restore_bytes("dsh_web", &file, Some(after)).unwrap(),
+            (None, false)
+        );
+        // DSH rewrote it (same values, its own formatting) and the user added
+        // a provider plus a row of their own.
+        let now = b"- id: llm-pi-ai\n  config:\n    providers:\n      yeschoy:\n        baseURL: https://yeschoy.com/v1\n      local:\n        baseURL: http://127.0.0.1:11434/v1\n- id: agent-default-model\n  config:\n    provider: yeschoy\n    model: m\n- id: ui-settings\n  config: {theme: dark}\n";
+        let (bytes, preserved) = restore_bytes("dsh_web", &file, Some(now)).unwrap();
+        assert!(!preserved);
+        let rows = document(&file.path, bytes.as_deref()).unwrap();
+        assert_eq!(
+            rows,
+            json!([
+                {"id": "llm-pi-ai", "config": {"providers": {"local": {"baseURL": "http://127.0.0.1:11434/v1"}}}},
+                {"id": "ui-settings", "config": {"theme": "dark"}}
+            ])
+        );
+    }
+
+    #[test]
+    fn a_patch_dsh_filled_from_our_old_settings_is_not_taken_as_the_users() {
+        let fixture = Fixture::new();
+        std::fs::create_dir_all(fixture.path("profiles/web")).unwrap();
+        let store = &fixture.0;
+        // A journaled 0.1 connection: only settings.yaml was ours.
+        let settings = fixture.change("settings.yaml", None, b"a: 1\n");
+        let mut record = store.begin(receipt("dsh_web"), &[settings], None).unwrap();
+        store.finish(&mut record).unwrap();
+        // DSH 0.2 imported it into the web patch and renamed the source.
+        let imported = b"- id: llm-pi-ai\n  config:\n    providers:\n      local: {baseURL: x}\n      yeschoy: {apiKeyEnv: YESCHOY_DSH_API_KEY, baseURL: 'https://yeschoy.com/v1'}\n- id: agent-default-model\n  config: {provider: yeschoy, model: m}\n";
+        let patch = fixture.change("profiles/web/cordis.patch.yml", Some(imported), imported);
+        let record = store.begin(receipt("dsh_web"), &[patch], None).unwrap();
+        let baseline = document(&record.files[0].path, record.files[0].before.as_deref()).unwrap();
+        assert_eq!(
+            baseline,
+            json!([{"id": "llm-pi-ai", "config": {"providers": {"local": {"baseURL": "x"}}}}])
+        );
+    }
+
+    #[test]
+    fn legacy_dsh_cleanup_covers_the_patch_dsh_imported_into() {
+        let fixture = Fixture::new();
+        let path = fixture.path("profiles/web/cordis.patch.yml");
+        let imported = b"- id: agent-default-model\n  config: {provider: yeschoy, model: m}\n";
+        let cleaned = legacy_clean("dsh_web", &path, Some(imported), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(document(&path, Some(&cleaned)).unwrap(), json!([]));
+    }
+
+    #[test]
+    fn dsh_may_gain_the_profile_patch_and_lose_a_settings_file_dsh_renamed() {
+        let fixture = Fixture::new();
+        let settings = fixture.change("settings.yaml", None, b"a: 1\n");
+        let patch = fixture.change("cordis.patch.yml", None, b"[]\n");
+        let previous = vec![settings.clone()];
+        // Added: allowed for DSH only.
+        let grown = vec![settings.clone(), patch.clone()];
+        assert!(same_file_set("dsh_web", &previous, &grown).unwrap());
+        assert!(!same_file_set("pi", &previous, &grown).unwrap());
+        // Dropped while it still exists: the user's content would be abandoned.
+        std::fs::write(fixture.path("settings.yaml"), b"a: 1\n").unwrap();
+        assert!(!same_file_set("dsh_web", &previous, std::slice::from_ref(&patch)).unwrap());
+        // Dropped after DSH 0.2 renamed it away: nothing left to restore.
+        std::fs::remove_file(fixture.path("settings.yaml")).unwrap();
+        assert!(same_file_set("dsh_web", &previous, std::slice::from_ref(&patch)).unwrap());
+        assert!(!same_file_set("pi", &previous, std::slice::from_ref(&patch)).unwrap());
+    }
+
+    #[test]
+    fn a_lost_keyring_still_leaves_the_originals_on_disk() {
+        // The sealed journal is the only copy of the user's original config —
+        // the real files already hold our values by the time it is written. If
+        // the keyring entry disappears (reset login keychain, cleared Windows
+        // credential store) nothing can decrypt it, so there is also a plain,
+        // owner-only copy and a note telling the user what to do with it.
+        let fixture = Fixture::new();
+        let existing = fixture.change("settings.json", Some(b"original-content"), b"ours");
+        let created = fixture.change("added.json", None, b"ours-too");
+        fixture
+            .0
+            .begin(
+                receipt("claude_code"),
+                &[existing.clone(), created.clone()],
+                None,
+            )
+            .unwrap();
+
+        let plain = fixture.0.root.join("original").join("claude_code");
+        assert_eq!(std::fs::read(plain.join("0")).unwrap(), b"original-content");
+        assert!(
+            !plain.join("1").exists(),
+            "a file that did not exist before activation has no copy to keep"
+        );
+        assert!(plain.join("如何手动恢复.txt").exists());
+
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(plain.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["tool"], "claude_code");
+        assert_eq!(manifest["files"][0]["copy"], "0");
+        assert_eq!(
+            manifest["files"][0]["restoreTo"],
+            existing.path.to_string_lossy().as_ref()
+        );
+        assert_eq!(manifest["files"][0]["existedBeforeActivation"], true);
+        // The instruction for the second file is "delete it", not "restore it".
+        assert_eq!(manifest["files"][1]["existedBeforeActivation"], false);
+        assert_eq!(
+            manifest["files"][1]["restoreTo"],
+            created.path.to_string_lossy().as_ref()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // These hold the user's own configuration, which may carry their own
+            // credentials. Nobody else on the machine gets to read them.
+            assert_eq!(
+                std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            for name in ["0", "manifest.json", "如何手动恢复.txt"] {
+                assert_eq!(
+                    std::fs::metadata(plain.join(name))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o777,
+                    0o600,
+                    "{name}"
+                );
+            }
+        }
+
+        // Once the baseline is discarded the copy would only mislead.
+        fixture.0.remove("claude_code").unwrap();
+        assert!(!plain.exists());
+    }
+    #[test]
+    fn legacy_lock_only_store_does_not_require_recovery_key() {
+        let f = Fixture::new();
+        let root = f.path("legacy");
+        assert_eq!(recovery_store_is_uninitialized(&root), Ok(true));
+        assert!(!root.exists());
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(recovery_store_is_uninitialized(&root), Ok(true));
+        let _guard = operation_lock_at(&root).unwrap();
+        assert_eq!(recovery_store_is_uninitialized(&root), Ok(true));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        assert!(root.join("operation.lock").is_file());
+    }
+
+    #[test]
+    fn missing_recovery_key_never_discards_existing_or_unknown_material() {
+        for name in ["pi.sealed", "pi.sealed.tmp", "unexpected.json"] {
+            let f = Fixture::new();
+            let bytes = b"synthetic-existing-recovery-material";
+            std::fs::write(f.path(name), bytes).unwrap();
+            assert_eq!(recovery_store_is_uninitialized(&f.0.root), Ok(false));
+            assert_eq!(std::fs::read(f.path(name)).unwrap(), bytes);
+        }
+        let f = Fixture::new();
+        std::fs::create_dir(f.path("unexpected-directory")).unwrap();
+        assert_eq!(recovery_store_is_uninitialized(&f.0.root), Ok(false));
+        let f = Fixture::new();
+        std::fs::create_dir(f.path("operation.lock")).unwrap();
+        assert_eq!(
+            recovery_store_is_uninitialized(&f.0.root),
+            Err(Failure::Storage)
+        );
+    }
+
+    #[test]
+    fn missing_recovery_key_requires_a_bounded_regular_operation_lock() {
+        let f = Fixture::new();
+        let lock = f.path("operation.lock");
+        std::fs::write(&lock, [0u8; 64]).unwrap();
+        assert_eq!(recovery_store_is_uninitialized(&f.0.root), Ok(true));
+        let oversized = [0u8; 65];
+        std::fs::write(&lock, oversized).unwrap();
+        assert_eq!(
+            recovery_store_is_uninitialized(&f.0.root),
+            Err(Failure::Storage)
+        );
+        assert_eq!(std::fs::read(lock).unwrap(), oversized);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_recovery_key_rejects_symlinked_store_and_lock() {
+        let f = Fixture::new();
+        let target = f.path("real");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, f.path("linked")).unwrap();
+        assert_eq!(
+            recovery_store_is_uninitialized(&f.path("linked")),
+            Err(Failure::Storage)
+        );
+        let bytes = b"synthetic-untouched-target";
+        std::fs::write(f.path("target"), bytes).unwrap();
+        std::os::unix::fs::symlink(f.path("target"), target.join("operation.lock")).unwrap();
+        assert_eq!(
+            recovery_store_is_uninitialized(&target),
+            Err(Failure::Storage)
+        );
+        assert_eq!(std::fs::read(f.path("target")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn claude_code_direct_receipts_require_the_new_compatibility_endpoint() {
+        for (origin, expected) in [
+            ("https://yeschoy.com", true),
+            ("https://api.yeschoy.com", true),
+            ("http://127.0.0.1:15728/claude-code", false),
+        ] {
+            let fixture = Fixture::new();
+            let after = serde_json::to_vec(&json!({
+                "env":{"ANTHROPIC_BASE_URL":origin}
+            }))
+            .unwrap();
+            let file = fixture.change("settings.json", None, &after);
+            let record = fixture
+                .0
+                .begin(receipt("claude_code"), &[file], None)
+                .unwrap();
+            assert_eq!(
+                requires_gateway_migration("claude_code", &record),
+                expected,
+                "{origin}"
+            );
+        }
+    }
+
+    /// 0.4.23 的 Codex 回执把 `base_url` 直接写成中转地址；0.4.24 要求经过本地
+    /// 桥。文件和回执一字不差（`configuration_matches` 为真），今天的校验却过
+    /// 不了 —— 列表显示「已连接」，「打开」回 `settings_changed`，用户没有出路。
+    /// 这里只负责把它报成「需要重新接入」，不改用户的文件。
+    #[test]
+    fn a_0423_codex_receipt_pointing_straight_at_the_relay_needs_reconnecting() {
+        for (base_url, expected) in [
+            ("https://yeschoy.com/v1", true),
+            ("https://api.yeschoy.com/v1", true),
+            (crate::tool_adapters::codex_desktop::PROXY_BASE, false),
+            ("https://api.deepseek.com", false),
+        ] {
+            let fixture = Fixture::new();
+            let after = format!(
+                "model_provider = \"yeschoy\"\nmodel = \"kimi-k3\"\n\n\
+                 [model_providers.yeschoy]\nname = \"yeschoy\"\n\
+                 base_url = \"{base_url}\"\nwire_api = \"responses\"\n"
+            );
+            let file = fixture.change("config.toml", None, after.as_bytes());
+            let record = fixture
+                .0
+                .begin(receipt("codex_desktop"), &[file], None)
+                .unwrap();
+            assert_eq!(
+                requires_gateway_migration("codex_desktop", &record),
+                expected,
+                "{base_url}"
+            );
+        }
+        // 只看 `model_provider` 指向的那个 provider，和桥的恢复判定同一口径：
+        // 别的 provider 里留着一条旧地址，说明不了当前生效的连接怎么走。
+        let fixture = Fixture::new();
+        let after = "model_provider = \"openai\"\n\n\
+                     [model_providers.yeschoy]\nbase_url = \"https://yeschoy.com/v1\"\n";
+        let file = fixture.change("config.toml", None, after.as_bytes());
+        let record = fixture
+            .0
+            .begin(receipt("codex_desktop"), &[file], None)
+            .unwrap();
+        assert!(!requires_gateway_migration("codex_desktop", &record));
+    }
+
+    /// 同一类问题的 Claude Desktop 版：旧版铸的 `anthropic/claude-router-<hex>`
+    /// 别名还留在回执里，而回读用新的 `claude_gateway_route_id` 重算路由。
+    #[test]
+    fn a_claude_desktop_profile_still_carrying_the_old_alias_needs_reconnecting() {
+        let legacy = yeschoy_catalog::tool_model_profile::legacy_claude_gateway_route_id("kimi-k3");
+        let current = yeschoy_catalog::tool_model_profile::claude_gateway_route_id("kimi-k3");
+        for (route, expected) in [(legacy.as_str(), true), (current.as_str(), false)] {
+            let fixture = Fixture::new();
+            let after = serde_json::to_vec(&json!({
+                "inferenceProvider": "gateway",
+                "inferenceModels": [{"name": route, "labelOverride": "kimi-k3", "supports1m": false}]
+            }))
+            .unwrap();
+            let file = fixture.change("profile.json", None, &after);
+            let record = fixture
+                .0
+                .begin(receipt("claude_desktop"), &[file], None)
+                .unwrap();
+            assert_eq!(
+                requires_gateway_migration("claude_desktop", &record),
+                expected,
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
+    fn encrypted_baseline_authenticates_tool_key_and_bytes() {
+        let f = Fixture::new();
+        let file = f.change(
+            "settings.json",
+            Some(br#"{"secret":"synthetic-original-secret"}"#),
+            br#"{"model":"new"}"#,
+        );
+        let record = f.0.begin(receipt("pi"), &[file], None).unwrap();
+        let bytes = std::fs::read(f.0.path("pi").unwrap()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-original-secret"));
+        assert!(decode(&[41; 32], "pi", &bytes).is_err());
+        assert!(decode(&f.0.key, "dsh_web", &bytes).is_err());
+        let mut changed = bytes;
+        *changed.last_mut().unwrap() ^= 1;
+        assert!(decode(&f.0.key, "pi", &changed).is_err());
+        assert!(f.0.load("pi").unwrap().unwrap().pending);
+        f.0.abandon(&record).unwrap();
+        assert!(f.0.load("pi").unwrap().is_none());
+    }
+    #[test]
+    fn workbuddy_restore_removes_hot_reloaded_owned_models_and_available_ids() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.path(".workbuddy")).unwrap();
+        let before = json!({
+            "models": [{"id": "other", "vendor": "Other"}],
+            "availableModels": ["other"],
+            "future": {"keep": true}
+        });
+        let after = json!({
+            "models": [
+                {"id": "other", "vendor": "Other"},
+                {
+                    "id": "gpt-6-astra",
+                    "name": "Astra",
+                    "vendor": "野菜API",
+                    "url": "https://yeschoy.com/v1/chat/completions",
+                    "apiKey": "synthetic-workbuddy-key",
+                    "useCustomProtocol": true
+                }
+            ],
+            "availableModels": ["other", "gpt-6-astra"],
+            "future": {"keep": true}
+        });
+        let file = f.change(
+            ".workbuddy/models.json",
+            Some(serde_json::to_vec(&before).unwrap().as_slice()),
+            &serde_json::to_vec(&after).unwrap(),
+        );
+        let now = json!({
+            "models": [
+                {"id": "other", "vendor": "Other"},
+                {
+                    "id": "gpt-6-astra",
+                    "name": "Astra",
+                    "vendor": "野菜API",
+                    "url": "https://yeschoy.com/v1/chat/completions",
+                    "apiKey": "synthetic-workbuddy-key",
+                    "useCustomProtocol": true,
+                    "temperature": 0.2
+                }
+            ],
+            "availableModels": ["other", "gpt-6-astra", "wb-extra"],
+            "future": {"keep": true}
+        });
+        let (restored, _) = merged("workbuddy", &file, now);
+        assert_eq!(
+            restored["models"],
+            json!([{"id": "other", "vendor": "Other"}])
+        );
+        assert_eq!(restored["availableModels"], json!(["other", "wb-extra"]));
+        assert_eq!(restored["future"]["keep"], true);
+        assert!(restored["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model.get("apiKey").is_none()));
+    }
+
+    #[test]
+    fn workbuddy_first_array_restore_removes_owned_keys_and_preserves_user_models() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.path(".workbuddy")).unwrap();
+        let owned = json!({
+            "id": "gpt-6-astra",
+            "name": "Astra",
+            "vendor": "野菜API",
+            "url": "https://yeschoy.com/v1/chat/completions",
+            "apiKey": "synthetic-workbuddy-key",
+            "useCustomProtocol": true
+        });
+        let after = serde_json::to_vec(&json!([owned])).unwrap();
+        let file = f.change(".workbuddy/models.json", None, &after);
+
+        let current_with_user_model = json!([
+            {
+                "id": "gpt-6-astra",
+                "name": "Astra",
+                "vendor": "野菜API",
+                "url": "https://yeschoy.com/v1/chat/completions",
+                "apiKey": "synthetic-workbuddy-key",
+                "useCustomProtocol": true,
+                "temperature": 0.2
+            },
+            {"id": "user-model", "vendor": "Other", "apiKey": "user-owned"}
+        ]);
+        let (restored, preserved) = merged("workbuddy", &file, current_with_user_model);
+        assert!(preserved);
+        assert_eq!(
+            restored,
+            json!([{"id": "user-model", "vendor": "Other", "apiKey": "user-owned"}])
+        );
+
+        let current_with_only_hot_reload = serde_json::to_vec(&json!([{
+            "id": "gpt-6-astra",
+            "name": "Astra",
+            "vendor": "野菜API",
+            "url": "https://yeschoy.com/v1/chat/completions",
+            "apiKey": "synthetic-workbuddy-key",
+            "useCustomProtocol": true,
+            "temperature": 0.2
+        }]))
+        .unwrap();
+        let (restored, preserved) =
+            restore_bytes("workbuddy", &file, Some(&current_with_only_hot_reload)).unwrap();
+        assert!(
+            restored.is_none(),
+            "the first-use catalog should be removed"
+        );
+        assert!(!preserved);
+    }
+
+    #[test]
+    fn cursorpp_restore_takes_out_our_provider_and_keeps_what_the_user_added() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.path(".ccursor")).unwrap();
+        let mine = json!({"id": "mine", "name": "Mine", "type": "anthropic", "models": []});
+        let ours = json!({
+            "id": "yeschoy",
+            "name": "野菜API",
+            "type": "openai-chat",
+            "baseUrl": "https://yeschoy.com/v1",
+            "auth": {"kind": "apiKey", "value": "synthetic-cursorpp-key"},
+            "models": [{"id": "glm-5.3-flash", "apiModel": "glm-5.3-flash"}]
+        });
+        let before =
+            serde_json::to_vec(&json!({"$schemaVersion": 1, "providers": [mine]})).unwrap();
+        let after =
+            serde_json::to_vec(&json!({"$schemaVersion": 1, "providers": [ours, mine]})).unwrap();
+        let file = f.change(".ccursor/providers.json", Some(&before), &after);
+        let later = json!({"id": "later", "name": "Later", "type": "gemini", "models": []});
+        let (restored, preserved) = merged(
+            "cursorpp",
+            &file,
+            json!({"$schemaVersion": 1, "providers": [ours, mine, later]}),
+        );
+        assert!(preserved);
+        assert_eq!(
+            restored,
+            json!({"$schemaVersion": 1, "providers": [mine, later]})
+        );
+
+        let first = f.change(".ccursor/providers.json", None, &after);
+        let (restored, _) = restore_bytes("cursorpp", &first, Some(&after)).unwrap();
+        assert!(restored.is_none(), "a file we created goes away again");
+    }
+
+    #[test]
+    fn workbuddy_first_array_restore_removes_a_catalog_only_reformatted_by_workbuddy() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.path(".workbuddy")).unwrap();
+        let catalog = json!([{
+            "id": "glm-5.3",
+            "name": "YesChoy",
+            "vendor": "野菜API",
+            "url": "https://yeschoy.com/v1/chat/completions",
+            "apiKey": "synthetic-workbuddy-key",
+            "useCustomProtocol": true
+        }]);
+        let mut after = serde_json::to_vec_pretty(&catalog).unwrap();
+        after.push(b'\n');
+        let file = f.change(".workbuddy/models.json", None, &after);
+        let rewritten = &after[..after.len() - 1];
+        let (restored, preserved) = restore_bytes("workbuddy", &file, Some(rewritten)).unwrap();
+        assert!(
+            restored.is_none(),
+            "the first-use catalog should be removed"
+        );
+        assert!(!preserved);
+    }
+
+    /// Cline 每跑一次就把它在用的那一项的 `updatedAt` 改掉。改回原样时这不算
+    /// 用户的改动：原来没有文件就删掉文件，原来有就一字不差地还回去。
+    #[test]
+    fn cline_restore_ignores_the_timestamp_cline_itself_rewrites() {
+        use crate::tool_adapters::cline;
+        let f = Fixture::new();
+        let name = ".cline/data/settings/providers.json";
+        let token = format!("ycg-{}", "a".repeat(64));
+        let touch = |bytes: &[u8]| {
+            let mut value: Value = serde_json::from_slice(bytes).unwrap();
+            value["providers"][cline::PROVIDER_ID]["updatedAt"] = "2030-01-01T00:00:00.000Z".into();
+            serde_json::to_vec_pretty(&value).unwrap()
+        };
+
+        let after = cline::render(None, "glm-5.3", &token, "2026-01-02T03:04:05.678Z").unwrap();
+        let file = f.change(name, None, &after);
+        assert_eq!(
+            restore_bytes("cline", &file, Some(&touch(&after))).unwrap(),
+            (None, false)
+        );
+
+        let original = br#"{"version":1,"lastUsedProvider":"anthropic","modes":{},"providers":{"anthropic":{"settings":{"provider":"anthropic"},"updatedAt":"2026-01-01T00:00:00.000Z","tokenSource":"manual"}}}"#;
+        let after = cline::render(
+            Some(original),
+            "glm-5.3",
+            &token,
+            "2026-01-02T03:04:05.678Z",
+        )
+        .unwrap();
+        let file = f.change(name, Some(original), &after);
+        let (restored, kept) = restore_bytes("cline", &file, Some(&touch(&after))).unwrap();
+        assert!(!kept);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&restored.unwrap()).unwrap(),
+            serde_json::from_slice::<Value>(original).unwrap()
+        );
+
+        // 用户后来在 Cline 里换了别家：选中的那家是他的决定，留着；我们那一项拿走。
+        let mut switched: Value = serde_json::from_slice(&touch(&after)).unwrap();
+        switched["lastUsedProvider"] = "cline".into();
+        let (value, kept) = merged("cline", &file, switched);
+        assert!(kept);
+        assert_eq!(value["lastUsedProvider"], "cline");
+        assert!(value["providers"][cline::PROVIDER_ID].is_null());
+        assert!(value["providers"]["anthropic"].is_object());
+    }
+
+    /// 第一次接入时 Cline 还没有设置文件，整个 `providers` 都是我们建的。
+    /// 用户之后自己在 Cline 里加的别家不是我们的：改回原样只拿走我们那一项，
+    /// 留下的文件还得是 Cline 认的样子（它要 `version` 和 `providers`）。
+    #[test]
+    fn cline_restore_keeps_providers_the_user_added_after_a_first_time_connection() {
+        use crate::tool_adapters::cline;
+        let f = Fixture::new();
+        let token = format!("ycg-{}", "a".repeat(64));
+        let after = cline::render(None, "glm-5.3", &token, "2026-01-02T03:04:05.678Z").unwrap();
+        let file = f.change(".cline/data/settings/providers.json", None, &after);
+        let theirs = serde_json::json!({
+            "settings": {"provider": "anthropic", "apiKey": "sk-ant-theirs"},
+            "updatedAt": "2026-02-01T00:00:00.000Z",
+            "tokenSource": "manual",
+        });
+
+        let mut added: Value = serde_json::from_slice(&after).unwrap();
+        added["providers"]["anthropic"] = theirs.clone();
+        let (value, kept) = merged("cline", &file, added.clone());
+        assert!(kept);
+        assert_eq!(
+            value,
+            serde_json::json!({"version": 1, "providers": {"anthropic": theirs}})
+        );
+
+        // 加了别家，还把选中的换成了它：选中的那家也留着。
+        added["lastUsedProvider"] = "anthropic".into();
+        let (value, kept) = merged("cline", &file, added);
+        assert!(kept);
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "version": 1,
+                "lastUsedProvider": "anthropic",
+                "providers": {"anthropic": theirs},
+            })
+        );
+    }
+
+    /// Hermes 的 `config.yaml` 带注释。接入之后用户又改了别处：改回原样只把
+    /// `model:` 那一块换回去，注释和后来的改动都留着（通用的那条路会整份重排）。
+    #[test]
+    fn hermes_restore_keeps_comments_and_later_edits() {
+        use crate::tool_adapters::hermes;
+        let f = Fixture::new();
+        let token = format!("ycg-{}", "a".repeat(64));
+        let original = "# 我的设置\nmodel:\n  provider: openrouter   # 原来用这家\n  default: x\n\nterminal:\n  backend: local\n";
+        let after = hermes::render(Some(original.as_bytes()), "glm-5.3", &token).unwrap();
+        let file = f.change(".hermes/config.yaml", Some(original.as_bytes()), &after);
+
+        // 没人动过：一字不差地还回去。
+        assert_eq!(
+            restore_bytes("hermes", &file, Some(&after)).unwrap(),
+            (Some(original.as_bytes().to_vec()), false)
+        );
+
+        let later = String::from_utf8(after.clone())
+            .unwrap()
+            .replace("backend: local", "backend: docker   # 后来换的");
+        let (bytes, kept) = restore_bytes("hermes", &file, Some(later.as_bytes())).unwrap();
+        assert!(kept, "别处后来的改动留下了，要说出来");
+        assert_eq!(
+            String::from_utf8(bytes.unwrap()).unwrap(),
+            original.replace("backend: local", "backend: docker   # 后来换的")
+        );
+
+        // 只是 Hermes 把我们那一块重排了、别处没动：还回去的就是原样，不说留了改动。
+        let reordered = String::from_utf8(after.clone())
+            .unwrap()
+            .replace("  provider: custom\n", "")
+            .replace("model:\n", "model:\n  provider: custom\n");
+        let (bytes, kept) = restore_bytes("hermes", &file, Some(reordered.as_bytes())).unwrap();
+        assert!(!kept);
+        assert_eq!(String::from_utf8(bytes.unwrap()).unwrap(), original);
+
+        // 用户后来在 Hermes 里换了别家：那是他的决定，整份不动。
+        let switched = "model:\n  provider: anthropic\n  default: y\n";
+        assert_eq!(
+            restore_bytes("hermes", &file, Some(switched.as_bytes())).unwrap(),
+            (Some(switched.as_bytes().to_vec()), true)
+        );
+    }
+
+    /// 接好之后，这三个应用自己和用户平时都会改设置文件。我们写的那一块还在、
+    /// 还是那个样子，就还是「接好了」；那一块被换掉才算「被改过」。
+    #[test]
+    fn a_connection_survives_edits_that_leave_our_part_alone() {
+        use crate::tool_adapters::{cline, hermes, openclaw};
+        let f = Fixture::new();
+        let token = format!("ycg-{}", "a".repeat(64));
+        let matches = |tool: &str, file: &FileChange, current: &[u8]| {
+            common::atomic_write(&file.path, current).unwrap();
+            configuration_matches(&Record {
+                version: 1,
+                receipt: receipt(tool),
+                original_known: true,
+                files: vec![file.clone()],
+                pending: false,
+                previous: None,
+                rollback_checkpoint: None,
+            })
+        };
+
+        let after = cline::render(None, "glm-5.3", &token, "2026-01-02T03:04:05.678Z").unwrap();
+        let file = f.change(".cline/data/settings/providers.json", None, &after);
+        assert!(matches("cline", &file, &after));
+        let mut value: Value = serde_json::from_slice(&after).unwrap();
+        value["providers"][cline::PROVIDER_ID]["updatedAt"] = "2030-01-01T00:00:00.000Z".into();
+        value["providers"]["anthropic"] = json!({"settings": {"apiKey": "sk-user"}});
+        assert!(matches(
+            "cline",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
+        value["lastUsedProvider"] = "anthropic".into();
+        assert!(!matches(
+            "cline",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
+        value["lastUsedProvider"] = cline::PROVIDER_ID.into();
+        // `updatedAt`、`tokenSource` 少一个，Cline 就把这一项整个丢掉。
+        for field in ["updatedAt", "tokenSource"] {
+            let mut broken = value.clone();
+            broken["providers"][cline::PROVIDER_ID]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(!matches(
+                "cline",
+                &file,
+                &serde_json::to_vec(&broken).unwrap()
+            ));
+        }
+        value["providers"][cline::PROVIDER_ID]["settings"]["model"] = "other".into();
+        assert!(!matches(
+            "cline",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
+
+        let original = "# 我的设置\nmodel:\n  provider: openrouter\n  default: x\n\nterminal:\n  backend: local\n";
+        let after = hermes::render(Some(original.as_bytes()), "glm-5.3", &token).unwrap();
+        let file = f.change(".hermes/config.yaml", Some(original.as_bytes()), &after);
+        let text = String::from_utf8(after.clone()).unwrap();
+        assert!(matches(
+            "hermes",
+            &file,
+            text.replace("backend: local", "backend: docker").as_bytes()
+        ));
+        assert!(!matches(
+            "hermes",
+            &file,
+            text.replace("glm-5.3", "something-else").as_bytes()
+        ));
+        assert!(!matches("hermes", &file, original.as_bytes()));
+
+        let models = ["glm-5.3".to_owned(), "kimi-k3".to_owned()];
+        let after = openclaw::render(None, "glm-5.3", &models, &token).unwrap();
+        let file = f.change(".openclaw/openclaw.json", None, &after);
+        let mut value: Value = serde_json::from_slice(&after).unwrap();
+        value["meta"] = json!({"lastTouchedAt": "2030-01-01T00:00:00.000Z"});
+        value["channels"] = json!({"telegram": {"enabled": true}});
+        assert!(matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
+        let mut switched = value.clone();
+        switched["agents"]["defaults"]["model"] = json!({"primary": "yeschoy/kimi-k3"});
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&switched).unwrap()
+        ));
+        let mut blocked = value.clone();
+        blocked["agents"]["defaults"]["modelPolicy"] = json!({"allow": ["openai/*"]});
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&blocked).unwrap()
+        ));
+        // 白名单改成从别的文件拼进来：看不到里面，不说还接着。
+        blocked["agents"]["defaults"]["modelPolicy"] = json!({"$include": "./policy.json5"});
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&blocked).unwrap()
+        ));
+        value["models"]["providers"][openclaw::PROVIDER_ID]["baseUrl"] =
+            "https://elsewhere.example/v1".into();
+        assert!(!matches(
+            "openclaw",
+            &file,
+            &serde_json::to_vec(&value).unwrap()
+        ));
+
+        // 别的应用还是一字不差才算。
+        let file = f.change("desktop.json", None, br#"{"model":"a"}"#);
+        assert!(matches("openclaw", &file, br#"{"model":"a"}"#));
+        assert!(!matches("openclaw", &file, br#"{"model":"a","x":1}"#));
+    }
+
+    /// OpenClaw：没人动过就一字不差还回去（注释也在）；之后动过的，只把我们
+    /// 改的那几处改回去。
+    #[test]
+    fn openclaw_restore_puts_back_only_what_we_changed() {
+        use crate::tool_adapters::openclaw;
+        let f = Fixture::new();
+        let token = format!("ycg-{}", "a".repeat(64));
+        let models = ["glm-5.3".to_owned(), "kimi-k3".to_owned()];
+        let original = br#"{
+  // my settings
+  gateway: { port: 18789 },
+  models: { providers: { mine: { baseUrl: "http://127.0.0.1:11434/v1", models: [] } } },
+  agents: { defaults: { model: { primary: "mine/old", fallbacks: ["mine/older"] },
+                        modelPolicy: { allow: ["mine/*"] } } },
+}
+"#;
+        let after = openclaw::render(Some(original), "glm-5.3", &models, &token).unwrap();
+        let file = f.change(".openclaw/openclaw.json", Some(original), &after);
+        let before = document(&file.path, Some(original)).unwrap();
+
+        assert_eq!(
+            restore_bytes("openclaw", &file, Some(&after)).unwrap(),
+            (Some(original.to_vec()), false)
+        );
+
+        // 后来改了别处（OpenClaw 自己保存时也会整份重排）：那一处留着。
+        let mut later = document(&file.path, Some(&after)).unwrap();
+        later["gateway"]["port"] = json!(19000);
+        let (bytes, _) =
+            restore_bytes("openclaw", &file, Some(later.to_string().as_bytes())).unwrap();
+        let mut expected = before.clone();
+        expected["gateway"]["port"] = json!(19000);
+        assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), expected);
+
+        // 后来在 OpenClaw 里挑了我们的另一个型号、又往白名单里加了一项：我们那
+        // 一家拿走之后，主型号不能还指着它。
+        let mut picked = document(&file.path, Some(&after)).unwrap();
+        picked["agents"]["defaults"]["model"]["primary"] = json!("yeschoy/kimi-k3");
+        picked["agents"]["defaults"]["modelPolicy"]["allow"] =
+            json!(["mine/*", "yeschoy/*", "openai/*"]);
+        let (bytes, _) =
+            restore_bytes("openclaw", &file, Some(picked.to_string().as_bytes())).unwrap();
+        let restored = document(&file.path, bytes.as_deref()).unwrap();
+        assert!(restored["models"]["providers"].get("yeschoy").is_none());
+        assert_eq!(
+            restored["agents"]["defaults"]["model"],
+            json!({ "primary": "mine/old", "fallbacks": ["mine/older"] })
+        );
+        assert_eq!(
+            restored["agents"]["defaults"]["modelPolicy"]["allow"],
+            json!(["mine/*", "openai/*"])
+        );
+
+        // 后来换成了别家：那是用户的决定，主型号不动。
+        let mut switched = document(&file.path, Some(&after)).unwrap();
+        switched["agents"]["defaults"]["model"]["primary"] = json!("openai/gpt-5.4");
+        let (bytes, kept) =
+            restore_bytes("openclaw", &file, Some(switched.to_string().as_bytes())).unwrap();
+        assert!(kept);
+        let restored = document(&file.path, bytes.as_deref()).unwrap();
+        assert_eq!(
+            restored["agents"]["defaults"]["model"]["primary"],
+            "openai/gpt-5.4"
+        );
+        assert!(restored["models"]["providers"].get("yeschoy").is_none());
+    }
+
+    /// 接入前没有这份文件：没动过就删掉；之后挑过我们别的型号的，不留下一个
+    /// 指着空厂商的主型号。
+    #[test]
+    fn openclaw_restore_of_a_file_we_created_leaves_no_dangling_model() {
+        use crate::tool_adapters::openclaw;
+        let f = Fixture::new();
+        let token = format!("ycg-{}", "a".repeat(64));
+        let models = ["glm-5.3".to_owned(), "kimi-k3".to_owned()];
+        let after = openclaw::render(None, "glm-5.3", &models, &token).unwrap();
+        let file = f.change(".openclaw/openclaw.json", None, &after);
+        assert_eq!(
+            restore_bytes("openclaw", &file, Some(&after)).unwrap(),
+            (None, false)
+        );
+
+        let mut picked = document(&file.path, Some(&after)).unwrap();
+        picked["agents"]["defaults"]["model"] = json!("yeschoy/kimi-k3");
+        picked["gateway"] = json!({ "port": 19000 });
+        let (bytes, _) =
+            restore_bytes("openclaw", &file, Some(picked.to_string().as_bytes())).unwrap();
+        assert_eq!(
+            document(&file.path, bytes.as_deref()).unwrap(),
+            json!({ "gateway": { "port": 19000 } })
+        );
+    }
+
+    /// 接入时这份设置里还没有 `models`、`agents`：这两段是我们建的，改回原样
+    /// 会整段拿走。用户之后加在里面的东西不是我们的，得留下。
+    #[test]
+    fn openclaw_restore_keeps_what_was_added_inside_sections_we_created() {
+        use crate::tool_adapters::openclaw;
+        let f = Fixture::new();
+        let token = format!("ycg-{}", "a".repeat(64));
+        let models = ["glm-5.3".to_owned(), "kimi-k3".to_owned()];
+        let mine = json!({ "baseUrl": "https://api.openai.com/v1", "models": [] });
+        for original in [
+            None,
+            Some(br#"{ "gateway": { "port": 18789 } }"#.as_slice()),
+        ] {
+            let after = openclaw::render(original, "glm-5.3", &models, &token).unwrap();
+            let file = f.change(".openclaw/openclaw.json", original, &after);
+            let mut expected = document(&file.path, original).unwrap();
+
+            // 加了一家别的厂商、一个工作区；我们写的那些一个字没动。
+            let mut later = document(&file.path, Some(&after)).unwrap();
+            later["models"]["providers"]["openai"] = mine.clone();
+            later["agents"]["defaults"]["workspace"] = json!("~/work");
+            let (bytes, kept) =
+                restore_bytes("openclaw", &file, Some(later.to_string().as_bytes())).unwrap();
+            assert!(kept);
+            expected["models"] = json!({ "providers": { "openai": mine } });
+            expected["agents"] = json!({ "defaults": { "workspace": "~/work" } });
+            assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), expected);
+
+            // 用 `openclaw models set` 挑了我们的另一个型号：它还会记一条别名、
+            // 盖一个 `meta` 戳。别名跟着我们那一家走，`meta` 是它的，留着。
+            let mut picked = later.clone();
+            picked["agents"]["defaults"]["model"] = json!("yeschoy/kimi-k3");
+            picked["agents"]["defaults"]["models"] = json!({ "yeschoy/kimi-k3": {} });
+            picked["meta"] = json!({ "lastTouchedVersion": "2026.11.6" });
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(picked.to_string().as_bytes())).unwrap();
+            expected["meta"] = json!({ "lastTouchedVersion": "2026.11.6" });
+            assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), expected);
+
+            // 往我们那一家里加了请求头、又让主 agent 自己定了我们的型号：我们那
+            // 一家整条拿走，不剩半条；主 agent 不留一个指着空厂商的型号。它别的
+            // 设置、别的 agent 都留着。
+            let mut pinned = later.clone();
+            pinned["models"]["providers"]["yeschoy"]["headers"] = json!({ "x-mine": "1" });
+            pinned["agents"]["entries"] = json!({
+                "main": { "model": "yeschoy/glm-5.3", "workspace": "~/main" },
+                "helper": { "model": "openai/gpt-5.4" },
+            });
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(pinned.to_string().as_bytes())).unwrap();
+            let mut kept = document(&file.path, original).unwrap();
+            kept["models"] = json!({ "providers": { "openai": mine } });
+            kept["agents"] = json!({
+                "defaults": { "workspace": "~/work" },
+                "entries": {
+                    "main": { "workspace": "~/main" },
+                    "helper": { "model": "openai/gpt-5.4" },
+                },
+            });
+            assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), kept);
+
+            // 在我们那一家里删了一个型号：密钥收走之后它就是一家用不了的厂商，
+            // 一样整条拿走。把它改去指别处的，已经是用户自己的，留着。
+            let mut trimmed = later.clone();
+            trimmed["models"]["providers"]["yeschoy"]["models"] =
+                json!([{ "id": "glm-5.3", "name": "glm-5.3" }]);
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(trimmed.to_string().as_bytes())).unwrap();
+            let mut left = document(&file.path, original).unwrap();
+            left["models"] = json!({ "providers": { "openai": mine } });
+            left["agents"] = json!({ "defaults": { "workspace": "~/work" } });
+            assert_eq!(document(&file.path, bytes.as_deref()).unwrap(), left);
+            let mut moved = trimmed.clone();
+            moved["models"]["providers"]["yeschoy"]["baseUrl"] = json!("https://example.com/v1");
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(moved.to_string().as_bytes())).unwrap();
+            assert_eq!(
+                document(&file.path, bytes.as_deref()).unwrap()["models"]["providers"]["yeschoy"]
+                    ["baseUrl"],
+                "https://example.com/v1"
+            );
+
+            // 只定了型号、别的什么都没加：不留空壳。
+            let mut only = document(&file.path, Some(&after)).unwrap();
+            only["agents"]["entries"] = json!({ "main": { "model": "yeschoy/glm-5.3" } });
+            let (bytes, _) =
+                restore_bytes("openclaw", &file, Some(only.to_string().as_bytes())).unwrap();
+            assert_eq!(bytes.is_some(), original.is_some());
+            if let Some(bytes) = bytes {
+                assert_eq!(
+                    document(&file.path, Some(&bytes)).unwrap(),
+                    document(&file.path, original).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn openclaw_legacy_clean_removes_only_what_points_at_our_bridge() {
+        use crate::tool_adapters::openclaw;
+        let f = Fixture::new();
+        let path = f.path(".openclaw/openclaw.json");
+        let token = format!("ycg-{}", "a".repeat(64));
+        let ours = openclaw::render(
+            Some(br#"{ gateway: { port: 18789 }, agents: { defaults: { modelPolicy: { allow: ["openai/*"] } } } }"#),
+            "glm-5.3",
+            &["glm-5.3".to_owned()],
+            &token,
+        )
+        .unwrap();
+        let cleaned = legacy_clean("openclaw", &path, Some(&ours), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "gateway": { "port": 18789 },
+                "models": { "providers": {} },
+                "agents": { "defaults": { "modelPolicy": { "allow": ["openai/*"] } } },
+            })
+        );
+
+        let theirs = br#"{"models":{"providers":{"yeschoy":{"baseUrl":"https://relay.example.com/v1"}}},"agents":{"defaults":{"model":"yeschoy/x"}}}"#;
+        let cleaned = legacy_clean("openclaw", &path, Some(theirs), &credential(), false).unwrap();
+        assert_eq!(
+            document(&path, cleaned.as_deref()).unwrap(),
+            document(&path, Some(theirs)).unwrap()
+        );
+    }
+
+    #[test]
+    fn hermes_legacy_clean_removes_the_model_block_only_while_it_points_at_our_bridge() {
+        use crate::tool_adapters::hermes;
+        let f = Fixture::new();
+        let path = f.path(".hermes/config.yaml");
+        let token = format!("ycg-{}", "a".repeat(64));
+        let ours =
+            hermes::render(Some(b"terminal:\n  backend: local\n"), "glm-5.3", &token).unwrap();
+        let cleaned = legacy_clean("hermes", &path, Some(&ours), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({"terminal": {"backend": "local"}})
+        );
+
+        let theirs = b"model:\n  provider: custom\n  base_url: https://relay.example.com/v1\n";
+        let cleaned = legacy_clean("hermes", &path, Some(theirs), &credential(), false).unwrap();
+        assert_eq!(
+            document(&path, cleaned.as_deref()).unwrap()["model"]["base_url"],
+            "https://relay.example.com/v1"
+        );
+    }
+
+    #[test]
+    fn cline_legacy_clean_removes_only_the_entry_that_points_at_our_bridge() {
+        use crate::tool_adapters::cline;
+        let f = Fixture::new();
+        let path = f.path(".cline/data/settings/providers.json");
+        let token = format!("ycg-{}", "a".repeat(64));
+        let ours = cline::render(
+            Some(br#"{"providers":{"anthropic":{"settings":{"provider":"anthropic"}}}}"#),
+            "glm-5.3",
+            &token,
+            "2026-01-02T03:04:05.678Z",
+        )
+        .unwrap();
+        let cleaned = legacy_clean("cline", &path, Some(&ours), &credential(), false)
+            .unwrap()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&cleaned).unwrap();
+        assert!(value["providers"][cline::PROVIDER_ID].is_null());
+        assert!(value["lastUsedProvider"].is_null());
+        assert!(value["providers"]["anthropic"].is_object());
+
+        // 用户自己配的 OpenAI Compatible（指着别处）不是我们的，不碰。
+        let theirs = br#"{"lastUsedProvider":"openai-compatible","providers":{"openai-compatible":{"settings":{"provider":"openai-compatible","baseUrl":"https://relay.example.com/v1"}}}}"#;
+        let cleaned = legacy_clean("cline", &path, Some(theirs), &credential(), false).unwrap();
+        let value: Value = serde_json::from_slice(&cleaned.unwrap()).unwrap();
+        assert_eq!(
+            value["providers"][cline::PROVIDER_ID]["settings"]["baseUrl"],
+            "https://relay.example.com/v1"
+        );
+        assert_eq!(value["lastUsedProvider"], cline::PROVIDER_ID);
+    }
+
+    #[test]
+    fn workbuddy_legacy_clean_removes_owned_models_and_available_ids() {
+        let f = Fixture::new();
+        let credential = ToolCredential {
+            pasted_key: false,
+            api_key: "synthetic-workbuddy-key".into(),
+            origin: "https://yeschoy.com".into(),
+            model_id: "gpt-6-astra".into(),
+            local_gateway_token: None,
+            claude_transport: None,
+            codex_transport: None,
+            models: vec![],
+        };
+        let bytes = serde_json::to_vec(&json!({
+            "models": [
+                {"id": "other", "vendor": "Other"},
+                {
+                    "id": "gpt-6-astra",
+                    "vendor": "野菜API",
+                    "url": "https://yeschoy.com/v1/chat/completions",
+                    "apiKey": "synthetic-workbuddy-key"
+                }
+            ],
+            "availableModels": ["other", "gpt-6-astra", "wb-extra"]
+        }))
+        .unwrap();
+        let cleaned = legacy_clean(
+            "workbuddy",
+            &f.path(".workbuddy/models.json"),
+            Some(&bytes),
+            &credential,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let value: Value = serde_json::from_slice(&cleaned).unwrap();
+        assert_eq!(value["models"], json!([{"id": "other", "vendor": "Other"}]));
+        assert_eq!(value["availableModels"], json!(["other", "wb-extra"]));
+    }
+
+    #[test]
+    fn pi_legacy_clean_takes_the_provider_that_used_our_helper_and_the_default_it_selected() {
+        let f = Fixture::new();
+        let path = f.path(".pi/agent/models.json");
+        let local = json!({"baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "local"});
+        let ours = json!({
+            "providers": {
+                "yeschoy": {
+                    "baseUrl": "https://yeschoy.com/v1",
+                    "apiKey": "!\"/opt/yeschoy\" credential-helper pi",
+                },
+                "local": local,
+            },
+            "defaultProvider": "yeschoy",
+            "defaultModel": "model-new",
+        });
+        let cleaned = legacy_clean(
+            "pi",
+            &path,
+            Some(ours.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({"providers": {"local": local}})
+        );
+
+        // \u6307\u7740\u522B\u5904\u3001\u5BC6\u94A5\u4E5F\u4E0D\u662F\u6211\u4EEC\u7684\u53D6\u5BC6\u94A5\u547D\u4EE4\uFF1A\u4E0D\u662F\u6211\u4EEC\u7684\uFF0C\u7559\u4E0B\u3002\u9ED8\u8BA4\u9009\u62E9\u867D\u7136\u5199\u7740
+        // yeschoy\uFF0C\u4F46\u578B\u53F7\u4E0D\u662F\u6211\u4EEC\u63A5\u5165\u7684\u90A3\u4E2A\uFF0C\u53EA\u53D6\u6D88\u9009\u62E9\uFF0C\u578B\u53F7\u7559\u4E0B\u3002
+        let theirs = json!({
+            "providers": {"yeschoy": {"baseUrl": "https://relay.example.com/v1", "apiKey": "sk-user"}},
+            "defaultProvider": "yeschoy",
+            "defaultModel": "user-model",
+        });
+        let cleaned = legacy_clean(
+            "pi",
+            &path,
+            Some(theirs.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "providers": {"yeschoy": {"baseUrl": "https://relay.example.com/v1", "apiKey": "sk-user"}},
+                "defaultModel": "user-model",
+            })
+        );
+    }
+
+    #[test]
+    fn opencode_legacy_clean_takes_only_the_provider_that_points_at_our_bridge() {
+        let f = Fixture::new();
+        let path = f.path(".config/opencode/opencode.json");
+        let other = json!({"options": {"baseURL": "http://127.0.0.1:11434/v1"}});
+        let ours = json!({
+            "theme": "tokyonight",
+            "provider": {
+                "yeschoy": {"options": {"baseURL": crate::opencode_bridge::PROXY_BASE}},
+                "ollama": other,
+            },
+            "model": "yeschoy/model-new",
+        });
+        let cleaned = legacy_clean(
+            "opencode",
+            &path,
+            Some(ours.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({"theme": "tokyonight", "provider": {"ollama": other}})
+        );
+
+        // \u7528\u6237\u81EA\u5DF1\u7528 yeschoy \u8FD9\u4E2A\u540D\u5B57\u914D\u4E86\u522B\u7684\u5730\u5740\uFF1A\u4E0D\u78B0\uFF1B\u9009\u7740\u522B\u5BB6\u7684\u578B\u53F7\u4E5F\u4E0D\u78B0\u3002
+        let theirs = json!({
+            "provider": {"yeschoy": {"options": {"baseURL": "https://relay.example.com/v1"}}},
+            "model": "ollama/llama",
+        });
+        let cleaned = legacy_clean(
+            "opencode",
+            &path,
+            Some(theirs.to_string().as_bytes()),
+            &credential(),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(document(&path, Some(&cleaned)).unwrap(), theirs);
+    }
+
+    #[test]
+    fn dsh_legacy_clean_takes_the_settings_we_wrote_and_nothing_the_user_set() {
+        let f = Fixture::new();
+        let path = f.path("settings.yaml");
+        let ours = b"llm-pi-ai:\n  providers:\n    local: {baseURL: x}\n    yeschoy: {apiKeyEnv: YESCHOY_DSH_API_KEY, baseURL: 'https://yeschoy.com/v1'}\nagent-default-model: {provider: yeschoy, model: model-new}\nother: 1\n";
+        let cleaned = legacy_clean("dsh_web", &path, Some(ours), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "llm-pi-ai": {"providers": {"local": {"baseURL": "x"}}},
+                "agent-default-model": {},
+                "other": 1,
+            })
+        );
+
+        // \u5730\u5740\u548C\u5BC6\u94A5\u53D8\u91CF\u90FD\u4E0D\u662F\u6211\u4EEC\u7684\uFF1A\u4F9B\u5E94\u5546\u7559\u4E0B\uFF1B\u9ED8\u8BA4\u578B\u53F7\u8FD8\u9009\u7740 yeschoy \u5C31\u53D6\u6D88\u9009\u62E9\uFF0C
+        // \u4F46\u578B\u53F7\u4E0D\u662F\u6211\u4EEC\u63A5\u5165\u7684\u90A3\u4E2A\uFF0C\u7559\u4E0B\u3002
+        let theirs = b"llm-pi-ai:\n  providers:\n    yeschoy: {apiKeyEnv: OTHER_KEY, baseURL: 'https://relay.example.com/v1'}\nagent-default-model: {provider: yeschoy, model: user-model}\n";
+        let cleaned = legacy_clean("dsh_web", &path, Some(theirs), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&path, Some(&cleaned)).unwrap(),
+            json!({
+                "llm-pi-ai": {"providers": {"yeschoy": {"apiKeyEnv": "OTHER_KEY", "baseURL": "https://relay.example.com/v1"}}},
+                "agent-default-model": {"model": "user-model"},
+            })
+        );
+
+        // \u684C\u9762\u7248\u5171\u7528\u7F51\u9875\u7248\u7684\u8865\u4E01\uFF1ADSH \u5BFC\u5165\u6211\u4EEC\u7684\u914D\u7F6E\u90A3\u4E00\u4EFD\uFF0C\u540C\u6837\u8981\u62FF\u8D70\u3002
+        let patch = f.path("profiles/desktop/cordis.patch.yml");
+        let imported = b"- id: agent-default-model\n  config: {provider: yeschoy, model: m}\n";
+        let cleaned = legacy_clean("dsh_desktop", &patch, Some(imported), &credential(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(document(&patch, Some(&cleaned)).unwrap(), json!([]));
+    }
+
+    /// \u8FD9\u4E24\u4E2A\u5E94\u7528\u7684\u6E05\u7406\u76F4\u63A5\u62FF\u9002\u914D\u5668\u81EA\u5DF1\u7684\u5224\u5B9A\uFF08\u540D\u5B57\u3001id \u524D\u7F00\uFF09\uFF0C\u6240\u4EE5\u8F93\u5165\u7528 `prepare` 写出来的真东西：
+    /// 用户自己的供应商留下，我们写的拿走。
+    #[cfg(unix)]
+    #[test]
+    fn zcode_and_cursorpp_legacy_clean_take_what_prepare_wrote_and_keep_the_users_providers() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        // 目录里查得到的型号，接入时默认型号才会改成我们的。
+        let mut credential = catalog_credential();
+        credential.model_id = "gpt-6.2-sol".into();
+        credential.models[0].model_id = "gpt-6.2-sol".into();
+        credential.models[1].model_id = "deepseek-v4-flash".into();
+
+        let f = Fixture::new();
+        let home = f.path("home");
+        let config = home.join(".zcode/v2/provider_config.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let users = json!({
+            "schemaVersion": 1,
+            "config": {
+                "providerConfigRules": {"providerRules": [{
+                    "providerId": "mine", "providerName": "Mine",
+                    "config": {"access": {"type": "api-key", "apiKey": "keep"}, "personalModelIds": ["m"]}
+                }]},
+                "modelConfigRules": {
+                    "providerModelRules": [{"providerId": "mine", "modelId": "m", "config": {}}],
+                    "manualProviderModelRules": []
+                },
+                "defaultModelSelection": {"providerId": "mine", "modelId": "m"}
+            }
+        });
+        std::fs::write(&config, serde_json::to_vec(&users).unwrap()).unwrap();
+        let prepared = prepare_catalog(&home, ToolId::Zcode, &credential, None, None).unwrap();
+        let written = prepared.changes()[0].after.clone();
+        assert!(String::from_utf8_lossy(&written).contains("synthetic-test-key-only"));
+        let written_doc = document(&config, Some(&written)).unwrap();
+        assert_eq!(
+            written_doc["config"]["defaultModelSelection"]["providerId"],
+            "yeschoy"
+        );
+        let cleaned = legacy_clean("zcode", &config, Some(&written), &credential, false)
+            .unwrap()
+            .unwrap();
+        // 接入时默认型号改成了我们的，旧接入没有「接入前的样子」可还，只能取消选择。
+        let mut expected = users;
+        expected["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("defaultModelSelection");
+        assert_eq!(
+            essence(document(&config, Some(&cleaned)).unwrap()),
+            essence(expected)
+        );
+
+        let f = Fixture::new();
+        let home = f.path("home");
+        let providers = home.join(".ccursor/providers.json");
+        std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
+        let mine = json!({"id": "mine", "name": "Mine", "type": "openai-chat", "baseUrl": "http://127.0.0.1:11434/v1"});
+        std::fs::write(
+            &providers,
+            serde_json::to_vec(&json!({"$schemaVersion": 1, "providers": [mine]})).unwrap(),
+        )
+        .unwrap();
+        let prepared = prepare_catalog(&home, ToolId::Cursorpp, &credential, None, None).unwrap();
+        let written = prepared.changes()[0].after.clone();
+        assert!(String::from_utf8_lossy(&written).contains("synthetic-test-key-only"));
+        let cleaned = legacy_clean("cursorpp", &providers, Some(&written), &credential, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            document(&providers, Some(&cleaned)).unwrap(),
+            json!({"$schemaVersion": 1, "providers": [mine]})
+        );
+    }
+
+    /// 15730 是旧版 Pi 和 DSH 网页版的本地网关端口，已经退役；回执里还写着它，就得重新接入。
+    /// 只认这两个应用：别的应用文件里出现同样的字也不算。
+    #[test]
+    fn the_retired_15730_gateway_marks_only_pi_and_dsh_web_for_reconnecting() {
+        for (tool, expected) in [
+            ("pi", true),
+            ("dsh_web", true),
+            ("dsh_desktop", false),
+            ("opencode", false),
+        ] {
+            let f = Fixture::new();
+            let file = f.change(
+                "models.json",
+                None,
+                br#"{"baseUrl":"http://127.0.0.1:15730/v1"}"#,
+            );
+            let record = f.0.begin(receipt(tool), &[file], None).unwrap();
+            assert_eq!(
+                requires_gateway_migration(tool, &record),
+                expected,
+                "{tool}"
+            );
+        }
+        let f = Fixture::new();
+        let file = f.change(
+            "models.json",
+            None,
+            br#"{"baseUrl":"http://127.0.0.1:15734/v1"}"#,
+        );
+        let record = f.0.begin(receipt("pi"), &[file], None).unwrap();
+        assert!(!requires_gateway_migration("pi", &record));
+    }
+
+    /// 旧接入只写 settings.yaml、没有「接入前的样子」可还。接入前该文件里就带着我们的
+    /// appliedId 的，deploymentMode 是我们打开的，一起去掉；没有 appliedId 的，那是用户
+    /// 自己开的第三方模式，不碰。
+    #[test]
+    fn a_legacy_claude_desktop_connection_takes_the_mode_switch_only_when_the_profile_was_ours() {
+        const PROFILE: &str = "00000000-0000-4000-8000-000000157220";
+        for (applied, mode_stays) in [(Some(PROFILE), false), (None, true)] {
+            let f = Fixture::new();
+            let mut before = json!({"deploymentMode": "3p", "theme": "dark"});
+            if let Some(id) = applied {
+                before["appliedId"] = json!(id);
+            }
+            let file = f.change(
+                "config.json",
+                Some(before.to_string().as_bytes()),
+                br#"{"deploymentMode":"3p"}"#,
+            );
+            let record =
+                f.0.begin(receipt("claude_desktop"), &[file], Some(&credential()))
+                    .unwrap();
+            let baseline =
+                document(&record.files[0].path, record.files[0].before.as_deref()).unwrap();
+            assert_eq!(
+                baseline.get("deploymentMode").is_some(),
+                mode_stays,
+                "{applied:?}"
+            );
+            assert!(baseline.get("appliedId").is_none(), "{applied:?}");
+            assert_eq!(baseline["theme"], "dark");
+        }
+    }
+
+    /// DSH 0.2 把 settings.yaml 导入补丁以后会把它改名拿走：文件没了不算接入被动过，
+    /// 其余文件照常刷新。别的应用少了文件就是被动过，不刷新。
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_dsh_moved_away_does_not_stop_the_dsh_refresh() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        for tool in [ToolId::DshWeb, ToolId::DshDesktop] {
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let f = Fixture::new();
+            let home = f.path("home");
+            let mut credential = catalog_credential();
+            credential.model_id = "gpt-6.2-sol".into();
+            credential.models[0].model_id = "gpt-6.2-sol".into();
+            credential.models[1].model_id = "deepseek-v4-flash".into();
+            let prepared = prepare_catalog(&home, tool, &credential, None, None).unwrap();
+            // 接入时目录里还没有能力项：把磁盘上和记录里都换成这样的旧文件。
+            let mut files = Vec::new();
+            let mut fresh_docs = Vec::new();
+            for file in prepared.changes() {
+                let fresh = document(&file.path, Some(&file.after)).unwrap();
+                let mut stale = fresh.clone();
+                degrade_capabilities(&mut stale);
+                if stale == fresh {
+                    continue;
+                }
+                let stale_bytes = serialize(&file.path, Some(&file.after), &stale).unwrap();
+                std::fs::create_dir_all(file.path.parent().unwrap()).unwrap();
+                std::fs::write(&file.path, &stale_bytes).unwrap();
+                files.push(
+                    common::FileTransaction::stage_with_snapshot(
+                        file.path.clone(),
+                        None,
+                        stale_bytes,
+                    )
+                    .unwrap()
+                    .changes()[0]
+                        .clone(),
+                );
+                fresh_docs.push((file.path.clone(), fresh));
+            }
+            assert!(!files.is_empty(), "{}", tool.slug());
+            let moved = f.change(
+                "home/.dsh/settings.yaml",
+                None,
+                b"a: 1
+",
+            );
+            files.insert(0, moved);
+            let mut record = f.0.begin(receipt(tool.slug()), &files, None).unwrap();
+            f.0.finish(&mut record).unwrap();
+            assert_eq!(
+                refresh_profiles(&f.0, tool.slug()),
+                Ok(true),
+                "{}",
+                tool.slug()
+            );
+            for (path, fresh) in fresh_docs {
+                let now = common::snapshot(&path).unwrap().unwrap();
+                assert_eq!(
+                    document(&path, Some(&now)).unwrap(),
+                    fresh,
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restores_exact_original_bytes_for_all_six_tools() {
+        for tool in [
+            "claude_code",
+            "claude_desktop",
+            "codex_desktop",
+            "pi",
+            "dsh_web",
+            "workbuddy",
+        ] {
+            let f = Fixture::new();
+            let before = b"{\n  \"old\": true\n}\n";
+            let file = f.change(
+                "config.json",
+                Some(before),
+                br#"{"old":true,"model":"new"}"#,
+            );
+            let mut record =
+                f.0.begin(receipt(tool), std::slice::from_ref(&file), None)
+                    .unwrap();
+            common::atomic_write(&file.path, &file.after).unwrap();
+            f.0.finish(&mut record).unwrap();
+            assert!(configuration_matches(&record));
+            assert!(!restore_files(&record).unwrap());
+            assert_eq!(std::fs::read(&file.path).unwrap(), before);
+            assert!(!restore_files(&record).unwrap()); // retry is harmless
+        }
+    }
+    #[test]
+    fn desktop_failed_switch_recovers_previous_connection_not_factory_settings() {
+        for tool in ["codex_desktop", "claude_desktop"] {
+            let f = Fixture::new();
+            let first = f.change(
+                "desktop.json",
+                Some(br#"{"model":"factory"}"#),
+                br#"{"model":"a"}"#,
+            );
+            let mut ready =
+                f.0.begin(receipt(tool), std::slice::from_ref(&first), None)
+                    .unwrap();
+            common::atomic_write(&first.path, &first.after).unwrap();
+            f.0.finish(&mut ready).unwrap();
+            let second = f.change("desktop.json", Some(&first.after), br#"{"model":"b"}"#);
+            f.0.begin(receipt(tool), std::slice::from_ref(&second), None)
+                .unwrap();
+            common::atomic_write(&second.path, &second.after).unwrap();
+            assert_eq!(f.0.recover_pending(tool, || true), Ok(true));
+            assert_eq!(common::snapshot(&second.path).unwrap(), Some(first.after));
+            assert!(!f.0.load(tool).unwrap().unwrap().pending);
+            assert_eq!(
+                f.0.recover_pending(tool, || panic!("must not replay completed recovery")),
+                Ok(false)
+            );
+        }
+    }
+    #[test]
+    fn desktop_checkpoint_keeps_credentials_encrypted_until_recovery_finishes() {
+        let f = Fixture::new();
+        let previous = credential();
+        let file = f.change(
+            "desktop.json",
+            Some(br#"{"model":"a"}"#),
+            br#"{"model":"b"}"#,
+        );
+        let mut pending =
+            f.0.begin(
+                receipt("codex_desktop"),
+                std::slice::from_ref(&file),
+                Some(&previous),
+            )
+            .unwrap();
+        let bytes = std::fs::read(f.0.path("codex_desktop").unwrap()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains(&previous.api_key));
+        assert_eq!(
+            f.0.load("codex_desktop")
+                .unwrap()
+                .unwrap()
+                .rollback_credential(),
+            Some(&previous)
+        );
+        common::atomic_write(&file.path, &file.after).unwrap();
+        assert_eq!(
+            f.0.recover_pending("codex_desktop", || false),
+            Err(PendingRecoveryFailure::Credential)
+        );
+        assert!(f.0.load("codex_desktop").unwrap().unwrap().pending);
+        assert_eq!(common::snapshot(&file.path).unwrap(), file.before);
+        assert_eq!(f.0.recover_pending("codex_desktop", || true), Ok(true));
+        assert!(f.0.load("codex_desktop").unwrap().is_none());
+
+        f.0.finish(&mut pending).unwrap();
+        assert!(f
+            .0
+            .load("codex_desktop")
+            .unwrap()
+            .unwrap()
+            .rollback_checkpoint
+            .is_none());
+    }
+
+    #[test]
+    fn desktop_rollback_preserves_unrelated_edits_but_stops_on_owned_conflicts() {
+        let f = Fixture::new();
+        let file = f.change(
+            "desktop.json",
+            Some(br#"{"model":"a","theme":"dark"}"#),
+            br#"{"model":"b","theme":"dark"}"#,
+        );
+        f.0.begin(receipt("claude_desktop"), std::slice::from_ref(&file), None)
+            .unwrap();
+        common::atomic_write(&file.path, br#"{"model":"user-choice","theme":"light"}"#).unwrap();
+        assert_eq!(
+            f.0.recover_pending("claude_desktop", || panic!(
+                "must not replace credential before files recover"
+            )),
+            Err(PendingRecoveryFailure::Files)
+        );
+        assert!(f.0.load("claude_desktop").unwrap().unwrap().pending);
+        common::atomic_write(&file.path, br#"{"model":"b","theme":"light"}"#).unwrap();
+        assert_eq!(f.0.recover_pending("claude_desktop", || true), Ok(true));
+        assert_eq!(
+            document(&file.path, common::snapshot(&file.path).unwrap().as_deref()).unwrap(),
+            json!({"model":"a","theme":"light"})
+        );
+    }
+
+    #[test]
+    fn old_desktop_pending_journals_remain_readable_without_a_checkpoint() {
+        let f = Fixture::new();
+        let file = f.change(
+            "desktop.json",
+            Some(br#"{"model":"factory"}"#),
+            br#"{"model":"b"}"#,
+        );
+        let mut legacy =
+            f.0.begin(receipt("claude_desktop"), std::slice::from_ref(&file), None)
+                .unwrap();
+        legacy.rollback_checkpoint = None;
+        f.0.save(&legacy).unwrap();
+        common::atomic_write(&file.path, &file.after).unwrap();
+        assert!(f
+            .0
+            .load("claude_desktop")
+            .unwrap()
+            .unwrap()
+            .rollback_credential()
+            .is_none());
+        assert_eq!(f.0.recover_pending("claude_desktop", || true), Ok(true));
+        assert_eq!(common::snapshot(&file.path).unwrap(), file.before);
+    }
+
+    #[test]
+    fn desktop_partial_commit_recovers_previous_model_and_retains_original_baseline() {
+        for tool in ["codex_desktop", "claude_desktop"] {
+            for written_count in 0..=2 {
+                let f = Fixture::new();
+                let first = [
+                    f.change(
+                        "a.json",
+                        Some(br#"{"model":"factory"}"#),
+                        br#"{"model":"a"}"#,
+                    ),
+                    f.change("b.json", Some(b"{}"), br#"{"model":"a"}"#),
+                ];
+                let mut original = f.0.begin(receipt(tool), &first, None).unwrap();
+                for file in &first {
+                    common::atomic_write(&file.path, &file.after).unwrap();
+                }
+                f.0.finish(&mut original).unwrap();
+                let next = [
+                    f.change("a.json", Some(&first[0].after), br#"{"model":"b"}"#),
+                    f.change("b.json", Some(&first[1].after), br#"{"model":"b"}"#),
+                ];
+                f.0.begin(receipt(tool), &next, Some(&credential()))
+                    .unwrap();
+                for file in next.iter().take(written_count) {
+                    common::atomic_write(&file.path, &file.after).unwrap();
+                }
+                assert_eq!(f.0.recover_pending(tool, || true), Ok(true));
+                for file in &first {
+                    assert_eq!(
+                        common::snapshot(&file.path).unwrap(),
+                        Some(file.after.clone())
+                    );
+                }
+                let previous = f.0.load(tool).unwrap().unwrap();
+                assert!(!previous.pending);
+                restore_files(&previous).unwrap();
+                for file in &first {
+                    assert_eq!(common::snapshot(&file.path).unwrap(), file.before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_rollback_does_not_block_on_unrelated_claude_profile_entries() {
+        let f = Fixture::new();
+        let file = f.change(
+            "meta.json",
+            Some(br#"{"entries":[{"id":"ours","model":"a"}]}"#),
+            br#"{"entries":[{"id":"ours","model":"b"}]}"#,
+        );
+        let pending =
+            f.0.begin(receipt("claude_desktop"), std::slice::from_ref(&file), None)
+                .unwrap();
+        common::atomic_write(
+            &file.path,
+            br#"{"entries":[{"id":"foreign"},{"id":"ours","model":"b"}]}"#,
+        )
+        .unwrap();
+        assert!(restore_attempt(&pending).is_ok());
+        assert_eq!(
+            document(&file.path, common::snapshot(&file.path).unwrap().as_deref()).unwrap(),
+            json!({"entries":[{"id":"foreign"},{"id":"ours","model":"a"}]})
+        );
+        common::atomic_write(
+            &file.path,
+            br#"{"entries":[{"id":"foreign"},{"id":"ours","model":"user-choice"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(restore_attempt(&pending), Err(Failure::Changed));
+    }
+    #[test]
+    fn switch_keeps_first_baseline_and_rebases_later_unrelated_changes() {
+        let f = Fixture::new();
+        let first = f.change(
+            "settings.json",
+            Some(br#"{"model":"old","theme":"dark"}"#),
+            br#"{"model":"a","theme":"dark"}"#,
+        );
+        let mut record = f.0.begin(receipt("pi"), &[first], None).unwrap();
+        f.0.finish(&mut record).unwrap();
+        let second = f.change(
+            "settings.json",
+            Some(br#"{"model":"a","theme":"light"}"#),
+            br#"{"model":"b","theme":"light"}"#,
+        );
+        let mut record =
+            f.0.begin(receipt("pi"), std::slice::from_ref(&second), None)
+                .unwrap();
+        common::atomic_write(&second.path, &second.after).unwrap();
+        f.0.finish(&mut record).unwrap();
+        restore_files(&record).unwrap();
+        assert_eq!(
+            document(
+                &second.path,
+                common::snapshot(&second.path).unwrap().as_deref()
+            )
+            .unwrap(),
+            json!({"model":"old","theme":"light"})
+        );
+    }
+    #[test]
+    fn preserves_owned_conflicts_unrelated_changes_and_profile_order() {
+        let f = Fixture::new();
+        let file = f.change(
+            "settings.json",
+            Some(br#"{"model":"old","theme":"dark"}"#),
+            br#"{"model":"new","theme":"dark"}"#,
+        );
+        let (value, kept) = merged(
+            "claude_code",
+            &file,
+            json!({"model":"new","theme":"light","userAdded":true}),
+        );
+        assert!(kept);
+        assert_eq!(
+            value,
+            json!({"model":"old","theme":"light","userAdded":true})
+        );
+        let (value, kept) = merged(
+            "claude_code",
+            &file,
+            json!({"model":"user-choice","theme":"dark"}),
+        );
+        assert!(kept);
+        assert_eq!(value["model"], "user-choice");
+        let file = f.change(
+            "meta.json",
+            Some(br#"{"entries":[{"id":"a"},{"id":"b"}]}"#),
+            br#"{"entries":[{"id":"a"},{"id":"b"},{"id":"yeschoy"}]}"#,
+        );
+        let (value, kept) = merged(
+            "claude_code",
+            &file,
+            json!({"entries":[{"id":"a"},{"id":"b"},{"id":"yeschoy"},{"id":"c"}]}),
+        );
+        assert!(kept);
+        assert_eq!(value, json!({"entries":[{"id":"a"},{"id":"b"},{"id":"c"}]}));
+    }
+    #[test]
+    fn newly_created_file_removed_only_when_no_user_content_remains() {
+        let f = Fixture::new();
+        let file = f.change("settings.json", None, br#"{"model":"new"}"#);
+        assert_eq!(
+            restore_bytes("claude_code", &file, Some(&file.after)).unwrap(),
+            (None, false)
+        );
+        let (value, kept) = merged("claude_code", &file, json!({"model":"new","user":true}));
+        assert!(kept);
+        assert_eq!(value, json!({"user":true}));
+        assert_eq!(restore_bytes("claude_code", &file, None).unwrap().0, None);
+    }
+    #[test]
+    fn handles_toml_comments_and_yaml_and_rejects_invalid_document_before_any_write() {
+        let f = Fixture::new();
+        let file = f.change("config.toml", Some(b"model = 'old'\n"), b"model = 'new'\n");
+        let (bytes, kept) = restore_bytes(
+            "claude_code",
+            &file,
+            Some(b"# my comment\nmodel = 'new'\nuser = true\n"),
+        )
+        .unwrap();
+        let text = String::from_utf8(bytes.unwrap()).unwrap();
+        assert!(kept);
+        assert!(text.contains("# my comment"));
+        assert!(text.contains("user = true"));
+        let yaml = f.change("config.yaml", Some(b"model: old\n"), b"model: new\n");
+        let (bytes, kept) =
+            restore_bytes("claude_code", &yaml, Some(b"model: new\nuser: true\n")).unwrap();
+        assert!(kept);
+        assert_eq!(
+            document(&yaml.path, bytes.as_deref()).unwrap(),
+            json!({"model":"old","user":true})
+        );
+        let bad = f.change("bad.json", Some(b"{}"), br#"{"model":"new"}"#);
+        let record =
+            f.0.begin(receipt("pi"), &[file.clone(), bad.clone()], None)
+                .unwrap();
+        common::atomic_write(&file.path, &file.after).unwrap();
+        common::atomic_write(&bad.path, b"invalid {").unwrap();
+        assert_eq!(restore_files(&record), Err(Failure::Invalid));
+        assert_eq!(std::fs::read(&file.path).unwrap(), file.after);
+    }
+    #[test]
+    fn pending_switch_recovers_files_written_before_or_after_crash() {
+        let f = Fixture::new();
+        let first = [
+            f.change("a.json", Some(br#"{"model":"old"}"#), br#"{"model":"a"}"#),
+            f.change("b.json", Some(b"{}"), br#"{"model":"a"}"#),
+        ];
+        let mut original = f.0.begin(receipt("pi"), &first, None).unwrap();
+        f.0.finish(&mut original).unwrap();
+        let next = [
+            f.change("a.json", Some(&first[0].after), br#"{"model":"b"}"#),
+            f.change("b.json", Some(&first[1].after), br#"{"model":"b"}"#),
+        ];
+        let pending = f.0.begin(receipt("pi"), &next, None).unwrap();
+        common::atomic_write(&next[0].path, &next[0].after).unwrap();
+        common::atomic_write(&next[1].path, &first[1].after).unwrap();
+        assert!(f.0.begin(receipt("pi"), &next, None).is_err());
+        restore_files(&pending).unwrap();
+        restore_files(&pending).unwrap();
+        for file in first {
+            assert_eq!(common::snapshot(&file.path).unwrap(), file.before);
+        }
+    }
+    #[test]
+    fn ru054_pending_retry_recovers_once_and_preserves_completed_records() {
+        use std::cell::Cell;
+
+        let f = Fixture::new();
+        let file = f.change(
+            "retry.json",
+            Some(br#"{"model":"old","theme":"dark"}"#),
+            br#"{"model":"new","theme":"dark"}"#,
+        );
+        let pending =
+            f.0.begin(receipt("pi"), std::slice::from_ref(&file), None)
+                .unwrap();
+        common::atomic_write(
+            &file.path,
+            br#"{"model":"new","theme":"light","later":true}"#,
+        )
+        .unwrap();
+        assert!(pending.pending);
+        let clears = Cell::new(0);
+        assert_eq!(
+            f.0.recover_pending("pi", || {
+                clears.set(clears.get() + 1);
+                true
+            }),
+            Ok(true)
+        );
+        assert_eq!(clears.get(), 1);
+        assert!(f.0.load("pi").unwrap().is_none());
+        assert_eq!(
+            document(&file.path, common::snapshot(&file.path).unwrap().as_deref()).unwrap(),
+            json!({"model":"old","theme":"light","later":true})
+        );
+        assert_eq!(f.0.recover_pending("pi", || false), Ok(false));
+
+        let completed_file = f.change(
+            "completed.json",
+            Some(br#"{"model":"old"}"#),
+            br#"{"model":"ready"}"#,
+        );
+        let mut completed =
+            f.0.begin(
+                receipt("claude_code"),
+                std::slice::from_ref(&completed_file),
+                None,
+            )
+            .unwrap();
+        common::atomic_write(&completed_file.path, &completed_file.after).unwrap();
+        f.0.finish(&mut completed).unwrap();
+        assert_eq!(
+            f.0.recover_pending("claude_code", || panic!("completed credential cleared")),
+            Ok(false)
+        );
+        assert_eq!(
+            common::snapshot(&completed_file.path).unwrap(),
+            Some(completed_file.after)
+        );
+        assert!(!f.0.load("claude_code").unwrap().unwrap().pending);
+
+        let failed_file = f.change(
+            "credential.json",
+            Some(br#"{"model":"before"}"#),
+            br#"{"model":"during"}"#,
+        );
+        f.0.begin(receipt("pi"), std::slice::from_ref(&failed_file), None)
+            .unwrap();
+        common::atomic_write(&failed_file.path, &failed_file.after).unwrap();
+        assert_eq!(
+            f.0.recover_pending("pi", || false),
+            Err(PendingRecoveryFailure::Credential)
+        );
+        assert!(f.0.load("pi").unwrap().unwrap().pending);
+    }
+    #[test]
+    fn legacy_cleanup_never_removes_other_claude_mode_or_later_model_endpoint() {
+        let f = Fixture::new();
+        let credential = credential();
+        let bytes = br#"{"deploymentMode":"3p","other":true}"#;
+        assert_eq!(
+            legacy_clean(
+                "claude_desktop",
+                &f.path("config.json"),
+                Some(bytes),
+                &credential,
+                false
+            )
+            .unwrap(),
+            Some(bytes.to_vec())
+        );
+        let bytes=br#"{"apiKeyHelper":"'/test/yeschoy' credential-helper claude_code","env":{"ANTHROPIC_BASE_URL":"https://custom.invalid","ANTHROPIC_MODEL":"user-model","ANTHROPIC_DEFAULT_HAIKU_MODEL":"model-new"}}"#;
+        let value = document(
+            &f.path("settings.json"),
+            legacy_clean(
+                "claude_code",
+                &f.path("settings.json"),
+                Some(bytes),
+                &credential,
+                false,
+            )
+            .unwrap()
+            .as_deref(),
+        )
+        .unwrap();
+        assert_eq!(value["env"]["ANTHROPIC_BASE_URL"], "https://custom.invalid");
+        assert_eq!(value["env"]["ANTHROPIC_MODEL"], "user-model");
+        assert!(value.get("apiKeyHelper").is_none());
+        assert!(value["env"].get("ANTHROPIC_DEFAULT_HAIKU_MODEL").is_none());
+    }
+    #[test]
+    fn process_lock_is_exclusive_and_released_on_drop() {
+        let f = Fixture::new();
+        let first = operation_lock_at(&f.0.root).unwrap();
+        assert!(operation_lock_at(&f.0.root).is_err());
+        drop(first);
+        assert!(operation_lock_at(&f.0.root).is_ok());
+    }
+    #[test]
+    fn read_only_snapshot_never_creates_parent_and_rejects_symlink_ancestors() {
+        let f = Fixture::new();
+        let path = f.path("absent/child/config.json");
+        assert_eq!(common::snapshot(&path).unwrap(), None);
+        assert!(!path.parent().unwrap().exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&f.0.root, f.path("alias")).unwrap();
+            assert!(common::snapshot(&f.path("alias/absent/config.json")).is_err());
+        }
+    }
+
+    fn unix_quote(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+
+    const OLD_CLIENT: &str = "/Applications/开饭.app/Contents/MacOS/kaifan-desktop";
+    const NEW_CLIENT: &str = "/Applications/YesChoy.app/Contents/MacOS/yeschoy-desktop";
+
+    fn connected(f: &Fixture, tool: &str, name: &str, after: &[u8]) -> FileChange {
+        let file = f.change(name, None, after);
+        let mut record =
+            f.0.begin(receipt(tool), std::slice::from_ref(&file), None)
+                .unwrap();
+        common::atomic_write(&file.path, after).unwrap();
+        f.0.finish(&mut record).unwrap();
+        file
+    }
+
+    fn follow(f: &Fixture, tool: &str) -> Result<bool> {
+        follow_helper(&f.0, tool, Path::new(NEW_CLIENT), unix_quote)
+    }
+
+    #[test]
+    fn a_connected_app_follows_the_renamed_client_and_stays_connected() {
+        let f = Fixture::new();
+        let settings = format!(
+            "{{\n  \"apiKeyHelper\": \"'{OLD_CLIENT}' gateway-credential-helper claude_code\",\n  \"theme\": \"dark\"\n}}"
+        );
+        let file = connected(&f, "claude_code", "settings.json", settings.as_bytes());
+        assert_eq!(follow(&f, "claude_code"), Ok(true));
+        let live = String::from_utf8(common::snapshot(&file.path).unwrap().unwrap()).unwrap();
+        // 只有那条路径变了，别的一个字节都没动。
+        assert_eq!(live, settings.replace(OLD_CLIENT, NEW_CLIENT));
+        let record = f.0.load("claude_code").unwrap().unwrap();
+        assert!(configuration_matches(&record));
+        assert!(!record.pending);
+        assert_eq!(record.receipt.model_id, "model-new");
+        // 再跑一次：已经是现在的位置，什么都不做。
+        assert_eq!(follow(&f, "claude_code"), Ok(false));
+    }
+
+    #[test]
+    fn pi_and_codex_helper_paths_follow_too() {
+        let f = Fixture::new();
+        let models = format!(
+            "{{\"providers\":{{\"yeschoy\":{{\"apiKey\":\"!'{OLD_CLIENT}' credential-helper pi\"}},\"mine\":{{\"apiKey\":\"!op read op://x\"}}}}}}"
+        );
+        let pi = connected(&f, "pi", "models.json", models.as_bytes());
+        assert_eq!(follow(&f, "pi"), Ok(true));
+        assert_eq!(
+            common::snapshot(&pi.path).unwrap().unwrap(),
+            models.replace(OLD_CLIENT, NEW_CLIENT).into_bytes()
+        );
+
+        let config = format!(
+            "# mine\nmodel_provider = \"yeschoy\"\n\n[model_providers.other.auth]\ncommand = \"/usr/bin/op\"\nargs = [\"read\"]\n\n[model_providers.yeschoy.auth]\ncommand = \"{OLD_CLIENT}\"\nargs = [\"credential-helper\", \"codex_desktop\"]\n"
+        );
+        let codex = connected(&f, "codex_desktop", "config.toml", config.as_bytes());
+        assert_eq!(follow(&f, "codex_desktop"), Ok(true));
+        assert_eq!(
+            common::snapshot(&codex.path).unwrap().unwrap(),
+            config.replace(OLD_CLIENT, NEW_CLIENT).into_bytes()
+        );
+        assert!(configuration_matches(
+            &f.0.load("codex_desktop").unwrap().unwrap()
+        ));
+    }
+
+    #[test]
+    fn settings_someone_else_changed_are_left_exactly_as_they_are() {
+        let f = Fixture::new();
+        let settings =
+            format!("{{\"apiKeyHelper\":\"'{OLD_CLIENT}' credential-helper claude_code\"}}");
+        let file = connected(&f, "claude_code", "settings.json", settings.as_bytes());
+        let edited = format!(
+            "{{\"apiKeyHelper\":\"'{OLD_CLIENT}' credential-helper claude_code\",\"x\":1}}"
+        );
+        common::atomic_write(&file.path, edited.as_bytes()).unwrap();
+        assert_eq!(follow(&f, "claude_code"), Ok(false));
+        assert_eq!(
+            common::snapshot(&file.path).unwrap().unwrap(),
+            edited.into_bytes()
+        );
+        // 没接过的应用、上次没接完的应用：也不碰。
+        assert_eq!(follow(&f, "pi"), Ok(false));
+        let half = f.change("half.json", None, settings.as_bytes());
+        f.0.begin(receipt("pi"), std::slice::from_ref(&half), None)
+            .unwrap();
+        common::atomic_write(&half.path, settings.as_bytes()).unwrap();
+        assert_eq!(follow(&f, "pi"), Ok(false));
+    }
+
+    #[test]
+    fn an_interrupted_move_is_finished_on_the_next_start() {
+        let f = Fixture::new();
+        let settings =
+            format!("{{\"apiKeyHelper\":\"'{OLD_CLIENT}' credential-helper claude_code\"}}");
+        let file = connected(&f, "claude_code", "settings.json", settings.as_bytes());
+        // 上次只来得及改了应用里的文件，记录还没更新就断了。
+        let moved = settings.replace(OLD_CLIENT, NEW_CLIENT);
+        common::atomic_write(&file.path, moved.as_bytes()).unwrap();
+        assert!(!configuration_matches(
+            &f.0.load("claude_code").unwrap().unwrap()
+        ));
+        assert_eq!(follow(&f, "claude_code"), Ok(true));
+        assert!(configuration_matches(
+            &f.0.load("claude_code").unwrap().unwrap()
+        ));
+        assert_eq!(
+            common::snapshot(&file.path).unwrap().unwrap(),
+            moved.into_bytes()
+        );
+    }
+
+    #[test]
+    fn connected_apps_pick_up_capabilities_the_catalog_learned_later() {
+        let f = Fixture::new();
+        // 接的时候目录里还没有这个型号：写进去的是“只收文字、没有思考档位”。
+        let mut stale =
+            crate::tool_adapters::codex_desktop::bridge_catalog_models(&["gpt-6.2-sol".into()])
+                .unwrap();
+        stale["models"][0]["input_modalities"] = serde_json::json!(["text"]);
+        stale["models"][0]["supported_reasoning_levels"] = serde_json::json!([]);
+        let bytes = serde_json::to_vec_pretty(&stale).unwrap();
+        let file = connected(&f, "codex_desktop", "yeschoy-model-catalog.json", &bytes);
+        assert_eq!(refresh_profiles(&f.0, "codex_desktop"), Ok(true));
+        let live: Value =
+            serde_json::from_slice(&common::snapshot(&file.path).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            live["models"][0]["input_modalities"],
+            serde_json::json!(["text", "image"])
+        );
+        assert_ne!(
+            live["models"][0]["supported_reasoning_levels"],
+            serde_json::json!([])
+        );
+        assert_eq!(live["models"][0]["slug"], "gpt-6.2-sol");
+        assert!(configuration_matches(
+            &f.0.load("codex_desktop").unwrap().unwrap()
+        ));
+        assert_eq!(refresh_profiles(&f.0, "codex_desktop"), Ok(false));
+    }
+
+    #[test]
+    fn a_catalog_someone_else_changed_is_not_refreshed() {
+        let f = Fixture::new();
+        let mut stale =
+            crate::tool_adapters::codex_desktop::bridge_catalog_models(&["gpt-6.2-sol".into()])
+                .unwrap();
+        stale["models"][0]["input_modalities"] = serde_json::json!(["text"]);
+        let bytes = serde_json::to_vec_pretty(&stale).unwrap();
+        let file = connected(&f, "codex_desktop", "yeschoy-model-catalog.json", &bytes);
+        stale["models"][0]["priority"] = serde_json::json!(9);
+        let edited = serde_json::to_vec_pretty(&stale).unwrap();
+        common::atomic_write(&file.path, &edited).unwrap();
+        assert_eq!(refresh_profiles(&f.0, "codex_desktop"), Ok(false));
+        assert_eq!(common::snapshot(&file.path).unwrap().unwrap(), edited);
+    }
+
+    #[test]
+    fn an_interrupted_refresh_is_finished_on_the_next_start() {
+        let f = Fixture::new();
+        let settings = br#"{"provider":{"yeschoy":{"options":{"baseURL":"http://127.0.0.1:15732/opencode/v1"},"models":{"gpt-6.2-sol":{"name":"gpt-6.2-sol"}}}}}"#;
+        let file = connected(&f, "opencode", "opencode.json", settings);
+        let done = refreshed_bytes("opencode", &file.path, settings).unwrap();
+        let value: Value = serde_json::from_slice(&done).unwrap();
+        let model = &value["provider"]["yeschoy"]["models"]["gpt-6.2-sol"];
+        assert_eq!(model["attachment"], true);
+        assert_eq!(model["modalities"]["input"], json!(["text", "image"]));
+        assert_eq!(model["limit"]["context"], 1_050_000);
+        common::atomic_write(&file.path, &done).unwrap();
+        assert!(!configuration_matches(
+            &f.0.load("opencode").unwrap().unwrap()
+        ));
+        assert_eq!(refresh_profiles(&f.0, "opencode"), Ok(true));
+        assert!(configuration_matches(
+            &f.0.load("opencode").unwrap().unwrap()
+        ));
+        assert_eq!(common::snapshot(&file.path).unwrap().unwrap(), done);
+    }
+
+    #[test]
+    fn every_catalog_driven_app_refreshes_its_model_capabilities() {
+        // 走引擎的分派（工具名 → 适配器），不直接调适配器的函数：接线漏了也要红。
+        let refreshed =
+            |tool: &str, bytes: &[u8]| refreshed_bytes(tool, Path::new("/h/config-file"), bytes);
+        let pi_models = br#"{"providers":{"yeschoy":{"models":[{"id":"gpt-6.2-sol","name":"gpt-6.2-sol","input":["text"],"contextWindow":8192,"maxTokens":4096},{"id":"deepseek-v4-flash","name":"x","thinkingLevelMap":{"stale":"x"}}]}}}"#;
+        let value: Value = serde_json::from_slice(&refreshed("pi", pi_models).unwrap()).unwrap();
+        let sol = &value["providers"]["yeschoy"]["models"][0];
+        assert_eq!(sol["input"], json!(["text", "image"]));
+        assert_eq!(sol["contextWindow"], 1_050_000);
+        assert_eq!(sol["maxTokens"], 4096);
+        assert!(
+            value["providers"]["yeschoy"]["models"][1]["thinkingLevelMap"]
+                .get("stale")
+                .is_none()
+        );
+
+        let wb = br#"[{"id":"gpt-6.2-sol","vendor":"\u91ce\u83dcAPI","supportsImages":false},{"id":"x","vendor":"other","supportsImages":false}]"#;
+        let value: Value = serde_json::from_slice(&refreshed("workbuddy", wb).unwrap()).unwrap();
+        assert_eq!(value[0]["supportsImages"], true);
+        assert_eq!(value[1]["supportsImages"], false);
+
+        let cpp = br#"{"providers":[{"id":"yeschoy","name":"\u91ce\u83dcAPI","models":[{"id":"gpt-6.2-sol","displayName":"gpt-6.2-sol"}]}]}"#;
+        let value: Value = serde_json::from_slice(&refreshed("cursorpp", cpp).unwrap()).unwrap();
+        assert_eq!(
+            value["providers"][0]["models"][0]["contextTokenLimit"],
+            1_050_000
+        );
+
+        let cc = br#"{"model":"gpt-6.2-sol","availableModels":["gpt-6.2-sol"],"modelPicker":{"replaceBuiltInOptions":true,"options":[{"model":"gpt-6.2-sol","label":"gpt-6.2-sol","description":"gpt-6.2-sol"}]}}"#;
+        let value: Value = serde_json::from_slice(&refreshed("claude_code", cc).unwrap()).unwrap();
+        assert_eq!(value["contextWindowByModel"]["gpt-6.2-sol"], 1_050_000);
+        assert_eq!(value["autoCompactWindow"], 1_000_000);
+
+        let oc = format!(
+            r#"{{"models":{{"providers":{{"yeschoy":{{"baseUrl":"{}","models":[{{"id":"gpt-6.2-sol","name":"gpt-6.2-sol"}}]}}}}}}}}"#,
+            crate::openclaw_bridge::PROXY_BASE
+        );
+        let value: Value =
+            serde_json::from_slice(&refreshed("openclaw", oc.as_bytes()).unwrap()).unwrap();
+        let model = &value["models"]["providers"]["yeschoy"]["models"][0];
+        assert_eq!(model["input"], json!(["text", "image"]));
+        assert_eq!(model["reasoning"], true);
+        // 已经是新的：不改。
+        let fresh = refreshed("openclaw", oc.as_bytes()).unwrap();
+        assert!(refreshed("openclaw", &fresh).is_none());
+    }
+
+    /// 用户自己动一笔：对象加一个键，数组加一行，TOML 往根上加键，YAML 文本末尾加一行。
+    #[cfg(unix)]
+    fn with_user_edit(path: &Path, bytes: Option<&[u8]>, array_root: bool) -> Vec<u8> {
+        let yaml = matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("yaml" | "yml")
+        );
+        if yaml && !array_root {
+            let mut text = String::from_utf8(bytes.unwrap_or_default().to_vec()).unwrap();
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str("zz_user: keep\n");
+            return text.into_bytes();
+        }
+        let mut value = if array_root && bytes.is_none() {
+            Value::Array(Vec::new())
+        } else {
+            document(path, bytes).unwrap()
+        };
+        match &mut value {
+            Value::Array(rows) => rows.push(json!({"id": "zz-user-row", "config": {"keep": true}})),
+            other => {
+                other
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("zz_user".into(), json!("keep"));
+            }
+        }
+        serialize(path, bytes, &value).unwrap()
+    }
+
+    /// 这些应用的目录取自环境变量。开发机上设了的，对应应用跳过，免得写到真目录里。
+    #[cfg(unix)]
+    fn recovery_env_overrides(tool: crate::tool_registry::ToolId) -> &'static [&'static str] {
+        crate::tool_adapters::adapter(tool).env_vars()
+    }
+
+    /// 只有 Claude Code 和 Codex 要按默认型号的格式写。
+    #[cfg(unix)]
+    fn recovery_transport(
+        tool: crate::tool_registry::ToolId,
+    ) -> Option<crate::tool_adapters::ModelTransport> {
+        use crate::claude_bridge::ClaudeTransport;
+        use crate::tool_adapters::ModelTransport;
+        use crate::tool_credentials::CodexTransport;
+        use crate::tool_registry::ToolId;
+        match tool {
+            ToolId::ClaudeCode => Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+            ToolId::CodexDesktop => Some(ModelTransport::Codex(CodexTransport::DirectResponses)),
+            _ => None,
+        }
+    }
+
+    /// 两条模型、一个本地令牌：什么工具都能照着它走一遍 `prepare_catalog`。
+    #[cfg(unix)]
+    fn catalog_credential() -> ToolCredential {
+        use crate::tool_credentials::ToolModelRoute;
+        let route = |model: &str| ToolModelRoute {
+            model_id: model.into(),
+            billing_group: "default".into(),
+            origin: "https://yeschoy.com".into(),
+            api_key: "synthetic-test-key-only".into(),
+            claude_transport: None,
+            codex_transport: None,
+        };
+        ToolCredential {
+            models: vec![route("test-model"), route("other-model")],
+            local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
+            api_key: "synthetic-test-key-only".into(),
+            model_id: "test-model".into(),
+            ..credential()
+        }
+    }
+
+    /// 文件里用户的东西还在时，我们建的骨架（顶层 `version`、空的容器）按设计留下，
+    /// （ZCode 是 `schemaVersion`）不算残留。两边都先削掉骨架再比，剩下的差异才是真的没还原干净或丢了用户的改动。
+    #[cfg(unix)]
+    fn essence(mut value: Value) -> Value {
+        if let Some(root) = value.as_object_mut() {
+            root.remove("version");
+            root.remove("schemaVersion");
+        }
+        essence_inner(value)
+    }
+
+    #[cfg(unix)]
+    fn essence_inner(value: Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, value)| (key, essence_inner(value)))
+                    .filter(|(_, value)| !matches!(value, Value::Object(m) if m.is_empty()))
+                    .filter(|(_, value)| !matches!(value, Value::Array(a) if a.is_empty()))
+                    .collect(),
+            ),
+            Value::Array(rows) => Value::Array(rows.into_iter().map(essence_inner).collect()),
+            other => other,
+        }
+    }
+
+    /// 13 个应用都走一遍真实的 `prepare_catalog` → 提交 → 还原。`prepare` 写什么、
+    /// 还原认什么，原来各写各的、只靠各自的单测对得上；这条把两头连起来。
+    /// 搬还原规则（P4）时先靠它兜底：原样还原，以及用户在我们之后加的东西不丢。
+    ///
+    /// 只在 unix 上跑：Windows 上有几个应用的路径取自 `LOCALAPPDATA`，会写出临时目录。
+    /// 开发机上设了 `CODEX_HOME` 这类变量的，对应应用也跳过，免得写到真目录里。
+    #[cfg(unix)]
+    #[test]
+    fn every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::{ToolId, TOOLS};
+
+        let credential = catalog_credential();
+        let mut covered = Vec::new();
+        for spec in TOOLS {
+            let tool = spec.id;
+            if tool == ToolId::ClaudeDesktop && !cfg!(target_os = "macos") {
+                continue;
+            }
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let transport = recovery_transport(tool);
+            for edited in [false, true] {
+                let f = Fixture::new();
+                let home = f.path("home");
+                // Cursor++ 只接用户自己装好的：配置目录得先在。
+                std::fs::create_dir_all(home.join(".ccursor")).unwrap();
+                let mut prepared = prepare_catalog(&home, tool, &credential, transport, None)
+                    .unwrap_or_else(|error| panic!("{}: {error:?}", spec.slug));
+                let changes = prepared.changes().to_vec();
+                assert!(
+                    changes.iter().all(|c| c.path.starts_with(&home)),
+                    "{}: 写到了临时目录之外",
+                    spec.slug
+                );
+                let mut record =
+                    f.0.begin(receipt(spec.slug), &changes, None)
+                        .unwrap_or_else(|error| panic!("{}: {error:?}", spec.slug));
+                prepared.commit().unwrap();
+                f.0.finish(&mut record).unwrap();
+                assert!(configuration_matches(&record), "{}", spec.slug);
+                let array_root =
+                    |file: &FileChange| document(&file.path, Some(&file.after)).unwrap().is_array();
+                if edited {
+                    for file in &record.files {
+                        let live = common::snapshot(&file.path).unwrap().unwrap();
+                        let edit = with_user_edit(&file.path, Some(&live), array_root(file));
+                        common::atomic_write(&file.path, &edit).unwrap();
+                    }
+                }
+                restore_files(&record).unwrap_or_else(|error| panic!("{}: {error:?}", spec.slug));
+                for file in &record.files {
+                    let now = common::snapshot(&file.path).unwrap();
+                    let label = format!("{} {} edited={edited}", spec.slug, file.path.display());
+                    if edited {
+                        // 比内容不比字节：合并之后会按文件格式重排。
+                        let expected =
+                            with_user_edit(&file.path, file.before.as_deref(), array_root(file));
+                        let restored = essence(document(&file.path, now.as_deref()).unwrap());
+                        let expected = essence(document(&file.path, Some(&expected)).unwrap());
+                        assert_eq!(restored, expected, "{label}");
+                    } else {
+                        assert_eq!(now, file.before, "{label}");
+                    }
+                }
+            }
+            covered.push(tool);
+        }
+        assert!(
+            covered.len() >= 12,
+            "跳过的应用太多：{covered:?}（只有 Claude Desktop 在非 macOS、或设了 *_HOME 变量才许跳）"
+        );
+    }
+
+    /// ZCode 会自己整理文件：给我们的供应商补默认值、往 `providerOrder` 里加别的。
+    /// 通用的三方合并会把这些当成用户改的留下，连密钥一起；靠 ZCode 自己的收尾钩子才还得干净。
+    /// 钩子的单测只测函数本身，这条从 `restore_files` 进去，防止搬还原规则时漏掉调用。
+    #[cfg(unix)]
+    #[test]
+    fn zcode_restore_takes_ours_out_after_zcode_rewrote_them() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        let f = Fixture::new();
+        let home = f.path("home");
+        let config = home.join(".zcode/v2/provider_config.json");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let users = json!({
+            "schemaVersion": 1,
+            "config": {
+                "providerConfigRules": {"providerRules": [{
+                    "providerId": "mine", "providerName": "Mine",
+                    "config": {"group": "standard-personal",
+                        "access": {"type": "api-key", "apiKey": "keep"},
+                        "api": {"type": "anthropic-messages", "baseUrl": "https://api.example.com"},
+                        "personalModelIds": ["m"]}
+                }]},
+                "modelConfigRules": {
+                    "providerModelRules": [{"providerId": "mine", "modelId": "m", "config": {"properties": {"contextWindow": 1}}}],
+                    "manualProviderModelRules": []
+                },
+                "defaultModelSelection": {"providerId": "mine", "modelId": "m"}
+            }
+        });
+        std::fs::write(&config, serde_json::to_vec(&users).unwrap()).unwrap();
+        let mut prepared =
+            prepare_catalog(&home, ToolId::Zcode, &catalog_credential(), None, None).unwrap();
+        let changes = prepared.changes().to_vec();
+        let mut record = f.0.begin(receipt("zcode"), &changes, None).unwrap();
+        prepared.commit().unwrap();
+        f.0.finish(&mut record).unwrap();
+
+        // ZCode 回头整理：我们的供应商被补了字段，用户后来又加了一家。
+        let mut live: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        let rules = live["config"]["providerConfigRules"]["providerRules"]
+            .as_array_mut()
+            .unwrap();
+        assert_eq!(rules[0]["providerId"], "yeschoy");
+        rules[0]["config"]["visibility"] = "visible".into();
+        live["config"]["providerOrder"] = json!(["yeschoy", "mine", "later"]);
+        std::fs::write(&config, serde_json::to_vec(&live).unwrap()).unwrap();
+
+        assert!(restore_files(&record).unwrap());
+        let restored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        let text = restored.to_string();
+        assert!(!text.contains("synthetic-test-key-only"), "{text}");
+        assert!(!text.contains("\"yeschoy"), "{text}");
+        let mut expected = users;
+        expected["config"]["providerOrder"] = json!(["mine", "later"]);
+        assert_eq!(restored, expected);
+    }
+
+    /// 每个应用写下的文件，引擎问到适配器时得认：原样当然是我们的；换了我们写的值
+    /// 就不是；用户顺手加一笔，只有「自己也会改这份文件」的几个应用还认。
+    /// 问的是 `configuration_matches` 和刷新，所以工具名到适配器的接线漏了会红。
+    #[cfg(unix)]
+    #[test]
+    fn every_tool_tells_its_own_files_from_changed_ones() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::{ToolId, TOOLS};
+        let credential = catalog_credential();
+        let tolerates_a_users_edit = |tool: ToolId| {
+            matches!(
+                tool,
+                ToolId::ClaudeDesktop
+                    | ToolId::Cline
+                    | ToolId::Hermes
+                    | ToolId::Openclaw
+                    | ToolId::Zcode
+            )
+        };
+        let mut covered = 0;
+        for spec in TOOLS {
+            let tool = spec.id;
+            if tool == ToolId::ClaudeDesktop && !cfg!(target_os = "macos") {
+                continue;
+            }
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let f = Fixture::new();
+            let home = f.path("home");
+            std::fs::create_dir_all(home.join(".ccursor")).unwrap();
+            let prepared =
+                prepare_catalog(&home, tool, &credential, recovery_transport(tool), None).unwrap();
+            let changes = prepared.changes().to_vec();
+            let matches_now = |file: &FileChange, now: &[u8]| {
+                common::atomic_write(&file.path, now).unwrap();
+                configuration_matches(&Record {
+                    version: 1,
+                    receipt: receipt(spec.slug),
+                    original_known: true,
+                    files: vec![file.clone()],
+                    pending: false,
+                    previous: None,
+                    rollback_checkpoint: None,
+                })
+            };
+            for file in &changes {
+                let label = format!("{} {}", spec.slug, file.path.display());
+                assert!(matches_now(file, &file.after), "{label}: 原样");
+                // 刚写好的就是按现在的型号目录写的：不该再有要刷新的。
+                assert_eq!(
+                    refreshed_bytes(spec.slug, &file.path, &file.after),
+                    None,
+                    "{label}: 刚写好的不该还要刷新"
+                );
+                let array_root = document(&file.path, Some(&file.after)).unwrap().is_array();
+                let edited = with_user_edit(&file.path, Some(&file.after), array_root);
+                assert_eq!(
+                    matches_now(file, &edited),
+                    tolerates_a_users_edit(tool),
+                    "{label}: 用户加了一笔"
+                );
+                let text = String::from_utf8(file.after.clone()).unwrap();
+                let swapped = text
+                    .replace(&"a".repeat(64), &"b".repeat(64))
+                    .replace("synthetic-test-key-only", "someone-elses-key");
+                if swapped != text {
+                    assert!(
+                        !matches_now(file, swapped.as_bytes()),
+                        "{label}: 换了我们写的值"
+                    );
+                }
+            }
+            covered += 1;
+        }
+        assert!(covered >= 12, "跳过的应用太多：{covered}");
+    }
+
+    /// 把按型号目录填的能力项（输入、思考档位、上下文长度）抹掉，造出一份「接入时目录里还没有」的旧文件。
+    #[cfg(unix)]
+    fn degrade_capabilities(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map.iter_mut() {
+                    if key == "models" {
+                        if let Some(models) = child.as_array_mut() {
+                            for model in models.iter_mut() {
+                                if let Some(id) = model.get("id").cloned() {
+                                    *model = json!({ "id": id });
+                                }
+                            }
+                        }
+                    }
+                    if key == "providerModelRules" {
+                        for rule in child.as_array_mut().into_iter().flatten() {
+                            rule["config"] = json!({});
+                        }
+                    }
+                    degrade_capabilities(child);
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(degrade_capabilities),
+            _ => {}
+        }
+    }
+
+    /// DSH 和 ZCode 的型号能力也跟着目录走：把写好的文件里按目录填的项抹掉，引擎问适配器
+    /// 要刷新，得到的和刚写好的一样。其余应用的刷新各有现成测试，这两个原来没有。
+    #[cfg(unix)]
+    #[test]
+    fn dsh_and_zcode_refresh_stale_capabilities_through_the_engine() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+        for tool in [ToolId::DshWeb, ToolId::DshDesktop, ToolId::Zcode] {
+            if recovery_env_overrides(tool)
+                .iter()
+                .any(|name| std::env::var_os(name).is_some())
+            {
+                continue;
+            }
+            let f = Fixture::new();
+            let home = f.path("home");
+            // 目录里查得到的型号才有能力项可填。
+            let mut credential = catalog_credential();
+            credential.model_id = "gpt-6.2-sol".into();
+            credential.models[0].model_id = "gpt-6.2-sol".into();
+            credential.models[1].model_id = "deepseek-v4-flash".into();
+            let prepared = prepare_catalog(&home, tool, &credential, None, None).unwrap();
+            let mut refreshed_any = false;
+            for file in prepared.changes() {
+                let label = format!("{} {}", tool.slug(), file.path.display());
+                let fresh = document(&file.path, Some(&file.after)).unwrap();
+                let mut stale = fresh.clone();
+                degrade_capabilities(&mut stale);
+                if stale == fresh {
+                    continue;
+                }
+                let stale_bytes = serialize(&file.path, Some(&file.after), &stale).unwrap();
+                let done = refreshed_bytes(tool.slug(), &file.path, &stale_bytes)
+                    .unwrap_or_else(|| panic!("{label}: 没刷新"));
+                assert_eq!(document(&file.path, Some(&done)).unwrap(), fresh, "{label}");
+                refreshed_any = true;
+            }
+            assert!(refreshed_any, "{}: 没有可刷新的文件", tool.slug());
+        }
+    }
+}

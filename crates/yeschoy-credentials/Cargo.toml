@@ -1,0 +1,26 @@
+[package]
+name = "yeschoy-credentials"
+version = "0.0.0"
+description = "YesChoy: per-tool credentials in the OS keychain and the credential-helper CLI"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[dependencies]
+yeschoy-platform.workspace = true
+yeschoy-registry.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+toml_edit.workspace = true
+yeschoy-platform = { workspace = true, features = ["test-support"] }

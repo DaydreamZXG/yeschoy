@@ -16,10 +16,10 @@ const key = variant === "community"
   ? fs.readFileSync(process.argv[1].replace(/update-channels\.json$/, "community-updater.pub"), "utf8").trim()
   : (JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[variant] || {}).publicKey;
 fs.writeFileSync(process.argv[3], Buffer.from(key, "base64"));
-' "$repo/src-tauri/update-channels.json" "$variant" "$work/key.pub"
+' "$repo/apps/desktop/src-tauri/update-channels.json" "$variant" "$work/key.pub"
 base64 --decode < "$work/probe.txt.sig" > "$work/probe.minisig"
 if ! minisign -Vm "$work/probe.txt" -x "$work/probe.minisig" -p "$work/key.pub" > /dev/null; then
-  echo "::error::UPDATER_KEY_${variant^^} does not match the $variant public key in src-tauri/update-channels.json" >&2
+  echo "::error::UPDATER_KEY_${variant^^} does not match the $variant public key in apps/desktop/src-tauri/update-channels.json" >&2
   exit 1
 fi
 echo "$variant updater key matches the compiled public key."

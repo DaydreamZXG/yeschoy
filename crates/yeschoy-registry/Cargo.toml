@@ -1,0 +1,16 @@
+[package]
+name = "yeschoy-registry"
+version = "0.0.0"
+description = "YesChoy: the one list of AI apps it can connect"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+serde_json.workspace = true

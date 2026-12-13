@@ -1,0 +1,36 @@
+[package]
+name = "yeschoy-install"
+version = "0.0.0"
+description = "YesChoy: official CLI and desktop app download, SHA-256 verification, and installer handoff"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[dependencies]
+yeschoy-registry.workspace = true
+yeschoy-platform.workspace = true
+yeschoy-station.workspace = true
+yeschoy-tools.workspace = true
+base64.workspace = true
+caseless.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tokio.workspace = true
+unicode-normalization.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+yeschoy-platform = { workspace = true, features = ["test-support"] }
+yeschoy-station = { workspace = true, features = ["test-support"] }
+yeschoy-tools = { workspace = true, features = ["test-support"] }
