@@ -6,6 +6,7 @@
 - 依赖边 = 生产代码里出现 `crate::<module>`（含 `crate::{a, b}`）。
 - 生产代码 = 文件中第一个 `#[cfg(test)] mod tests` 之前的部分；`*/tests.rs` 不计。
 - lib.rs / main.rs 是组合根，不计入。
+- layer_sizes = 按 scripts/ci/check_module_boundaries.py 的 LAYERS 汇总每层的模块数、总行数、生产行数。
 - tool_literals = 生产代码里工具 slug 字符串字面量（如 "zcode"）的个数，slug 取自
   contracts/tool-registry.golden.json；proxy/ 不计，lib.rs 计入（它也会按工具分支）。
   文件里零散的 #[cfg(test)] 函数切不掉，会算进去。
@@ -113,6 +114,18 @@ def main():
     prod = sum(p for _, p in sizes.values())
     vendored = sum(t for rel, (t, _) in sizes.items() if rel.startswith("proxy" + os.sep))
     literals, literal_files = tool_literals(files)
+    layer_of = {m: layer for layer, members in boundaries["LAYERS"].items() for m in members}
+    layer_sizes = {layer: {"modules": set(), "lines": 0, "production": 0} for layer in boundaries["LAYERS"]}
+    for rel, (t, p) in sizes.items():
+        row = layer_sizes.get(layer_of.get(owner[rel]))
+        if row is not None:
+            row["modules"].add(owner[rel])
+            row["lines"] += t
+            row["production"] += p
+    layer_sizes = {
+        layer: {"modules": len(row["modules"]), "lines": row["lines"], "production": row["production"]}
+        for layer, row in layer_sizes.items()
+    }
     report = {
         "modules": len(names),
         "edges": sum(len(e) for e in edges.values()),
@@ -126,6 +139,7 @@ def main():
         "lines_total": total,
         "lines_production": prod,
         "lines_vendored_proxy": vendored,
+        "layer_sizes": layer_sizes,
         "largest_files": sorted(((r, t, p) for r, (t, p) in sizes.items()), key=lambda x: -x[1])[:15],
         "tool_literals": literals,
         "tool_literals_by_file": literal_files[:15],
@@ -145,6 +159,8 @@ def main():
     print("fan_in:", report["fan_in_top"])
     print("fan_out:", report["fan_out_top"])
     print(f"lines total={total} production={prod} vendored_proxy={vendored}")
+    for layer, row in report["layer_sizes"].items():
+        print(f"layer {layer:<11} modules={row['modules']:2d} lines={row['lines']:6d} production={row['production']:6d}")
     for rel, t, p in report["largest_files"]:
         print(f"{t:6d} {p:6d} {rel}")
     print(f"tool_literals={literals}")
