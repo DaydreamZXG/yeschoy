@@ -56,6 +56,16 @@ describe("modelCapabilities is a read-only catalog lookup that never guesses", (
     expect(hasReviewedCapabilities("DeepSeek-V4.1-Flash-1017")).toBe(true);
   });
 
+  it("returns the fixed API reasoning efforts for GPT-6.3 Astra", () => {
+    expect(modelCapabilities("gpt-6.3-astra").reasoningLevels).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+  });
+
   it("reads an effort suffix whatever case the site typed it in", () => {
     expect(modelCapabilities("Gemini-3.7-Flash-HIGH")).toEqual(
       modelCapabilities("gemini-3.7-flash-high"),
