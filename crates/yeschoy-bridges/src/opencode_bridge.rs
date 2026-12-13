@@ -32,20 +32,20 @@ use crate::local_bridge::{
 
 pub(crate) const PROXY_ADDRESS: &str = "127.0.0.1:15732";
 pub(crate) const PROXY_PREFIX: &str = "/opencode";
-pub(crate) const PROXY_BASE: &str = "http://127.0.0.1:15732/opencode/v1";
+pub const PROXY_BASE: &str = "http://127.0.0.1:15732/opencode/v1";
 
 pub(crate) fn opencode_runtime() -> LocalBridgeRuntime {
     LocalBridgeRuntime::new(PROXY_ADDRESS, PROXY_PREFIX, router)
 }
 
 /// 全局唯一的一座 OpenCode 桥。接入、打开、退出都走它。
-pub(crate) fn global() -> &'static LocalBridgeRuntime {
+pub fn global() -> &'static LocalBridgeRuntime {
     static RUNTIME: std::sync::OnceLock<LocalBridgeRuntime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(opencode_runtime)
 }
 
 /// Cline 的那座桥（`cline_bridge`）也挂这同一套路由：两边说的都是 Chat Completions。
-pub(crate) fn router(state: SharedState) -> Router {
+pub fn router(state: SharedState) -> Router {
     Router::new().fallback(any(dispatch)).with_state(state)
 }
 

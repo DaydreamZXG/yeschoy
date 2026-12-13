@@ -167,7 +167,7 @@ pub(crate) fn normalize_openai_reasoning_params(body: &mut Value, model: &str) {
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// 起一座 Codex 桥。骨架、起停、换凭据都在 `local_bridge`。
-pub(crate) fn codex_runtime(address: &'static str, prefix: &'static str) -> LocalBridgeRuntime {
+pub fn codex_runtime(address: &'static str, prefix: &'static str) -> LocalBridgeRuntime {
     LocalBridgeRuntime::new(address, prefix, router)
 }
 
@@ -215,7 +215,7 @@ async fn dispatch(State(state): State<SharedState>, request: Request<Body>) -> R
 ///
 /// 原生说 Responses 的模型走这条分支原样透传，**一个字节都不碰**：它们带的是
 /// 真的 `encrypted_content`，转成 Chat 再转回来等于拿我们伪造的令牌换掉真货。
-pub(crate) fn needs_chat_conversion(credential: &ToolCredential, model: &str) -> bool {
+pub fn needs_chat_conversion(credential: &ToolCredential, model: &str) -> bool {
     let transport = credential
         .models
         .iter()

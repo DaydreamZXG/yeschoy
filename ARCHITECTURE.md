@@ -43,7 +43,7 @@ React 界面 src/kaifan ──invoke──▶ Tauri 命令（commands/mod.rs 的
 | `apps/desktop/src-tauri/src/tool_adapters/` | 每个应用一份适配器。`mod.rs` 的 `PreparedAdapter` 是写配置的接缝，`recovery.rs` 的 `ToolRecovery` 是还原的接缝，`common.rs` 是事务写入 |
 | `apps/desktop/src-tauri/src/connection_recovery.rs`、`connection_recovery/` | 原配置的加密备份、三方合并还原（`merge.rs`）、启动时跟随客户端位置（`follow.rs`）。引擎里没有应用名，应用专属的规则在各适配器里 |
 | `apps/desktop/src-tauri/src/local_bridge.rs`、`local_bridge/`、`*_bridge.rs` | 本地转发。Claude、Codex、OpenCode 三类桥共用 `local_bridge/pipeline.rs` 的转发步骤 |
-| `apps/desktop/src-tauri/src/proxy/` | 原样拷贝的协议转换，禁止修改 |
+| `crates/yeschoy-bridges/src/proxy/` | 原样拷贝的协议转换，禁止修改 |
 | `scripts/ci/check_module_boundaries.py` | Rust 模块的 13 层分层表和引用规则 |
 | `contracts/` | 跨语言契约：IPC 命令清单、应用注册表快照、型号查找测试向量、诊断投影的共享 fixture |
 | `connect/`、`download/`、`public/` | 站点嵌入脚本和 yeschoy.app 静态站 |

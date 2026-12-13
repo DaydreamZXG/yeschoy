@@ -58,8 +58,6 @@ LAYERS = {
     },
     "net": {"net_route"},
     "catalog": {"model_catalog", "provider_presets", "tool_model_profile"},
-    # 原样拷贝的 CC Switch 代码（provider.rs 是它的数据结构，字段必须与上游一致）。
-    "proxy": {"provider", "proxy"},
     "station": {
         "account_finance",
         "account_v2",
@@ -78,6 +76,8 @@ LAYERS = {
     },
     # 钥匙串里的应用凭据。转发要读它，所以单独一层、在转发之下。
     "credentials": {"tool_credentials"},
+    # 原样拷贝的 CC Switch 代码（proxy、它的数据结构 provider）是 yeschoy-bridges 的私有
+    # 模块：别的 crate 引用不到，crate 里只有两座桥能碰（proxy::tests 守着）。
     "bridges": {
         "claude_bridge",
         "cline_bridge",
@@ -86,6 +86,8 @@ LAYERS = {
         "local_bridge",
         "openclaw_bridge",
         "opencode_bridge",
+        "provider",
+        "proxy",
         "token_estimate",
     },
     # 适配器在转发之上：适配器负责起停自己的转发、把转发地址写进应用配置。
@@ -133,10 +135,9 @@ ALLOWED = {
     "platform": {"registry"},
     "net": _BASE,
     "catalog": _BASE | {"net"},
-    "proxy": set(),
     "station": _BASE | {"net", "catalog"},
     "credentials": _BASE,
-    "bridges": _BASE | {"net", "catalog", "proxy", "credentials"},
+    "bridges": _BASE | {"net", "catalog", "credentials"},
     "tools": _BASE | {"net", "catalog", "credentials", "bridges"},
     "recovery": _BASE | {"catalog", "credentials", "bridges", "tools"},
     "install": _BASE | {"net", "catalog", "station", "credentials", "tools"},
@@ -158,6 +159,7 @@ CRATE_LAYERS = {
     "yeschoy-catalog": "catalog",
     "yeschoy-station": "station",
     "yeschoy-credentials": "credentials",
+    "yeschoy-bridges": "bridges",
 }
 # 领域 crate 一律不许依赖的框架。
 FORBIDDEN_IN_CRATES = ("tauri",)
@@ -362,14 +364,18 @@ def framework_lines(text: str) -> list[int]:
 
 
 def crate_modules(root: Path = ROOT) -> dict[str, str]:
-    """`crates/*` 的 lib.rs 里 `pub mod` 出来的模块：模块 -> crate 包名。
+    """`crates/*` 的 lib.rs 里声明的模块（含私有的）：模块 -> crate 包名。
 
     应用壳不一定给每个模块都取别名（用不到就不取），所以模块登记以 crate 自己的
     清单为准。"""
     found: dict[str, str] = {}
     for lib in sorted((root / "crates").glob("*/src/lib.rs")):
         package = lib.parent.parent.name
-        for name in re.findall(r"^\s*pub\s+mod\s+(\w+)\s*;", blank(lib.read_text(encoding="utf-8")), re.M):
+        for name in re.findall(
+            r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;",
+            blank(lib.read_text(encoding="utf-8")),
+            re.M,
+        ):
             found[name] = package
     return found
 

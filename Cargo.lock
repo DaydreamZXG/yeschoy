@@ -6379,6 +6379,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "yeschoy-bridges"
+version = "0.0.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "log",
+ "reqwest 0.13.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
+ "yeschoy-catalog",
+ "yeschoy-credentials",
+ "yeschoy-net",
+]
+
+[[package]]
 name = "yeschoy-catalog"
 version = "0.0.0"
 dependencies = [
@@ -6412,10 +6435,8 @@ name = "yeschoy-desktop"
 version = "0.5.8"
 dependencies = [
  "aes-gcm",
- "async-stream",
  "axum",
  "base64 0.22.1",
- "bytes",
  "caseless",
  "dirs",
  "flate2",
@@ -6444,7 +6465,6 @@ dependencies = [
  "tauri-plugin-deep-link",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "thiserror 2.0.18",
  "tokio",
  "toml_edit 0.24.1+spec-1.1.0",
  "tower",
@@ -6454,6 +6474,7 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "winreg 0.56.0",
+ "yeschoy-bridges",
  "yeschoy-catalog",
  "yeschoy-credentials",
  "yeschoy-net",

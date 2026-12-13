@@ -24,9 +24,9 @@ grep -q "CC Switch" "$ROOT/README.md" || fail "README missing lightweight CC Swi
 # README keeps a one-line thanks; the file-level detail lives one hop away.
 grep -q "THIRD_PARTY_NOTICES.md" "$ROOT/README.md" || fail "README must link THIRD_PARTY_NOTICES.md"
 test -f "$ROOT/THIRD_PARTY_NOTICES.md" || fail "THIRD_PARTY_NOTICES.md missing"
-grep -q "apps/desktop/src-tauri/src/proxy/VENDOR.md" "$ROOT/THIRD_PARTY_NOTICES.md" || fail "THIRD_PARTY_NOTICES.md must point to VENDOR.md"
-test -f "$ROOT/apps/desktop/src-tauri/src/proxy/VENDOR.md" || fail "VENDOR.md missing"
-grep -qi "cc-switch" "$ROOT/apps/desktop/src-tauri/src/proxy/VENDOR.md" || fail "VENDOR.md missing upstream reference"
+grep -q "crates/yeschoy-bridges/src/proxy/VENDOR.md" "$ROOT/THIRD_PARTY_NOTICES.md" || fail "THIRD_PARTY_NOTICES.md must point to VENDOR.md"
+test -f "$ROOT/crates/yeschoy-bridges/src/proxy/VENDOR.md" || fail "VENDOR.md missing"
+grep -qi "cc-switch" "$ROOT/crates/yeschoy-bridges/src/proxy/VENDOR.md" || fail "VENDOR.md missing upstream reference"
 
 echo "== Invariants: official updater channels (ergou) unchanged =="
 grep -q '"endpoint": "https://ergou.qzz.io/updates/official/stable.json"' \

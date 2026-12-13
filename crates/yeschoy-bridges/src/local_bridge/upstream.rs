@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use reqwest::RequestBuilder;
 
-pub(crate) trait UpstreamAuth: Send + Sync {
+pub trait UpstreamAuth: Send + Sync {
     /// 给发往 `url` 的请求贴上签发它的站点给的设备凭据。要在应用自己的头拷完
     /// **之后**调：它会顶掉请求里已有的同名头，站点永远只会看到一个值。
     fn attach(&self, request: RequestBuilder, url: &str) -> RequestBuilder;
@@ -19,10 +19,10 @@ pub(crate) trait UpstreamAuth: Send + Sync {
 static INSTALLED: OnceLock<Box<dyn UpstreamAuth>> = OnceLock::new();
 
 #[derive(Debug)]
-pub(crate) struct AlreadyInstalled;
+pub struct AlreadyInstalled;
 
 /// 进程里只装一次；第二次装会被拒绝，已经在跑的桥不会中途换实现。
-pub(crate) fn install(auth: Box<dyn UpstreamAuth>) -> Result<(), AlreadyInstalled> {
+pub fn install(auth: Box<dyn UpstreamAuth>) -> Result<(), AlreadyInstalled> {
     INSTALLED.set(auth).map_err(|_| AlreadyInstalled)
 }
 

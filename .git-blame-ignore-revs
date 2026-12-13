@@ -10,3 +10,6 @@
 
 # chore(layout): 搬文件：站点、凭据各成一个 crate（R4，纯 git mv）
 20f31dc4acecf89f7ccf90d8092c014e5f9db432
+
+# chore(layout): 搬文件：本地转发和原样拷贝的 proxy/ 成一个 crate（R5，纯 git mv）
+78caab695f73f238b2a40c93a51c3b31762f3f91

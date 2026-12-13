@@ -27,17 +27,13 @@ yeschoy-net.workspace = true
 yeschoy-catalog.workspace = true
 yeschoy-station.workspace = true
 yeschoy-credentials.workspace = true
-# vendored 的 proxy/providers/streaming.rs 用 async_stream::stream!。
-# 0.3.6 在本地 registry 缓存里，加它只改 lock、不产生下载。
-async-stream = "0.3"
+yeschoy-bridges.workspace = true
 aes-gcm = "0.10.3"
 axum.workspace = true
 base64.workspace = true
 dirs.workspace = true
-# 同 thiserror：vendored 的 proxy/ 需要，1.11.1 本来就在 lock 与本地缓存里。
-bytes = "1.5"
 caseless = "=0.2.2"
-futures = "0.3"
+futures.workspace = true
 getrandom.workspace = true
 http.workspace = true
 hyper-util.workspace = true
@@ -52,9 +48,6 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
 sha2.workspace = true
-# vendored 的 proxy/ 用它派生错误类型；2.0.18 本来就在 lock 与本地缓存里，
-# 加成直接依赖不产生新下载，`--offline` 出包不受影响。
-thiserror = "2.0"
 tauri = { version = "2.8.2", default-features = false, features = ["wry", "tray-icon"] }
 tauri-plugin-updater = { version = "=2.9.0", default-features = false, features = ["native-tls", "zip"] }
 # 应用更新用的 reqwest 0.12：打开 socks，系统代理是 SOCKS5 时也能查更新、下载更新。
@@ -72,7 +65,7 @@ tauri-plugin-deep-link = "=2.4.10"
 
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_Storage_Packaging_Appx", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_Storage_Packaging_Appx", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Threading"] }
 windows.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
@@ -91,3 +84,4 @@ system-configuration.workspace = true
 # 测试里用内存钥匙串，不碰系统钥匙串。
 yeschoy-platform = { workspace = true, features = ["test-support"] }
 yeschoy-station = { workspace = true, features = ["test-support"] }
+yeschoy-bridges = { workspace = true, features = ["test-support"] }

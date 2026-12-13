@@ -18,7 +18,7 @@ Automated coverage: `scripts/qa/station-connect-t8-security-regression.sh`.
 - [ ] Official updater feeds in `src-tauri/update-channels.json` still point at `ergou.qzz.io` **only** for `official` / `partner` variants.
 - [ ] Third-party / self-built docs (`docs/station-connect-embed.md`, `public/connect.js`) do **not** send users to `ergou.qzz.io` for updates or downloads.
 - [ ] `LICENSE` retains the Jason Young / CC Switch copyright line.
-- [ ] `README.md` keeps a one-line CC Switch thanks linking `THIRD_PARTY_NOTICES.md`, which points to `src-tauri/src/proxy/VENDOR.md`, while vendored proxy files exist.
+- [ ] `README.md` keeps a one-line CC Switch thanks linking `THIRD_PARTY_NOTICES.md`, which points to `crates/yeschoy-bridges/src/proxy/VENDOR.md`, while vendored proxy files exist.
 
 ## Explicitly out of scope (need user sign-off)
 

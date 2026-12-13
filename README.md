@@ -89,7 +89,7 @@ cargo test --workspace --lib   # Rust 测试（CI 的跑法：python3 scripts/ci
 - `apps/desktop/src-tauri/src/tool_adapters/`：每个应用一份适配器，负责生成、写入、读回和撤销配置
 - `apps/desktop/src-tauri/src/connection_recovery.rs`：原配置的加密保存与恢复
 - `apps/desktop/src-tauri/src/*_discovery*.rs`：在本机查找已安装的应用
-- `apps/desktop/src-tauri/src/proxy/`：Responses / Claude ↔ Chat 协议转换，原样拷贝自 CC Switch，不要改
+- `crates/yeschoy-bridges/src/proxy/`：Responses / Claude ↔ Chat 协议转换，原样拷贝自 CC Switch，不要改
 
 代码地图见 [ARCHITECTURE.md](ARCHITECTURE.md)，提交流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 

@@ -475,6 +475,21 @@ R3 之后：`run-rust-tests.py` 1030 个通过（多出的是 `events` 的测试
 
 R4 之后：`run-rust-tests.py` 1033 个通过（多的 3 个见上）、4 个按名单跳过，7 个测试二进制（应用壳 810+4、站点 121、catalog 42、platform 35、凭据 13、net 7、registry 5）。
 
+### R5 实施记录
+
+抽出了 `yeschoy-bridges`：`claude_bridge`（`claude_chat_bridge.rs` 的 `#[path]` 挂载没了，文件就是 `claude_bridge/chat.rs`）、`cline_bridge`、`codex_responses_bridge`、`hermes_bridge`、`local_bridge`、`openclaw_bridge`、`opencode_bridge`、`token_estimate`，以及原样拷贝的 `proxy/` 和 `provider.rs`。搬文件是单独的纯 `git mv` 提交，登记在 `.git-blame-ignore-revs`。
+
+和设计不一样、或者设计没写到的地方：
+
+- **`codex_bridge.rs` 删掉了。** 它只剩常数时间比较和一个旧网关地址常量：`secure_equal` 并进 `local_bridge`（各桥门禁和接入代码都从那里取），`LEGACY_GATEWAY_BASE_URL` 挪到用它识别旧配置的 `codex_desktop.rs`。
+- **真机 Codex 端到端夹具留在应用壳。** 那几个 `#[ignore]` 测试要同时起桥和写 Codex 配置，跨了两个 crate，挪成应用壳的 `#[cfg(test)] mod codex_e2e`；`ALLOWED_IGNORED` 只认测试名，不用改。
+- **`proxy` 和 `provider` 是 bridges 的私有模块。** crate 外引用不到，`only_the_bridges_reach_into_the_vendored_code` 改成扫 crate 内的相对路径，名单是 `claude_bridge/chat.rs` 和 `codex_responses_bridge.rs`。`proxy/` 里的文件一个字节没动，`vendored_files_are_unmodified` 的哈希表不变（`mod.rs`、`VENDOR.md` 是自家文件，只改了路径说明）。
+- **分层表少了 proxy 层。** `proxy`、`provider` 并进 bridges 层，crate 边界本身就挡住了别处引用；新加 `test_bridges_may_not_reach_the_station_crate`，桥依赖站点 crate 会失败。
+- **bridges 也有 `test-support` feature。** 应用壳测试要用 `serving()` 看桥是否在跑，原来是 `cfg(test)`，改成 `any(test, feature = "test-support")`，发布构建打开会 `compile_error!`。`cargo tree -e features --edges normal` 确认正常构建只开 `default`。
+- **依赖提到 workspace。** `async-stream`、`bytes`、`futures`、`thiserror`、`windows-sys` 改成 `[workspace.dependencies]`，写法不变；`Cargo.lock` 只多了一个本地包。`thiserror` 仍只有 vendored 代码在用。
+
+R5 之后：`run-rust-tests.py` 1033 个通过、4 个按名单跳过，8 个测试二进制（应用壳 449+4、bridges 361、站点 121、catalog 42、platform 35、凭据 13、net 7、registry 5）。
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

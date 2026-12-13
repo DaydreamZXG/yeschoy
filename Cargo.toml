@@ -23,12 +23,18 @@ yeschoy-net = { path = "crates/yeschoy-net" }
 yeschoy-catalog = { path = "crates/yeschoy-catalog" }
 yeschoy-station = { path = "crates/yeschoy-station" }
 yeschoy-credentials = { path = "crates/yeschoy-credentials" }
+yeschoy-bridges = { path = "crates/yeschoy-bridges" }
+
+# 原样拷贝的 proxy/ 要的：async-stream 0.3.6、bytes、thiserror 2.0.18 本来就在 lock 与本地缓存里。
+async-stream = "0.3"
 
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 
 base64 = "0.22"
+bytes = "1.5"
 # 只用来找系统分给应用的数据目录；6.0.0 本来就在 lock 里（tauri 依赖它）。
 dirs = "6"
+futures = "0.3"
 getrandom = "0.3"
 http = "1"
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy", "client-proxy-system"] }
@@ -42,6 +48,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 toml_edit = { version = "0.24", features = ["serde"] }
+thiserror = "2.0"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tower = { version = "0.5", default-features = false }
 # reqwest::Url 就是它；平台层只要解析网址，不必拉进整个 reqwest。2.5.8 本来就在 lock 里。
@@ -49,6 +56,8 @@ url = "2"
 # vendored 的 proxy/usage/parser.rs 和站点层的设备 ID 都要；1.22.0 已在 lock 与本地缓存里。
 uuid = { version = "1.11", features = ["v4"] }
 winreg = "=0.56.0"
+# 各 crate 自己加用得到的 features。
+windows-sys = "0.61"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 system-configuration = "=0.7.0"
 

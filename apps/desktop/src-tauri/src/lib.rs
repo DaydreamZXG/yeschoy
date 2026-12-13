@@ -12,6 +12,10 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 
 // 已经搬进独立 crate 的模块在这里取个同名的别名，crate 里其余代码照旧写
 // `crate::legacy::…`；后续阶段搬走调用方时再逐个换成直接引用。
+use yeschoy_bridges::{
+    claude_bridge, cline_bridge, codex_responses_bridge, hermes_bridge, local_bridge,
+    openclaw_bridge, opencode_bridge,
+};
 use yeschoy_catalog::{model_catalog, provider_presets, tool_model_profile};
 use yeschoy_credentials::tool_credentials;
 use yeschoy_net as net_route;
@@ -26,13 +30,10 @@ use yeschoy_station::{
 
 mod app_installation;
 mod app_update;
-mod claude_bridge;
 mod claude_login_takeover;
-mod cline_bridge;
 #[cfg(test)]
 mod codex_e2e;
 mod codex_history_takeover;
-mod codex_responses_bridge;
 mod commands;
 mod connection_recovery;
 mod data_purge;
@@ -42,23 +43,16 @@ mod desktop_app_discovery;
 mod desktop_app_discovery_core;
 mod exit_restore;
 mod feedback;
-mod hermes_bridge;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg(target_os = "linux")]
 mod linux_renderer;
-mod local_bridge;
 mod manual_locations;
 mod native_shell;
 mod open_connection;
-mod openclaw_bridge;
-mod opencode_bridge;
-mod provider;
-mod proxy;
 mod shell_environment;
 mod station_upstream;
 mod tauri_events;
-mod token_estimate;
 mod tool_activation;
 mod tool_adapters;
 mod tool_discovery;

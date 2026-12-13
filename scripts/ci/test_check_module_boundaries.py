@@ -217,6 +217,9 @@ class WorkspaceCratesTest(unittest.TestCase):
                 ["yeschoy-catalog", "yeschoy-net", "yeschoy-platform", "yeschoy-registry"],
             ),
             self.package("yeschoy-credentials", ["yeschoy-platform", "yeschoy-registry"]),
+            self.package(
+                "yeschoy-bridges", ["yeschoy-catalog", "yeschoy-credentials", "yeschoy-net"]
+            ),
             self.package("yeschoy-desktop", ["tauri"], where="apps/desktop/src-tauri"),
         ]
         return {"workspace_members": [p["id"] for p in packages], "packages": packages}
@@ -258,6 +261,15 @@ class WorkspaceCratesTest(unittest.TestCase):
         text = "\n".join(crate_problems(meta, ""))
         self.assertIn("yeschoy-new is missing from CRATE_LAYERS", text)
         self.assertIn("no longer exist: yeschoy-net", text)
+
+    def test_bridges_may_not_reach_the_station_crate(self):
+        meta = self.clean()
+        bridges = next(p for p in meta["packages"] if p["name"] == "yeschoy-bridges")
+        bridges["dependencies"].append({"name": "yeschoy-station", "kind": None})
+        self.assertIn(
+            "yeschoy-bridges (bridges) must not depend on yeschoy-station (station)",
+            "\n".join(crate_problems(meta, self.LIB)),
+        )
 
     def test_credentials_may_not_reach_the_station_crate(self):
         meta = self.clean()

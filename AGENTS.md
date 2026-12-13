@@ -16,7 +16,7 @@
 - 用户挑一位「AI 同学」。每位同学对应一个模型家族：橘子/Claude、阿青/GPT、小星/Gemini、小黑/Grok、小鲸/DeepSeek、小千/Qwen、小月/Kimi、小谱/GLM、小豆/Doubao，未识别的模型归「转校生」`new`。
 - 一键把本机的 AI 应用接到站点上：写入它们的配置文件，必要时在本地起转发；一键还原时，只撤掉 YesChoy 写的那部分。
 - 仓库：`DaydreamZXG/yeschoy`（GitHub，默认分支 `main`），Gitee 镜像 `zeng-xiangguo/yeschoy`。
-- 许可：MIT。项目起源于 CC Switch 的分叉，`apps/desktop/src-tauri/src/proxy/` 原样保留了上游代码，见 `THIRD_PARTY_NOTICES.md`。
+- 许可：MIT。项目起源于 CC Switch 的分叉，`crates/yeschoy-bridges/src/proxy/` 原样保留了上游代码，见 `THIRD_PARTY_NOTICES.md`。
 - 当前版本：`0.5.8`。
 
 技术栈：
@@ -112,10 +112,10 @@ apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 
   src/<名字>.rs、src/<名字>/   顶层模块共 60 个，分成 13 层，登记在 scripts/ci/check_module_boundaries.py（见 4.4）；目录没有按层摆
   src/tool_registry.rs   13 个接入应用的唯一清单（ToolId 枚举 + TOOLS 表），快照在 contracts/tool-registry.golden.json
   src/tool_adapters/     每个应用一份适配器，外加 mod.rs（PreparedAdapter 枚举和 prepare_catalog：写配置的穷尽分派）、recovery.rs（ToolRecovery trait 和 rules：还原规则的穷尽分派）、common.rs（事务写入）、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs
-  src/proxy/             从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
-  src/*_bridge.rs        本地转发（claude/codex_responses/opencode/cline/hermes/openclaw）；codex_bridge.rs 只剩常数时间比较 secure_equal（和一个旧网关地址常量）；claude_chat_bridge.rs 经 #[path] 挂成 claude_bridge::chat
-  src/local_bridge.rs、local_bridge/  转发的共用骨架（监听、优雅停机、换凭据不打断在途请求）；pipeline.rs 是 Claude/Codex/OpenCode 三座桥共用的转发步骤（门禁、读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
-  src/local_bridge/upstream.rs  桥给站点请求贴设备凭据的 UpstreamAuth trait；应用壳的 station_upstream.rs 用站点层的 upstream_auth 实现它，run() 一开始装上
+  crates/yeschoy-bridges/src/proxy/  从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
+  crates/yeschoy-bridges/src/*_bridge.rs  本地转发（claude/codex_responses/opencode/cline/hermes/openclaw），自成 crate yeschoy-bridges；claude_bridge/chat.rs 是 Claude 桥的 Chat Completions 转换
+  crates/yeschoy-bridges/src/local_bridge.rs、local_bridge/  转发的共用骨架（含常数时间比较 secure_equal）（监听、优雅停机、换凭据不打断在途请求）；pipeline.rs 是 Claude/Codex/OpenCode 三座桥共用的转发步骤（门禁、读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
+  local_bridge/upstream.rs  桥给站点请求贴设备凭据的 UpstreamAuth trait；应用壳的 station_upstream.rs 用站点层的 upstream_auth 实现它，run() 一开始装上
   src/tool_activation.rs      「接入一个应用」的入口：命令、ACTIVATION_LOCK、start_runtime、handoff（生产代码不到一千行，其余是测试）。事务本体在 tool_activation/configure.rs；connections.rs 是连接列表和还原入口；models.rs 是型号检查与协议探测；tokens.rs 是站点令牌；tool_activation_key.rs 经 #[path] 挂成 pasted_key，是粘贴密钥的接入
   src/connection_recovery.rs  加密的原配置备份和还原记录；connection_recovery/merge.rs 是三方合并，follow.rs 是启动时跟着客户端位置和型号目录改配置。引擎不认识任何应用，应用专属的判断问 tool_adapters/recovery.rs
   crates/yeschoy-station/      站点层（R4 搬出）：account_v2.rs 是站点账户登录、会话、公告、钱包；account_v2/neutral.rs 读中立的 desktop-connect 站点，app_token.rs 是站点发给本设备的凭据，key_session.rs 是粘贴密钥的会话；另有 station_*、connectivity*、oauth_pkce、probe_marks、upstream_auth
@@ -217,7 +217,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 - 底层不许回头引用高层：`tool_registry` 谁也不引用；`platform`（日志、数据目录、关闭协调等）只引用注册表；站点层（账户、站点信任、连接）不引用任何接入、转发、还原代码。
 - 本地转发（`*_bridge`、`local_bridge`）不许碰站点层，没有例外：贴设备凭据走注入的 `local_bridge::upstream::UpstreamAuth`。凭据层（`yeschoy-credentials`）只依赖注册表和平台层（站点地址规则在 `yeschoy_platform::origin_rules`）。`EXCEPTIONS` 是空的。
 - 越界引用、新模块没登记、登记的模块已不存在、出现名单之外的模块环，`check_module_boundaries.py` 都会失败。层内只允许它点名的两个环（tools 层和 station 层各一个），迁移期的 `KNOWN_VIOLATIONS` 现在是空的。
-- 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。两个 `#[path]` 挂载的文件（`tool_activation_key.rs`、`claude_chat_bridge.rs`）算进挂载它们的模块。已经搬进 `crates/` 的模块不再逐行扫描，crate 之间的依赖读 `cargo metadata` 核对（`crate_problems`）。
+- 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。`#[path]` 挂载的 `tool_activation_key.rs` 算进挂载它的模块。已经搬进 `crates/` 的模块不再逐行扫描，crate 之间的依赖读 `cargo metadata` 核对（`crate_problems`）。
 
 ---
 
@@ -303,7 +303,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 4. **先记日志再写文件**：`connection_recovery::Store::begin`（接入里由 `begin_journal` 调它）必须在提交配置之前。
 5. **还原只撤我们写的**：用户之后改过的值、自己加的设置、删掉的文件都要尊重。
 6. **渲染进程永远不传路径或进程**：安装位置用不透明 ID（`i{16 hex}`）表示；手动位置只能来自原生文件选择器；runtime 停止靠注册的闭包，不接受 IPC 传来的 PID 或进程名。
-7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发比对令牌时用常数时间比较（`codex_bridge::secure_equal`）。Claude 桥和 OpenCode 一族的桥，所有端点（含 `/v1/models`）都要出示本地令牌；Codex 桥只服务 `POST /v1/responses`，它的门禁 `codex_authorized` 接受本地令牌，也接受 `config.toml` 里那把限定范围的站点密钥（为了不改已有用户的配置）。
+7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发比对令牌时用常数时间比较（`local_bridge::secure_equal`）。Claude 桥和 OpenCode 一族的桥，所有端点（含 `/v1/models`）都要出示本地令牌；Codex 桥只服务 `POST /v1/responses`，它的门禁 `codex_authorized` 接受本地令牌，也接受 `config.toml` 里那把限定范围的站点密钥（为了不改已有用户的配置）。
 8. **上游请求不重试**，因为会重复计费。唯一的例外是 Claude 转发在上下文溢出时重试一次。
 9. **站点信任**：第一次连接某个站点，必须由用户在应用里点「信任并继续」。网页触发的 `yeschoy://connect` 不能静默完成登录。内置可信站点只有 `https://yeschoy.com` 和 `https://ai.yeschoy.io`。站点地址必须是 HTTPS，不能是 IP 字面量（`station_origin::connect_origin_is_acceptable`，`connect/stationConnectPage.ts` 里有一份对应实现）。
 10. **出错就关闭（fail closed）**：社区版没有内置公钥时直接禁用更新器，**不跳过签名校验**；发行渠道只在编译期决定，不从登录态或 IPC 推断。
@@ -313,10 +313,10 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ## 7. 不能改或改了会连带出错的地方
 
-- **`apps/desktop/src-tauri/src/proxy/`**：从 CC Switch 逐字节拷贝。
+- **`crates/yeschoy-bridges/src/proxy/`**：从 CC Switch 逐字节拷贝。
   - `proxy::tests::vendored_files_are_unmodified` 会校验 sha256（清单在 `proxy/mod.rs` 和 `proxy/VENDOR.md`）。
-  - `only_the_bridges_reach_into_the_vendored_code` 规定只有 `codex_responses_bridge.rs` 和 `claude_chat_bridge.rs` 可以引用 `proxy::`。
-  - 需要改行为时，在这两个桥接文件里包一层。`apps/desktop/src-tauri/src/provider.rs` 也必须和上游字段完全一致。
+  - `only_the_bridges_reach_into_the_vendored_code` 规定只有 `codex_responses_bridge.rs` 和 `claude_bridge/chat.rs` 可以引用 `proxy::`（proxy 是 yeschoy-bridges 的私有模块，crate 外够不着）。
+  - 需要改行为时，在这两个桥接文件里包一层。`crates/yeschoy-bridges/src/provider.rs` 也必须和上游字段完全一致。
 - **模块分层**（`scripts/ci/check_module_boundaries.py`，见 4.4）：越界引用、新模块没登记、出现名单之外的模块环，都会失败。它由 `run-rust-tests.py` 最先调用，`ci.yml` 里没有单独的步骤；脚本自己的单测是 `scripts/ci/test_check_module_boundaries.py`。
 - **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查 15 个文件的源码：`exit_restore.rs`、`lib.rs`、`commands/app.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs` 及 `tool_activation/{configure,connections,models,tokens}.rs`、`connection_recovery.rs` 及 `connection_recovery/{merge,follow}.rs`、`crates/yeschoy-credentials/src/tool_credentials.rs`、`crates/yeschoy-platform/src/shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 15 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
 - **`scripts/ci/run-rust-tests.py`**：

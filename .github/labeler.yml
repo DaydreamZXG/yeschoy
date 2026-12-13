@@ -49,11 +49,11 @@ documentation:
           - "LICENSE"
 
 # The vendored CC Switch code and the only files allowed to reach into it
-# (see proxy::tests in apps/desktop/src-tauri/src/proxy/mod.rs).
+# (see proxy::tests in crates/yeschoy-bridges/src/proxy/mod.rs).
 proxy:
   - changed-files:
       - any-glob-to-any-file:
-          - "apps/desktop/src-tauri/src/proxy/**"
-          - "apps/desktop/src-tauri/src/provider.rs"
-          - "apps/desktop/src-tauri/src/codex_responses_bridge.rs"
-          - "apps/desktop/src-tauri/src/claude_chat_bridge.rs"
+          - "crates/yeschoy-bridges/src/proxy/**"
+          - "crates/yeschoy-bridges/src/provider.rs"
+          - "crates/yeschoy-bridges/src/codex_responses_bridge.rs"
+          - "crates/yeschoy-bridges/src/claude_bridge/chat.rs"

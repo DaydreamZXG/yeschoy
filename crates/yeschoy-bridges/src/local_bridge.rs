@@ -14,7 +14,7 @@
 //! 保持可以直接存进 adapter 结构体里，不必带类型参数传染上去。
 
 pub(crate) mod pipeline;
-pub(crate) mod upstream;
+pub mod upstream;
 
 use crate::net_route::StationRoute;
 use std::{sync::Arc, time::Duration};
@@ -31,12 +31,12 @@ use crate::tool_credentials::ToolCredential;
 /// 桥起来了、并且真的收到过一次成功请求。接入流程用它把「配置写好了」
 /// 和「首次使用验证过了」分成两级。
 #[derive(Clone, Debug)]
-pub(crate) struct VerificationEvent;
+pub struct VerificationEvent;
 
 /// 桥为什么没起来。桥在适配器下面一层，不认识适配器的错误类型；适配器那边用
 /// `From` 换成 `AdapterFailure`（见 `tool_adapters`）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BridgeFailure {
+pub enum BridgeFailure {
     /// 凭据里没有合规的本地令牌。
     NoLocalToken,
     /// 端口被占着：多半是上次开的终端窗口还留着，界面要能说清楚。
@@ -59,7 +59,7 @@ pub(crate) fn upstream_client() -> Result<reqwest::Client, reqwest::Error> {
 }
 
 /// 一座桥运行时的全部状态。各座桥的 `dispatch` 从这里取。
-pub(crate) struct BridgeState {
+pub struct BridgeState {
     pub(crate) credential: ToolCredential,
     pub(crate) local_token: String,
     /// 这座桥的 URL 前缀（`/claude-desktop`、`/codex`……）。
@@ -84,7 +84,7 @@ struct Running {
 }
 
 #[derive(Clone)]
-pub(crate) struct LocalBridgeRuntime {
+pub struct LocalBridgeRuntime {
     address: &'static str,
     prefix: &'static str,
     router: RouterFactory,
@@ -92,7 +92,7 @@ pub(crate) struct LocalBridgeRuntime {
 }
 
 impl LocalBridgeRuntime {
-    pub(crate) fn new(address: &'static str, prefix: &'static str, router: RouterFactory) -> Self {
+    pub fn new(address: &'static str, prefix: &'static str, router: RouterFactory) -> Self {
         Self {
             address,
             prefix,
@@ -101,7 +101,7 @@ impl LocalBridgeRuntime {
         }
     }
 
-    pub(crate) async fn start(
+    pub async fn start(
         &self,
         credential: ToolCredential,
     ) -> Result<broadcast::Receiver<VerificationEvent>, BridgeFailure> {
@@ -185,15 +185,15 @@ impl LocalBridgeRuntime {
     }
 
     /// 桥现在替哪一份接入转发；没在跑就是 `None`。
-    #[cfg(test)]
-    pub(crate) async fn serving(&self) -> Option<ToolCredential> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn serving(&self) -> Option<ToolCredential> {
         let slot = self.runtime.lock().await;
         slot.as_ref()
             .filter(|running| !running.task.is_finished())
             .map(|running| running.credential.clone())
     }
 
-    pub(crate) async fn stop(&self) {
+    pub async fn stop(&self) {
         let runtime = self.runtime.lock().await.take();
         if let Some(mut runtime) = runtime {
             if let Some(shutdown) = runtime.shutdown.take() {
@@ -211,7 +211,7 @@ const PORT_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 /// 那个端口（0.5.1 及以前的监听套接字会被子进程继承，客户端退了它也不放）。
 /// 用户关掉那个窗口端口就空出来了，不该还要再重开一次客户端。所以在后台隔几秒
 /// 再试，直到起来，或者 `wanted` 说这份接入已经不指向桥了。
-pub(crate) fn retry_while_port_busy<W>(bridge: LocalBridgeRuntime, label: &'static str, wanted: W)
+pub fn retry_while_port_busy<W>(bridge: LocalBridgeRuntime, label: &'static str, wanted: W)
 where
     W: Fn() -> Option<ToolCredential> + Send + 'static,
 {
@@ -270,7 +270,7 @@ mod tests;
 
 /// 常数时间比较：本地令牌、Codex 配置里那把限定范围的站点密钥都用它比，不让
 /// 比较耗时泄露前几个字节对没对上。
-pub(crate) fn secure_equal(left: &str, right: &str) -> bool {
+pub fn secure_equal(left: &str, right: &str) -> bool {
     let left = left.as_bytes();
     let right = right.as_bytes();
     let mut difference = left.len() ^ right.len();

@@ -19,7 +19,7 @@
 一个（`proxy::tests::only_the_bridges_reach_into_the_vendored_code` 守着）：
 
 - `codex_responses_bridge.rs`：Codex 的 Responses 格式 ↔ Chat 格式；
-- `claude_chat_bridge.rs`：Claude 的 Anthropic 格式 ↔ Chat 格式。
+- `claude_bridge/chat.rs`：Claude 的 Anthropic 格式 ↔ Chat 格式。
 
 其余代码要做协议转换，调用这两个文件里我们自己写的入口。
 
@@ -33,7 +33,7 @@ SHA=<上游新的 commit>
 for f in error.rs json_canonical.rs sse.rs tool_media.rs \
          providers/codex_chat_common.rs providers/codex_responses_sse.rs; do
   curl -sSL "https://raw.githubusercontent.com/farion1231/cc-switch/$SHA/src-tauri/src/proxy/$f" \
-    -o apps/desktop/src-tauri/src/proxy/$f
+    -o crates/yeschoy-bridges/src/proxy/$f
 done
 # 更新下面的 sha256 与上面的提交号，然后 cargo test --lib
 ```

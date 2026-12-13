@@ -34,9 +34,8 @@ use crate::{
 
 /// 桥起来了、并且真的收到过一次成功请求。骨架搬走之后这里保留一个别名，
 /// 免得每个调用方都要改 import —— 它们要的就是「Claude 桥的验证事件」。
-pub(crate) use crate::local_bridge::VerificationEvent;
+pub use crate::local_bridge::VerificationEvent;
 
-#[path = "claude_chat_bridge.rs"]
 mod chat;
 
 /// Only error responses are buffered so the bridge can recognize an upstream
@@ -100,13 +99,13 @@ fn forwarded_header(name: &str, desktop: bool) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClaudeTransport {
+pub enum ClaudeTransport {
     DirectAnthropic,
     ChatBridge,
 }
 
 impl ClaudeTransport {
-    pub(crate) fn credential_value(self) -> &'static str {
+    pub fn credential_value(self) -> &'static str {
         match self {
             Self::DirectAnthropic => "direct_anthropic",
             Self::ChatBridge => "chat_bridge",
@@ -116,7 +115,7 @@ impl ClaudeTransport {
 
 /// 起一座 Claude 桥。骨架、起停、换凭据都在 `local_bridge`，
 /// 这里只把 Claude 自己的路由接上去。
-pub(crate) fn claude_runtime(address: &'static str, prefix: &'static str) -> LocalBridgeRuntime {
+pub fn claude_runtime(address: &'static str, prefix: &'static str) -> LocalBridgeRuntime {
     LocalBridgeRuntime::new(address, prefix, router)
 }
 

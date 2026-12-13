@@ -10,10 +10,10 @@ use crate::local_bridge::LocalBridgeRuntime;
 
 pub(crate) const PROXY_ADDRESS: &str = "127.0.0.1:15733";
 pub(crate) const PROXY_PREFIX: &str = "/cline";
-pub(crate) const PROXY_BASE: &str = "http://127.0.0.1:15733/cline/v1";
+pub const PROXY_BASE: &str = "http://127.0.0.1:15733/cline/v1";
 
 /// 全局唯一的一座 Cline 桥。接入、打开、退出都走它。
-pub(crate) fn global() -> &'static LocalBridgeRuntime {
+pub fn global() -> &'static LocalBridgeRuntime {
     static RUNTIME: std::sync::OnceLock<LocalBridgeRuntime> = std::sync::OnceLock::new();
     RUNTIME.get_or_init(|| {
         LocalBridgeRuntime::new(PROXY_ADDRESS, PROXY_PREFIX, crate::opencode_bridge::router)
