@@ -416,6 +416,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 3. **gate**：
    - `publish` 模式只能从 `main` 运行。
    - 4 处版本必须一致，而且必须严格大于最新的 GitHub release。
+   - 查 GitHub API：这个提交上 ci.yml 的 `Native tests (Windows x64)`、`Native tests (macOS Apple Silicon)` 必须已成功（`scripts/ci/require_green_ci.py`；publish 不绿就拦，dry-run 只告警）。clippy 和 Rust 测试靠它间接保证，gate 自己不编原生代码。
    - 依次执行 `pnpm typecheck`、`pnpm test:unit`、两组 Python unittest、`cargo fmt --check`。
 4. **构建**（用 Rust 1.94.0，通过 `deploy/self-update/build-local.mjs`）：
    - **Windows**：在 Linux 上用 cargo-xwin、zig 和 NSIS 交叉编译。**没有 Authenticode 签名。**

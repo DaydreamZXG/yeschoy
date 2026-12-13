@@ -65,7 +65,7 @@
 | 接入事务前半段、桌面应用重启、本机转发还原的演练 | 测试接缝覆盖不到，`run` 本身也测不到 | [06 · 6.15](06-target-architecture.md) |
 | 还有 6 个已豁免、未被前端调用的 IPC 命令：`scan_tools_read_only`、`scan_desktop_apps_read_only`（等能验证 Windows 的 CI 再删）、`check_line_connectivity_read_only`（要不要做诊断页）、3 个回环 OAuth 命令（站长文档里的可选流程） | 另外 6 个已在 P8 删除；这 6 个删起来要么碰 Windows 专用代码，要么是产品或协议承诺 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
 | P2 的 proxy crate 拆分、PR-2.6（vendored proxy 再同步） | 前者推迟（维护者确认），后者未开始 | [ADR-0002 补记](adr/0002-modular-monolith-single-crate.md)、[07 · 7.3](07-migration-roadmap.md) |
-| 内容签名的落地（Q3：真实密钥、下载主机上的 `.minisig`、仓库变量 `YESCHOY_MODEL_CATALOG_PUBKEY`，没用真实 minisign 走过发布）、CODEOWNERS 与维护者备份（Q8）、发布门禁补 clippy 和 Rust 测试（Q9） | Q3 代码和脚本已做，落地和 Q8、Q9 的取舍要维护者 | [10](10-open-questions.md) |
+| 内容签名落地（Q3：真实密钥、下载主机上的 `.minisig`、仓库变量 `YESCHOY_MODEL_CATALOG_PUBKEY`，没用真实 minisign 走过发布）、发布门禁新增的「核对 CI 已绿」那一步（Q9，没在真实的 release.yml 运行里跑过）、CODEOWNERS 与维护者备份（Q8） | 代码和脚本已做，落地和取舍要维护者 | [10](10-open-questions.md) |
 
 **评估后不做**（理由在对应章节，条件变了再议）：P6 站点边界（[07 · 7.7](07-migration-roadmap.md)）、转发运行时持有方式统一（[10 · Q11](10-open-questions.md)）、`Ownership` 数据声明与 `restore.rs`（[ADR-0005 补记](adr/0005-adapter-contract-and-ownership.md)）、journal 多文件单条目（07 · PR-4.3）、`KaifanApp` 的其余 14 个 `useState` 并进 reducer（07 · PR-7.2c）。
 
