@@ -376,7 +376,8 @@ mod tests {
 
     #[test]
     fn catalog_url_list_preserves_order_and_supports_legacy_builds() {
-        let legacy = Some("https://legacy.example/catalog.json");
+        let legacy_url = "https://legacy.example/catalog.json";
+        let legacy = Some(legacy_url);
         let urls = catalog_urls(
             Some(" https://gitee.example/catalog.json, http://invalid.example ,https://github.example/catalog.json"),
             legacy,
@@ -388,7 +389,7 @@ mod tests {
                 "https://github.example/catalog.json"
             ]
         );
-        assert_eq!(catalog_urls(None, legacy)[0].as_str(), legacy.unwrap());
+        assert_eq!(catalog_urls(None, legacy)[0].as_str(), legacy_url);
         assert_eq!(catalog_urls(Some(" "), legacy), catalog_urls(None, legacy));
         assert!(catalog_urls(None, None).is_empty());
     }
