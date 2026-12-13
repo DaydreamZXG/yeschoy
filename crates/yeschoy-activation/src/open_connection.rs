@@ -73,7 +73,7 @@ fn existing_credential(tool: &str) -> Result<ToolCredential, &'static str> {
     })
 }
 
-pub(crate) async fn connection_open(
+pub async fn connection_open(
     runtimes: Runtimes<'_>,
     request: OpenRequest,
 ) -> Result<OpenResponse, String> {

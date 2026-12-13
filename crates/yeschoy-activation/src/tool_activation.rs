@@ -37,7 +37,7 @@ const TOKEN_PAGE_SIZE: usize = 100;
 /// 最多翻这么多页。中转默认每用户 1000 把密钥，20 页绰绰有余；真有账户超过
 /// 这个数，后面的就当没有 —— 宁可多铸一把，也不在接入路径上无限翻页。
 const TOKEN_PAGE_LIMIT: usize = 20;
-pub(crate) static ACTIVATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub static ACTIVATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const ACTIVATION_PROGRESS_EVENT: &str = "yeschoy://activation-progress";
 const ACTIVATION_PROGRESS_TOTAL: u8 = 7;
 const CONNECTION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -45,7 +45,7 @@ const CONNECTION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECTION_INSPECTION_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
-pub(crate) struct ActivationOperationState {
+pub struct ActivationOperationState {
     active: StdMutex<HashMap<String, Arc<ActivationCancellation>>>,
 }
 
@@ -154,7 +154,7 @@ pub struct ActivationCancelResponse {
     status: &'static str,
 }
 
-pub(crate) fn activation_cancel(
+pub fn activation_cancel(
     state: &ActivationOperationState,
     request: ActivationCancelRequest,
 ) -> Result<ActivationCancelResponse, String> {
@@ -373,12 +373,12 @@ fn bounded_plain_text(value: &str, maximum: usize) -> bool {
 mod configure;
 mod connections;
 mod models;
-#[path = "tool_activation_key.rs"]
 mod pasted_key;
 mod tokens;
 
+pub use connections::restore_connection_for_exit;
 use connections::*;
-pub(crate) use connections::{inspect_on_worker, needs_background, restore_connection_for_exit};
+pub(crate) use connections::{inspect_on_worker, needs_background};
 use models::*;
 use tokens::*;
 
@@ -495,7 +495,7 @@ pub struct ActivationTargetScanResponse {
     targets: Vec<tool_adapters::TargetProjection>,
 }
 
-pub(crate) async fn activation_targets_scan(
+pub async fn activation_targets_scan(
     request: ActivationTargetScanRequest,
 ) -> Result<ActivationTargetScanResponse, String> {
     if !request_id_is_valid(&request.request_id) {
@@ -509,7 +509,7 @@ pub(crate) async fn activation_targets_scan(
     })
 }
 
-pub(crate) async fn activation_configure(
+pub async fn activation_configure(
     events: &dyn EventSink,
     activation_state: &ActivationOperationState,
     account_state: &AccountV2State,
@@ -593,7 +593,7 @@ pub struct ConnectionResponse {
     reason_code: &'static str,
 }
 
-pub(crate) async fn connection_manage(
+pub async fn connection_manage(
     account_state: &AccountV2State,
     runtimes: Runtimes<'_>,
     request: ConnectionRequest,

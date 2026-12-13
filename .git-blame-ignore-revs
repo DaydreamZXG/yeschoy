@@ -16,3 +16,6 @@
 
 # chore(layout): 搬文件：适配器和本机检测成一个 crate（R6，纯 git mv）
 7dbcddc9d7220fcc737251516f74be34121130c9
+
+# chore(layout): 搬文件：还原、安装、接入各成一个 crate（R7，纯 git mv）
+6373a191764df01a676c1632d34e19b8c32ab745

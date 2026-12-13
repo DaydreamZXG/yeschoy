@@ -6379,6 +6379,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "yeschoy-activation"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "futures",
+ "getrandom 0.3.4",
+ "keyring",
+ "log",
+ "reqwest 0.13.2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml_edit 0.24.1+spec-1.1.0",
+ "yeschoy-bridges",
+ "yeschoy-catalog",
+ "yeschoy-credentials",
+ "yeschoy-install",
+ "yeschoy-net",
+ "yeschoy-platform",
+ "yeschoy-recovery",
+ "yeschoy-registry",
+ "yeschoy-station",
+ "yeschoy-tools",
+]
+
+[[package]]
 name = "yeschoy-bridges"
 version = "0.0.0"
 dependencies = [
@@ -6434,47 +6461,52 @@ dependencies = [
 name = "yeschoy-desktop"
 version = "0.5.8"
 dependencies = [
- "aes-gcm",
  "axum",
- "base64 0.22.1",
- "caseless",
  "dirs",
- "flate2",
- "futures",
  "getrandom 0.3.4",
- "http",
- "hyper-util",
- "json5",
- "keyring",
  "log",
  "reqwest 0.12.28",
  "reqwest 0.13.2",
- "rusqlite",
  "semver",
  "serde",
  "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "system-configuration",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-deep-link",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
- "toml_edit 0.24.1+spec-1.1.0",
- "tower",
- "unicode-normalization",
- "uuid",
  "webkit2gtk",
  "windows",
  "windows-sys 0.61.2",
- "winreg 0.56.0",
+ "yeschoy-activation",
  "yeschoy-bridges",
  "yeschoy-catalog",
  "yeschoy-credentials",
+ "yeschoy-install",
  "yeschoy-net",
+ "yeschoy-platform",
+ "yeschoy-recovery",
+ "yeschoy-registry",
+ "yeschoy-station",
+ "yeschoy-tools",
+]
+
+[[package]]
+name = "yeschoy-install"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "caseless",
+ "flate2",
+ "getrandom 0.3.4",
+ "reqwest 0.13.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tokio",
+ "unicode-normalization",
  "yeschoy-platform",
  "yeschoy-registry",
  "yeschoy-station",
@@ -6508,6 +6540,27 @@ dependencies = [
  "tokio",
  "url",
  "windows",
+]
+
+[[package]]
+name = "yeschoy-recovery"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "json5",
+ "log",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "toml_edit 0.24.1+spec-1.1.0",
+ "yeschoy-bridges",
+ "yeschoy-catalog",
+ "yeschoy-credentials",
+ "yeschoy-platform",
+ "yeschoy-registry",
+ "yeschoy-tools",
 ]
 
 [[package]]

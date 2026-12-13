@@ -27,10 +27,10 @@ use crate::tool_registry::ToolId;
 mod follow;
 mod merge;
 
-pub(crate) use follow::{follow_client_location, refresh_model_profiles};
+pub use follow::{follow_client_location, refresh_model_profiles};
 #[cfg(test)]
 use follow::{follow_helper, refresh_profiles, refreshed_bytes};
-pub(crate) use merge::restore_bytes;
+pub use merge::restore_bytes;
 use merge::{document, owned_values_restored, serialize};
 
 const SERVICE: &str = "com.yeschoy.desktop.connection-recovery.v1";
@@ -63,23 +63,23 @@ const BREAK_GLASS_README: &str =
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Receipt {
-    pub(crate) tool_id: String,
-    pub(crate) model_id: String,
-    pub(crate) line_id: String,
-    pub(crate) billing_group: String,
-    pub(crate) updated_at_epoch_ms: u64,
-    pub(crate) requires_background: bool,
+pub struct Receipt {
+    pub tool_id: String,
+    pub model_id: String,
+    pub line_id: String,
+    pub billing_group: String,
+    pub updated_at_epoch_ms: u64,
+    pub requires_background: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Record {
+pub struct Record {
     version: u8,
-    pub(crate) receipt: Receipt,
-    pub(crate) original_known: bool,
-    pub(crate) files: Vec<FileChange>,
-    pub(crate) pending: bool,
+    pub receipt: Receipt,
+    pub original_known: bool,
+    pub files: Vec<FileChange>,
+    pub pending: bool,
     // Only present while a configuration command is in flight. Discarded when
     // it commits; used to preserve the preceding baseline on failed switching.
     previous: Option<Box<Record>>,
@@ -97,7 +97,7 @@ struct RollbackCheckpoint {
 }
 
 impl Record {
-    pub(crate) fn rollback_credential(&self) -> Option<&ToolCredential> {
+    pub fn rollback_credential(&self) -> Option<&ToolCredential> {
         self.rollback_checkpoint
             .as_ref()
             .and_then(|checkpoint| checkpoint.credential.as_ref())
@@ -105,7 +105,7 @@ impl Record {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     Storage,
     Invalid,
     Changed,
@@ -114,21 +114,21 @@ pub(crate) enum Failure {
 type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingRecoveryFailure {
+pub enum PendingRecoveryFailure {
     Load,
     Files,
     Credential,
     Receipt,
 }
 
-pub(crate) struct Store {
+pub struct Store {
     root: PathBuf,
     key: [u8; 32],
 }
 
 // OS-released lock: a crash cannot strand the lock, and separate application
 // processes cannot initialize different keys or interleave configuration writes.
-pub(crate) fn operation_lock_at(root: &Path) -> Result<std::fs::File> {
+pub fn operation_lock_at(root: &Path) -> Result<std::fs::File> {
     let path = root.join("operation.lock");
     common::ensure_safe_target(&path, 64).map_err(|_| Failure::Storage)?;
     std::fs::create_dir_all(root).map_err(|_| Failure::Storage)?;
@@ -147,11 +147,11 @@ pub(crate) fn operation_lock_at(root: &Path) -> Result<std::fs::File> {
 
 /// 「彻底卸载」用：所有应用都改回去、加密备份都没了之后，删掉备份用的密钥。
 /// 还有 `.sealed` 文件时调用方不会走到这里。
-pub(crate) fn forget_encryption_key() -> std::result::Result<(), ()> {
+pub fn forget_encryption_key() -> std::result::Result<(), ()> {
     crate::legacy::delete_secret(SERVICE, "encryption-key").map_err(|_| ())
 }
 
-pub(crate) fn operation_lock() -> Result<std::fs::File> {
+pub fn operation_lock() -> Result<std::fs::File> {
     let home = crate::platform::user_home().ok_or(Failure::Storage)?;
     operation_lock_at(&crate::legacy::data_root(&home).join("connection-recovery"))
 }
@@ -286,7 +286,7 @@ fn recovery_store_is_uninitialized(root: &Path) -> Result<bool> {
 }
 
 impl Store {
-    pub(crate) fn open(create: bool) -> Result<Option<Self>> {
+    pub fn open(create: bool) -> Result<Option<Self>> {
         let home = crate::platform::user_home().ok_or(Failure::Storage)?;
         let root = crate::legacy::data_root(&home).join("connection-recovery");
         // 改名前的恢复记录是用旧名字下那把钥匙封的：读的时候搬过来，记录照样解得开。
@@ -321,14 +321,14 @@ impl Store {
         Ok(self.root.join(format!("{tool}.sealed")))
     }
 
-    pub(crate) fn load(&self, tool: &str) -> Result<Option<Record>> {
+    pub fn load(&self, tool: &str) -> Result<Option<Record>> {
         common::snapshot_bounded(&self.path(tool)?, MAX_JOURNAL)
             .map_err(|_| Failure::Io)?
             .map(|bytes| decode(&self.key, tool, &bytes))
             .transpose()
     }
 
-    pub(crate) fn save(&self, record: &Record) -> Result<()> {
+    pub fn save(&self, record: &Record) -> Result<()> {
         validate_record(&record.receipt.tool_id, record)?;
         let path = self.path(&record.receipt.tool_id)?;
         let bytes = encode(&self.key, &record.receipt.tool_id, record)?;
@@ -413,7 +413,7 @@ impl Store {
         Ok(self.root.join("original").join(tool))
     }
 
-    pub(crate) fn remove(&self, tool: &str) -> Result<()> {
+    pub fn remove(&self, tool: &str) -> Result<()> {
         let path = self.path(tool)?;
         if common::snapshot_bounded(&path, MAX_JOURNAL)
             .map_err(|_| Failure::Io)?
@@ -432,7 +432,7 @@ impl Store {
     /// completed baseline remains available for explicit restore and switching.
     /// The pending receipt is removed/replaced last so partial file or
     /// credential failures stay recoverable.
-    pub(crate) fn recover_pending(
+    pub fn recover_pending(
         &self,
         tool: &str,
         restore_credential: impl FnOnce() -> bool,
@@ -461,7 +461,7 @@ impl Store {
         Ok(true)
     }
 
-    pub(crate) fn begin(
+    pub fn begin(
         &self,
         receipt: Receipt,
         changes: &[FileChange],
@@ -536,7 +536,7 @@ impl Store {
         Ok(record)
     }
 
-    pub(crate) fn finish(&self, record: &mut Record) -> Result<()> {
+    pub fn finish(&self, record: &mut Record) -> Result<()> {
         let mut completed = record.clone();
         completed.pending = false;
         completed.previous = None;
@@ -546,7 +546,7 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn abandon(&self, record: &Record) -> Result<()> {
+    pub fn abandon(&self, record: &Record) -> Result<()> {
         if let Some(previous) = &record.previous {
             self.save(previous)
         } else {
@@ -555,10 +555,10 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Store {
     /// 别的模块的测试用：临时目录里的一份日志，固定钥匙，不碰钥匙串。
-    pub(crate) fn at(root: PathBuf) -> Self {
+    pub fn at(root: PathBuf) -> Self {
         Self {
             root,
             key: [42; 32],
@@ -606,13 +606,13 @@ fn write_protected(path: &Path, bytes: &[u8]) -> Result<()> {
     common::restrict_to_owner(path).map_err(|_| Failure::Io)
 }
 
-pub(crate) fn restore_files(record: &Record) -> Result<bool> {
+pub fn restore_files(record: &Record) -> Result<bool> {
     restore_files_inner(record, false)
 }
 
 // Restoring an interrupted switch is not the user's explicit "disconnect and
 // restore original settings" action. Never remove the preceding good setup.
-pub(crate) fn restore_attempt(record: &Record) -> Result<bool> {
+pub fn restore_attempt(record: &Record) -> Result<bool> {
     let checkpoint = record
         .rollback_checkpoint
         .as_ref()
@@ -694,7 +694,7 @@ fn restore_files_inner(record: &Record, require_owned_restored: bool) -> Result<
 /// 文件是不是还是接入时写下的那样。一字不差当然算；Cline、Hermes、OpenClaw、ZCode
 /// 的设置文件它们自己和用户平时都会改，看的是我们写的那一块还在不在、还是不是
 /// 那个样子，别处动了不算。
-pub(crate) fn configuration_matches(record: &Record) -> bool {
+pub fn configuration_matches(record: &Record) -> bool {
     record.files.iter().all(|file| {
         let Some(current) = common::snapshot(&file.path).ok().flatten() else {
             return false;
@@ -726,13 +726,13 @@ fn still_ours(tool: &str, path: &Path, ours: &[u8], now: &[u8]) -> bool {
 /// "connected" and "open" answered `settings_changed` with no way out.
 ///
 /// Reporting is all this does. The user's files are never rewritten here.
-pub(crate) fn requires_gateway_migration(tool: &str, record: &Record) -> bool {
+pub fn requires_gateway_migration(tool: &str, record: &Record) -> bool {
     recovery_rules(tool).is_some_and(|rules| rules.outdated_gateway(&record.files))
 }
 
 /// A legacy cleanup never invents previous models, credentials or providers.
 /// Only exact adapter-owned YesChoy identities are eligible for removal.
-pub(crate) fn legacy_clean(
+pub fn legacy_clean(
     tool: &str,
     path: &Path,
     bytes: Option<&[u8]>,

@@ -29,42 +29,24 @@ yeschoy-station.workspace = true
 yeschoy-credentials.workspace = true
 yeschoy-bridges.workspace = true
 yeschoy-tools.workspace = true
-aes-gcm = "0.10.3"
-axum.workspace = true
-base64.workspace = true
+yeschoy-recovery.workspace = true
+yeschoy-install.workspace = true
+yeschoy-activation.workspace = true
 dirs.workspace = true
-caseless = "=0.2.2"
-futures.workspace = true
 getrandom.workspace = true
-http.workspace = true
-hyper-util.workspace = true
-json5.workspace = true
-keyring.workspace = true
 log.workspace = true
 reqwest.workspace = true
-rusqlite = { version = "=0.32.1", features = ["bundled"] }
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
-sha2.workspace = true
 tauri = { version = "2.8.2", default-features = false, features = ["wry", "tray-icon"] }
 tauri-plugin-updater = { version = "=2.9.0", default-features = false, features = ["native-tls", "zip"] }
 # 应用更新用的 reqwest 0.12：打开 socks，系统代理是 SOCKS5 时也能查更新、下载更新。
 reqwest_updater = { package = "reqwest", version = "=0.12.28", default-features = false, features = ["socks"] }
 tokio.workspace = true
-tower.workspace = true
-toml_edit.workspace = true
-unicode-normalization = "=0.1.25"
-uuid.workspace = true
-# 命令行工具的官方包有 tar.gz；两者本来就在 lock 与本地缓存里（更新插件在用）。
-flate2 = "1"
-tar = "0.4"
-zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tauri-plugin-deep-link = "=2.4.10"
 
 [target.'cfg(windows)'.dependencies]
-winreg.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_Storage_Packaging_Appx", "Win32_Security_Cryptography", "Win32_Security_WinTrust", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Threading"] }
 windows.workspace = true
 
@@ -75,12 +57,11 @@ tauri-plugin-single-instance = { version = "=2.4.0", features = ["deep-link"] }
 # 和 wry 用的是同一份；只为了接「渲染进程没了」这个信号。
 webkit2gtk = "2.0"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-system-configuration.workspace = true
-
 [dev-dependencies]
 # 测试里用内存钥匙串，不碰系统钥匙串。
 yeschoy-platform = { workspace = true, features = ["test-support"] }
 yeschoy-station = { workspace = true, features = ["test-support"] }
 yeschoy-bridges = { workspace = true, features = ["test-support"] }
 yeschoy-tools = { workspace = true, features = ["test-support"] }
+yeschoy-recovery = { workspace = true, features = ["test-support"] }
+axum.workspace = true

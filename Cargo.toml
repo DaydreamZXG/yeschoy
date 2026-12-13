@@ -25,7 +25,11 @@ yeschoy-station = { path = "crates/yeschoy-station" }
 yeschoy-credentials = { path = "crates/yeschoy-credentials" }
 yeschoy-bridges = { path = "crates/yeschoy-bridges" }
 yeschoy-tools = { path = "crates/yeschoy-tools" }
+yeschoy-recovery = { path = "crates/yeschoy-recovery" }
+yeschoy-install = { path = "crates/yeschoy-install" }
+yeschoy-activation = { path = "crates/yeschoy-activation" }
 
+aes-gcm = "0.10.3"
 # 原样拷贝的 proxy/ 要的：async-stream 0.3.6、bytes、thiserror 2.0.18 本来就在 lock 与本地缓存里。
 async-stream = "0.3"
 
@@ -33,8 +37,11 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 
 base64 = "0.22"
 bytes = "1.5"
+caseless = "=0.2.2"
 # 只用来找系统分给应用的数据目录；6.0.0 本来就在 lock 里（tauri 依赖它）。
 dirs = "6"
+# 命令行工具的官方包有 tar.gz；两者本来就在 lock 与本地缓存里（更新插件在用）。
+flate2 = "1"
 futures = "0.3"
 getrandom = "0.3"
 http = "1"
@@ -48,18 +55,22 @@ minisign-verify = "=0.2.5"
 quick-xml = "0.42"
 semver = "1"
 reqwest = { version = "=0.13.2", default-features = false, features = ["json", "native-tls", "socks", "stream"] }
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 serde_yaml = "0.9"
 sha2 = "0.10"
+tar = "0.4"
 toml_edit = { version = "0.24", features = ["serde"] }
 thiserror = "2.0"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tower = { version = "0.5", default-features = false }
+unicode-normalization = "=0.1.25"
 # reqwest::Url 就是它；平台层只要解析网址，不必拉进整个 reqwest。2.5.8 本来就在 lock 里。
 url = "2"
 # vendored 的 proxy/usage/parser.rs 和站点层的设备 ID 都要；1.22.0 已在 lock 与本地缓存里。
 uuid = { version = "1.11", features = ["v4"] }
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 winreg = "=0.56.0"
 # 各 crate 自己加用得到的 features。
 windows-sys = "0.61"

@@ -1,0 +1,38 @@
+[package]
+name = "yeschoy-recovery"
+version = "0.0.0"
+description = "YesChoy: encrypted config baseline backup, three-way restore merge, and startup follow"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[features]
+# `Store::at` 固定测试密钥替身；只在 [dev-dependencies] 里打开，发布构建里打开会直接编译失败。
+test-support = []
+
+[dependencies]
+yeschoy-registry.workspace = true
+yeschoy-platform.workspace = true
+yeschoy-catalog.workspace = true
+yeschoy-credentials.workspace = true
+yeschoy-tools.workspace = true
+aes-gcm.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+json5.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+yeschoy-platform = { workspace = true, features = ["test-support"] }
+yeschoy-bridges.workspace = true
+yeschoy-tools = { workspace = true, features = ["test-support"] }

@@ -20,7 +20,7 @@ pub mod hermes_bridge;
 pub mod local_bridge;
 pub mod openclaw_bridge;
 pub mod opencode_bridge;
-pub mod token_estimate;
+mod token_estimate;
 
 // 原样拷贝的上游代码和它的数据结构：不导出，别的 crate 用不到。
 mod provider;

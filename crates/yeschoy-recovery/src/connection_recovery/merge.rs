@@ -213,7 +213,7 @@ pub(super) fn serialize(path: &Path, current: Option<&[u8]>, value: &Value) -> R
     }
 }
 
-pub(crate) fn restore_bytes(
+pub fn restore_bytes(
     tool: &str,
     file: &FileChange,
     current: Option<&[u8]>,

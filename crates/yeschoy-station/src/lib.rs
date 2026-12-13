@@ -16,17 +16,17 @@ use yeschoy_net as net_route;
 use yeschoy_platform::{events, legacy, origin_rules, platform, shutdown_coordinator, ui_language};
 use yeschoy_registry as tool_registry;
 
-pub mod account_finance;
+mod account_finance;
 pub mod account_v2;
 pub mod connectivity;
 pub mod connectivity_core;
 // Client-first OAuth preparation. Deliberately dormant until the server and
 // local-bridge bearer/billing contract are deployed and integration-tested.
-pub mod oauth_pkce;
+mod oauth_pkce;
 pub mod probe_marks;
 pub mod request_diagnostics;
 pub mod station_connect;
-pub mod station_connect_exchange;
+mod station_connect_exchange;
 pub mod station_connect_loopback;
 pub mod station_probe;
 pub mod station_trust;

@@ -10,46 +10,42 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=embedded-custom-
 #[cfg(not(feature = "custom-protocol"))]
 const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 
-// 已经搬进独立 crate 的模块在这里取个同名的别名，crate 里其余代码照旧写
-// `crate::legacy::…`；后续阶段搬走调用方时再逐个换成直接引用。
-use yeschoy_bridges::{claude_bridge, local_bridge};
-#[cfg(test)]
-use yeschoy_bridges::{openclaw_bridge, opencode_bridge};
+// 领域层全部在 crates/* 的独立 crate 里，这里取同名别名给应用壳用。
+use yeschoy_activation::{claude_login_takeover, exit_restore, open_connection, tool_activation};
+use yeschoy_bridges::local_bridge;
 use yeschoy_catalog::{model_catalog, provider_presets};
 use yeschoy_credentials::tool_credentials;
+use yeschoy_install::app_installation;
 use yeschoy_net as net_route;
 use yeschoy_platform::{
     events, legacy, logging, platform, shutdown_coordinator, storage, ui_language,
 };
+use yeschoy_recovery::connection_recovery;
+#[cfg(target_os = "windows")]
 use yeschoy_registry as tool_registry;
 use yeschoy_station::{
-    account_v2, connectivity, connectivity_core, probe_marks, request_diagnostics, station_connect,
-    station_connect_loopback, station_probe, station_trust, upstream_auth,
+    account_v2, connectivity, probe_marks, station_connect, station_connect_loopback,
+    station_probe, station_trust, upstream_auth,
 };
 use yeschoy_tools::{desktop_app_discovery, manual_locations, tool_adapters, tool_discovery};
 
-mod app_installation;
 mod app_update;
-mod claude_login_takeover;
 #[cfg(test)]
 mod codex_e2e;
-mod codex_history_takeover;
 mod commands;
-mod connection_recovery;
 mod data_purge;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod deep_link;
-mod exit_restore;
+#[cfg(test)]
+mod exit_restore_guards;
 mod feedback;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg(target_os = "linux")]
 mod linux_renderer;
 mod native_shell;
-mod open_connection;
 mod station_upstream;
 mod tauri_events;
-mod tool_activation;
 mod update_channel;
 mod window_appearance;
 

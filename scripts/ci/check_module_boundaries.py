@@ -1,31 +1,17 @@
-"""Rust 模块分层边界检查：生产代码里的 `crate::` 引用只许往下层走。
+"""Rust workspace 分层边界检查：Cargo 依赖图、proxy 引用白名单与 crate 内部模块环。
 
-正在从单 crate 搬到 workspace 多 crate（docs/architecture/12-open-source-restructure.md）。
-搬迁期间两种口径并存：
+全部 11 个领域层已经独立成 `crates/*`，跨层越界引用由 Rust 编译器直接拒绝；本脚本守住
+编译器本身不检查的三件事（docs/architecture/12-open-source-restructure.md 12.3、12.8）：
 
-- 还在应用壳 crate 里的模块，照旧做下面的词法扫描。已经搬进 `crates/` 的模块，
-  在 lib.rs 里用 `use yeschoy_xxx::名字;` 取了同名别名，扫描把别名当成那一层的
-  模块，引用它的边照样核对。
-- 搬出去的 crate 之间的依赖由 Cargo 强制：`crate_problems` 读 `cargo metadata`，
-  要求每个 `crates/*` 只依赖 ALLOWED 放行的层对应的 crate，并且不依赖 tauri。
-
-分层见 docs/architecture/06-target-architecture.md 6.2。文件原地不动，分层先落在
-这张表里（搬目录会打断 git blame 和在途分支）；表和检查在同一个文件里，改分层就
-得改这个脚本，文档改了脚本没改的情况不会发生。
-
-规则：
-- 每个顶层模块（`src/<name>.rs` 或 `src/<name>/`）都要在 LAYERS 里登记；新模块
-  不登记、登记的模块已不存在，都失败。
-- 同层随便引用；跨层只能引用 ALLOWED 里列出的层。EXCEPTIONS 把一条跨层边限定到
-  具体路径前缀（例如转发只许碰 `upstream_auth`）。
-- KNOWN_VIOLATIONS 是迁移期的棘轮：现存违规逐条点名。新增的失败；已经修掉却还
-  留在名单里的也失败，名单只会变短。
-- 层内的模块环只许是 INTRA_LAYER_CYCLES 点名的那几个，同样双向核对。
-- ALLOWED 本身必须无环，所以违规清零之后层与层之间就不可能成环。
-
-只看生产代码：`#[cfg(test)]` 标注的条目、`tests.rs`、只在测试里编译的顶层模块都
-不算；注释和字符串里的 `crate::` 不算。口径基于词法，不做名字解析：
-`use crate::a; a::b()` 记作对 `a` 的引用。
+1. **workspace 依赖图（`crate_problems`）**：读 `cargo metadata`，要求每个 `crates/*`
+   都登记在 `CRATE_LAYERS`，只依赖 `ALLOWED` 放行的层，且一律不依赖 `tauri*`；同时要求
+   应用壳 `apps/desktop/src-tauri/src/lib.rs` 里除测试模块外只有 `APP_MODULES` 登记的
+   app 层模块，防止领域代码回流进应用壳。
+2. **vendored `proxy/` 引用白名单（`proxy_problems`）**：`crates/yeschoy-bridges/src/`
+   里只有 `claude_bridge/chat.rs`、`codex_responses_bridge.rs` 和 `proxy/` 自己可以碰
+   `crate::proxy`。
+3. **crate 内部模块环（`crate_cycle_problems`）**：对每个 `crates/*/src/` 统计生产代码
+   模块依赖环，与 `CRATE_CYCLES` 双向核对（新增环失败，已拆掉的环不删也失败）。
 
 用法：python3 scripts/ci/check_module_boundaries.py [--json]
 """
@@ -39,97 +25,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "apps" / "desktop" / "src-tauri" / "src"
 
-# 由下往上。每层能依赖哪些层写在 ALLOWED 里，不靠这个顺序推断；顺序只用来排版。
-LAYERS = {
-    # 工具注册表：纯数据，不引用任何模块，谁都能用。
-    "registry": {"tool_registry"},
-    # 平台原语：HOME、数据目录、钥匙串、日志、界面语言、窗口外观、退出闸门。
-    "platform": {
-        # 领域层发给界面的事件（EventSink）：领域代码靠它发进度，不认识 Tauri。
-        "events",
-        "legacy",
-        "logging",
-        # 站点地址的硬规则（原 station_origin）：凭据层和站点层都要用，放在最底下。
-        "origin_rules",
-        "platform",
-        "shutdown_coordinator",
-        "storage",
-        "ui_language",
-    },
-    "net": {"net_route"},
-    "catalog": {"model_catalog", "provider_presets", "tool_model_profile"},
-    "station": {
-        "account_finance",
-        "account_v2",
-        "connectivity",
-        "connectivity_core",
-        "oauth_pkce",
-        "probe_marks",
-        "request_diagnostics",
-        "station_connect",
-        "station_connect_exchange",
-        "station_connect_loopback",
-        "station_probe",
-        "station_trust",
-        # 设备凭据对外的口子，背后是 account_v2::app_token；应用壳拿它实现 UpstreamAuth。
-        "upstream_auth",
-    },
-    # 钥匙串里的应用凭据。转发要读它，所以单独一层、在转发之下。
-    "credentials": {"tool_credentials"},
-    # 原样拷贝的 CC Switch 代码（proxy、它的数据结构 provider）是 yeschoy-bridges 的私有
-    # 模块：别的 crate 引用不到，crate 里只有两座桥能碰（proxy::tests 守着）。
-    "bridges": {
-        "claude_bridge",
-        "cline_bridge",
-        "codex_responses_bridge",
-        "hermes_bridge",
-        "local_bridge",
-        "openclaw_bridge",
-        "opencode_bridge",
-        "provider",
-        "proxy",
-        "token_estimate",
-    },
-    # 适配器在转发之上：适配器负责起停自己的转发、把转发地址写进应用配置。
-    "tools": {
-        "common",
-        "desktop_app_discovery",
-        "desktop_app_discovery_core",
-        "manual_locations",
-        "manual_store",
-        "shell_environment",
-        "tool_adapters",
-        "tool_discovery",
-        "tool_discovery_core",
-        "tool_selection_core",
-        "windows_cli_locations",
-    },
-    "recovery": {"connection_recovery"},
-    "install": {"app_installation"},
-    "activation": {
-        "claude_login_takeover",
-        "codex_history_takeover",
-        "exit_restore",
-        "open_connection",
-        "tool_activation",
-    },
-    # 应用壳：lib.rs/main.rs 不在表里，它们本来就依赖一切。只有这一层可以用 Tauri：
-    # commands/ 是注册给界面的全部命令，deep_link 和 tauri_events 把深链接、事件接到
-    # 领域层，其余是窗口、菜单托盘、更新器这些本来就属于框架的东西。
-    "app": {
-        "app_update",
-        "commands",
-        "data_purge",
-        "deep_link",
-        "feedback",
-        "linux_renderer",
-        "native_shell",
-        "station_upstream",
-        "tauri_events",
-        "update_channel",
-        "window_appearance",
-    },
-}
+FRAMEWORK_LAYER = "app"
 
 _BASE = {"registry", "platform"}
 ALLOWED = {
@@ -145,15 +41,22 @@ ALLOWED = {
     "install": _BASE | {"net", "catalog", "station", "credentials", "tools"},
     "activation": _BASE
     | {"net", "catalog", "station", "credentials", "bridges", "tools", "recovery", "install"},
-    "app": set(LAYERS) - {"app"},
+    FRAMEWORK_LAYER: {
+        "registry",
+        "platform",
+        "net",
+        "catalog",
+        "station",
+        "credentials",
+        "bridges",
+        "tools",
+        "recovery",
+        "install",
+        "activation",
+    },
 }
 
-# 跨层边只放行到这些路径前缀（层不在 ALLOWED 里也可以靠这里放行一部分）。
-# 现在是空的：转发贴设备凭据改成了注入的 UpstreamAuth（local_bridge::upstream），
-# 由应用壳的 station_upstream 接到站点层。
-EXCEPTIONS: dict[tuple[str, str], tuple[str, ...]] = {}
-
-# 已经搬进 `crates/` 的 crate 属于哪一层。crate 之间的依赖照 ALLOWED 核对。
+# 全部 11 个领域 crate 与层的对应；不允许存在任何分层例外。
 CRATE_LAYERS = {
     "yeschoy-registry": "registry",
     "yeschoy-platform": "platform",
@@ -163,22 +66,40 @@ CRATE_LAYERS = {
     "yeschoy-credentials": "credentials",
     "yeschoy-bridges": "bridges",
     "yeschoy-tools": "tools",
+    "yeschoy-recovery": "recovery",
+    "yeschoy-install": "install",
+    "yeschoy-activation": "activation",
 }
+
+# 应用壳（apps/desktop/src-tauri/src/）只放 app 层模块，领域逻辑一律放在 crates/*。
+APP_MODULES = frozenset(
+    {
+        "app_update",
+        "commands",
+        "data_purge",
+        "deep_link",
+        "feedback",
+        "linux_renderer",
+        "native_shell",
+        "station_upstream",
+        "tauri_events",
+        "update_channel",
+        "window_appearance",
+    }
+)
+
 # 领域 crate 一律不许依赖的框架。
 FORBIDDEN_IN_CRATES = ("tauri",)
-# 应用壳 crate 里只有这一层的模块可以写 `tauri::`、`tauri_plugin_*::`。
-FRAMEWORK_LAYER = "app"
-_FRAMEWORK = re.compile(r"(?<![\w$])tauri(?:_plugin_\w+)?\s*::")
 
-# 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加；P2 之后已经清零。
-KNOWN_VIOLATIONS: frozenset[str] = frozenset()
+# `crates/yeschoy-bridges/src/` 里允许引用 `crate::proxy` 的生产文件。
+PROXY_ALLOWED_CALLERS = frozenset(
+    {
+        "claude_bridge/chat.rs",
+        "codex_responses_bridge.rs",
+    }
+)
 
-# 允许存在的层内模块环（每项是环里全部模块）。tools 层原来的 5 模块环在 R6 拆掉了，
-# 站点层的 4 模块环随 crate 记在 CRATE_CYCLES 里。
-INTRA_LAYER_CYCLES: frozenset[frozenset[str]] = frozenset()
-
-# 搬进 `crates/` 之后，crate 内部的模块环照样要点名：crate -> 允许的环。
-# 同样双向核对，环拆掉了要从这里删。
+# 每个 `crates/*` 内部允许存在的模块环（双向核对，环拆掉了必须从这里删）。
 CRATE_CYCLES: dict[str, frozenset[frozenset[str]]] = {
     "yeschoy-station": frozenset(
         {frozenset({"account_v2", "station_connect", "station_connect_exchange", "station_trust"})}
@@ -327,17 +248,11 @@ def crate_paths(text: str) -> list[tuple[int, str]]:
 
 _MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 _PATH_MOUNT = re.compile(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;')
-
-
 _ALIAS = re.compile(r"^\s*use\s+(yeschoy_\w+)\s*(::\s*\{[^}]*\}|::\s*\w+|as\s+\w+)\s*;", re.M)
 
 
 def aliases(lib_rs: str) -> dict[str, str]:
-    """lib.rs 根上给搬进 workspace crate 的模块取的别名：别名 -> crate 包名。
-
-    认三种写法：`use yeschoy_x as name;`、`use yeschoy_x::name;`、
-    `use yeschoy_x::{a, b};`。
-    """
+    """lib.rs 根上给 workspace crate 模块取的别名：别名 -> crate 包名。"""
     found: dict[str, str] = {}
     for crate, rest in _ALIAS.findall(blank(lib_rs)):
         package = crate.replace("_", "-")
@@ -352,46 +267,18 @@ def aliases(lib_rs: str) -> dict[str, str]:
     return found
 
 
-def top_modules(lib_rs: str) -> tuple[set[str], set[str]]:
-    """lib.rs 声明的顶层模块（含搬出去的模块的别名），以及其中只在测试里编译的。"""
-    modules, test_only = set(aliases(lib_rs)), set()
+def own_modules(lib_rs: str) -> set[str]:
+    """lib.rs 声明的非测试本地 `mod`（不含 `use yeschoy_*` 别名）。"""
+    found = set()
     for attrs, name in _MOD.findall(blank(lib_rs)):
-        modules.add(name)
-        if _CFG_TEST.search(attrs):
-            test_only.add(name)
-    return modules, test_only
-
-
-def framework_lines(text: str) -> list[int]:
-    """生产代码里写到 Tauri 的行号（已经过 blank 和 production）。"""
-    return sorted({text.count("\n", 0, m.start()) + 1 for m in _FRAMEWORK.finditer(text)})
-
-
-def crate_modules(root: Path = ROOT) -> dict[str, str]:
-    """`crates/*` 的 lib.rs 里声明的模块（含私有的）：模块 -> crate 包名。
-
-    应用壳不一定给每个模块都取别名（用不到就不取），所以模块登记以 crate 自己的
-    清单为准。"""
-    found: dict[str, str] = {}
-    for lib in sorted((root / "crates").glob("*/src/lib.rs")):
-        package = lib.parent.parent.name
-        for name in re.findall(
-            r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;",
-            blank(lib.read_text(encoding="utf-8")),
-            re.M,
-        ):
-            found[name] = package
+        if not _CFG_TEST.search(attrs):
+            found.add(name)
     return found
 
 
-def collect(
-    src: Path,
-    extra_modules: "set[str] | frozenset[str]" = frozenset(),
-) -> tuple[dict[str, list[tuple[str, int, str]]], set[str], dict[str, list[str]]]:
-    """每个顶层模块的生产代码引用：模块 -> [(文件, 行, 路径)]；以及每个模块写到
-    Tauri 的位置：模块 -> ["文件:行"]。`extra_modules` 是已经搬进 crate 的模块。"""
-    modules, test_only = top_modules((src / "lib.rs").read_text(encoding="utf-8"))
-    modules |= set(extra_modules)
+def collect_crate(src: Path) -> tuple[dict[str, list[tuple[str, int, str]]], set[str]]:
+    """单个 crate 内部各本地模块的生产代码 `crate::` 引用。"""
+    modules = own_modules((src / "lib.rs").read_text(encoding="utf-8"))
     files = {
         p.relative_to(src).as_posix(): p.read_text(encoding="utf-8")
         for p in sorted(src.rglob("*.rs"))
@@ -405,8 +292,7 @@ def collect(
             mounted = (Path(rel).parent / target).as_posix()
             if mounted in owner:
                 owner[mounted] = owner[rel]
-    refs: dict[str, list[tuple[str, int, str]]] = {m: [] for m in modules - test_only}
-    framework: dict[str, list[str]] = {}
+    refs: dict[str, list[tuple[str, int, str]]] = {m: [] for m in modules}
     for rel, text in files.items():
         module = owner[rel]
         if module not in refs or rel.endswith("/tests.rs"):
@@ -416,26 +302,7 @@ def collect(
             target = path.split("::", 1)[0]
             if target in modules and target != module:
                 refs[module].append((rel, line, path))
-        for line in framework_lines(code):
-            framework.setdefault(module, []).append(f"{rel}:{line}")
-    return refs, modules - test_only, framework
-
-
-def layer_of() -> dict[str, str]:
-    owners: dict[str, str] = {}
-    for layer, members in LAYERS.items():
-        for module in members:
-            if module in owners:
-                raise BoundaryError(f"{module} is listed in two layers")
-            owners[module] = layer
-    return owners
-
-
-def permitted(source_layer: str, target_layer: str, path: str) -> bool:
-    if source_layer == target_layer or target_layer in ALLOWED[source_layer]:
-        return True
-    prefixes = EXCEPTIONS.get((source_layer, target_layer), ())
-    return any(path == p or path.startswith(p + "::") for p in prefixes)
+    return refs, modules
 
 
 def _cycles(edges: dict[str, set[str]]) -> list[tuple[str, ...]]:
@@ -470,96 +337,30 @@ def _cycles(edges: dict[str, set[str]]) -> list[tuple[str, ...]]:
     return sorted(found, key=lambda c: (-len(c), c))
 
 
-def analyse(
-    refs: dict[str, list[tuple[str, int, str]]],
-    modules: set[str],
-    framework: "dict[str, list[str]] | None" = None,
-) -> dict:
-    owners = layer_of()
-    unmapped = sorted(modules - set(owners))
-    missing = sorted(set(owners) - modules)
-    violations: dict[str, list[str]] = {}
-    module_edges: dict[str, set[str]] = {m: set() for m in modules}
-    layer_edges: dict[str, set[str]] = {layer: set() for layer in LAYERS}
-    for module, items in refs.items():
-        if module not in owners:
-            continue
-        for rel, line, path in items:
-            target = path.split("::", 1)[0]
-            if target not in owners:
-                continue
-            module_edges[module].add(target)
-            source_layer, target_layer = owners[module], owners[target]
-            if source_layer != target_layer:
-                layer_edges[source_layer].add(target_layer)
-            if not permitted(source_layer, target_layer, path):
-                violations.setdefault(f"{module} -> {target}", []).append(f"{rel}:{line} crate::{path}")
-    intra = {
-        m: {t for t in targets if owners.get(t) == owners.get(m)}
-        for m, targets in module_edges.items()
-    }
-    return {
-        "modules": len(modules),
-        "unmapped": unmapped,
-        "missing": missing,
-        "violations": violations,
-        "layer_cycles": _cycles(layer_edges),
-        "module_cycles": _cycles(module_edges),
-        "intra_layer_cycles": _cycles(intra),
-        # 写到 Tauri 的非应用壳模块：领域层要的框架能力一律经 trait 注入（12.4）。
-        "framework_outside_app": {
-            module: places
-            for module, places in sorted((framework or {}).items())
-            if owners.get(module, FRAMEWORK_LAYER) != FRAMEWORK_LAYER
-        },
-    }
-
-
-def problems(report: dict, known=None, cycles=None) -> list[str]:
-    known = KNOWN_VIOLATIONS if known is None else known
-    cycles = INTRA_LAYER_CYCLES if cycles is None else cycles
-    found = []
-    if report["unmapped"]:
-        found.append(f"Modules missing from LAYERS: {report['unmapped']}")
-    if report["missing"]:
-        found.append(f"LAYERS lists modules that no longer exist: {report['missing']}")
-    for module, places in report.get("framework_outside_app", {}).items():
-        found.append(
-            f"{module} uses Tauri ({', '.join(places[:3])}); only the {FRAMEWORK_LAYER} layer may, "
-            "inject what the domain needs through a trait instead"
-        )
-    new = sorted(set(report["violations"]) - known)
-    for key in new:
-        found.append(f"New boundary violation {key}: " + "; ".join(report["violations"][key][:3]))
-    stale = sorted(known - set(report["violations"]))
-    if stale:
-        found.append(f"Fixed violations still listed in KNOWN_VIOLATIONS (remove them): {stale}")
-    actual = {frozenset(c) for c in report["intra_layer_cycles"]}
-    for cycle in sorted(actual - cycles, key=sorted):
-        found.append(f"New intra-layer cycle: {sorted(cycle)}")
-    for cycle in sorted(cycles - actual, key=sorted):
-        found.append(f"Intra-layer cycle no longer exists (remove it): {sorted(cycle)}")
-    return found
-
-
 def crate_problems(metadata: dict, lib_rs: str) -> list[str]:
-    """workspace 里 `crates/*` 的依赖和别名是否守规矩（`metadata` 是 `cargo metadata` 的输出）。"""
+    """workspace 里 `crates/*` 的依赖图、应用壳模块名单与别名是否守规矩。"""
     found = []
-    owners = layer_of()
+    expected_layers = set(ALLOWED) - {FRAMEWORK_LAYER}
+    actual_layers = set(CRATE_LAYERS.values())
+    if actual_layers != expected_layers:
+        found.append(
+            f"CRATE_LAYERS layers {sorted(actual_layers)} != ALLOWED domain layers {sorted(expected_layers)}"
+        )
+
+    app_own = own_modules(lib_rs)
+    unregistered_app = sorted(app_own - APP_MODULES)
+    missing_app = sorted(APP_MODULES - app_own)
+    if unregistered_app:
+        found.append(
+            f"App shell modules missing from APP_MODULES (move domain code into crates/*): {unregistered_app}"
+        )
+    if missing_app:
+        found.append(f"APP_MODULES lists modules that no longer exist: {missing_app}")
+
     for module, package in sorted(aliases(lib_rs).items()):
         if package not in CRATE_LAYERS:
             found.append(f"{module} is aliased from {package}, which is not in CRATE_LAYERS")
-        elif owners.get(module) != CRATE_LAYERS[package]:
-            found.append(
-                f"{module} is aliased from {package} ({CRATE_LAYERS[package]}) "
-                f"but LAYERS puts it in {owners.get(module)}"
-            )
-    for module, package in sorted(crate_modules().items()):
-        if package in CRATE_LAYERS and owners.get(module) != CRATE_LAYERS[package]:
-            found.append(
-                f"{module} lives in {package} ({CRATE_LAYERS[package]}) "
-                f"but LAYERS puts it in {owners.get(module)}"
-            )
+
     members = set(metadata.get("workspace_members", []))
     seen = set()
     for package in metadata.get("packages", []):
@@ -591,28 +392,56 @@ def crate_problems(metadata: dict, lib_rs: str) -> list[str]:
     return found
 
 
-def crate_cycle_problems(root: Path = ROOT, allowed=None) -> list[str]:
+def proxy_problems(root: Path = ROOT) -> list[str]:
+    """`yeschoy-bridges` 里只有名单上的桥接文件可以引用 vendored `crate::proxy`。"""
+    bridges_src = root / "crates" / "yeschoy-bridges" / "src"
+    if not bridges_src.is_dir():
+        return [f"Missing bridges crate source directory: {bridges_src}"]
+    found = []
+    for path in sorted(bridges_src.rglob("*.rs")):
+        rel = path.relative_to(bridges_src).as_posix()
+        if rel in ("lib.rs",) or rel.startswith("proxy/") or rel in PROXY_ALLOWED_CALLERS:
+            continue
+        code = production(blank(path.read_text(encoding="utf-8")))
+        bad = [
+            line
+            for line, crate_path in crate_paths(code)
+            if crate_path == "proxy" or crate_path.startswith("proxy::")
+        ]
+        if bad:
+            found.append(
+                f"crates/yeschoy-bridges/src/{rel}:{bad[0]} references crate::proxy; "
+                f"only {sorted(PROXY_ALLOWED_CALLERS)} may reach into vendored proxy/"
+            )
+    return found
+
+
+def crate_cycle_problems(root: Path = ROOT, allowed=None) -> tuple[list[str], dict[str, list[list[str]]]]:
     """每个 `crates/*` 内部的模块环，和 CRATE_CYCLES 双向核对。"""
     allowed = CRATE_CYCLES if allowed is None else allowed
     found, seen = [], set()
+    reported: dict[str, list[list[str]]] = {}
     for lib in sorted((root / "crates").glob("*/src/lib.rs")):
         package = lib.parent.parent.name
         seen.add(package)
-        src = lib.parent
-        refs, modules, _ = collect(src)
-        own = modules - set(aliases(lib.read_text(encoding="utf-8")))
+        refs, own = collect_crate(lib.parent)
         edges = {
             m: {path.split("::", 1)[0] for _, _, path in refs.get(m, [])} & own for m in own
         }
-        actual = {frozenset(c) for c in _cycles(edges)}
+        cycles_found = _cycles(edges)
+        if cycles_found:
+            reported[package] = [list(c) for c in cycles_found]
+        actual = {frozenset(c) for c in cycles_found}
         expected = allowed.get(package, frozenset())
         for cycle in sorted(actual - expected, key=sorted):
             found.append(f"New module cycle inside {package}: {sorted(cycle)}")
         for cycle in sorted(expected - actual, key=sorted):
-            found.append(f"Module cycle inside {package} no longer exists (remove it): {sorted(cycle)}")
+            found.append(
+                f"Module cycle inside {package} no longer exists (remove it): {sorted(cycle)}"
+            )
     for package in sorted(set(allowed) - seen):
         found.append(f"CRATE_CYCLES lists crates that no longer exist: {package}")
-    return found
+    return found, reported
 
 
 def cargo_metadata() -> dict:
@@ -636,21 +465,29 @@ def main(argv: list[str]) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     try:
-        report = analyse(*collect(SRC, set(crate_modules())))
-        errors = problems(report)
-        errors += crate_problems(cargo_metadata(), (SRC / "lib.rs").read_text(encoding="utf-8"))
-        errors += crate_cycle_problems()
+        lib_rs = (SRC / "lib.rs").read_text(encoding="utf-8")
+        errors = crate_problems(cargo_metadata(), lib_rs)
+        errors += proxy_problems()
+        cycle_errors, reported_cycles = crate_cycle_problems()
+        errors += cycle_errors
     except (BoundaryError, OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         print(f"Module boundary check failed: {error}", file=sys.stderr)
         return 1
+    report = {
+        "crates": len(CRATE_LAYERS),
+        "app_modules": len(APP_MODULES),
+        "exceptions": 0,
+        "crate_cycles": reported_cycles,
+        "violations": len(errors),
+        "errors": errors,
+    }
     if "--json" in argv:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
+        cycle_count = sum(len(items) for items in reported_cycles.values())
         print(
-            f"modules={report['modules']} violations={len(report['violations'])} "
-            f"layer_cycles={len(report['layer_cycles'])} "
-            f"largest_module_cycle={len(report['module_cycles'][0]) if report['module_cycles'] else 0} "
-            f"intra_layer_cycles={len(report['intra_layer_cycles'])}"
+            f"crates={report['crates']} app_modules={report['app_modules']} "
+            f"violations={report['violations']} exceptions=0 crate_cycles={cycle_count}"
         )
     for error in errors:
         print(error, file=sys.stderr)

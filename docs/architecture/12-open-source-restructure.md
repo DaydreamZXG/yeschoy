@@ -508,6 +508,20 @@ R5 之后：`run-rust-tests.py` 1033 个通过、4 个按名单跳过，8 个测
 - **散落的按应用硬编码全部改成问适配器。** `needs_background`、`legacy_paths`、`stop_helper_runtime`、`restore_after_failure`、`register_runtime_stops`、启动时恢复本地转发（按 `needs_shell_environment()` 分组）、`requires_reload`、`DesktopReloadGuard`、`DESKTOP_APP_SPECS`、Windows 包名/文件身份/选择器过滤名、`app_installation/catalog` 的官方引导链接、`shell_environment` 的 `WANTED`/`CLEARED_BEFORE_PROBE`、以及 `provider_presets` 的能力要求（`only_tools` 改为 `session_header` 声明，由适配器 `supports_session_header()` 匹配）都不再手写应用名清单。
 - **守卫。** `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added` 照旧全绿；新增 `adapter_declarations_are_consistent` 守住端口范围（15728..=15739、排除 15722/15730、互不重复）、桌面 bundle id、`helper_served` 与 `follower()`、环境变量格式、交付方式和安装链接。R6 之后：`run-rust-tests.py` 1035 个通过、4 个按名单跳过，9 个测试二进制；macOS 与 `x86_64-pc-windows-msvc` 的 `cargo clippy --workspace --all-targets -D warnings` 全部通过。
 
+### R7 实施记录
+
+抽出最后 3 个领域 crate：`yeschoy-recovery`（`connection_recovery`）、`yeschoy-install`（`app_installation`，连同 `windows.ps1`）、`yeschoy-activation`（`tool_activation`（`tool_activation_key.rs` 搬成 `tool_activation/pasted_key.rs`，最后一处 `#[path]` 挂载消失）、`open_connection`、`claude_login_takeover`、`codex_history_takeover`、`exit_restore`）。纯 `git mv` 单独提交并登记进 `.git-blame-ignore-revs`。
+
+和设计不一样、或者设计没写到的地方：
+
+- **退出还原拆分。** 领域状态机、顺序还原与 4 条单元测试进入 `yeschoy-activation::exit_restore`；读取 `lib.rs`、`app_update.rs`、`commands/app.rs` 与跨 crate 全部 15 个退出链路源文件的 2 条源码守卫留在应用壳 `apps/desktop/src-tauri/src/exit_restore_guards.rs`，断言内容不变。
+- **`yeschoy-recovery` 新增 `test-support` feature。** `Store::at` 原来是 `#[cfg(test)]`，`yeschoy-activation` 测试要用，照 R4/R5/R6 的做法放到 `test-support` 后面，发布构建打开会 `compile_error!`。`cargo tree -p yeschoy-desktop -e features --edges normal` 确认正常构建零泄漏。
+- **边界检查收尾。** `scripts/ci/check_module_boundaries.py` 删掉迁移期的单 crate 13 层词法扫描与 `EXCEPTIONS`/`KNOWN_VIOLATIONS`/`INTRA_LAYER_CYCLES`，保留三项 workspace 级守卫：① `cargo metadata` 校验全部 11 个领域 crate 依赖图不越界、零 `tauri` 依赖，且应用壳 `lib.rs` 只允许 `APP_MODULES`（11 个 app 层模块）；② `crates/yeschoy-bridges/src/` 的 `proxy/` 引用白名单；③ 每个 `crates/*` 内部的模块环双向核对（`CRATE_CYCLES` 只剩 `yeschoy-station` 的 4 模块环）。
+- **逐 crate `pub` 面审查。** 收紧 9 个仅 crate 内使用的模块为私有 `mod`：`yeschoy-station`（`account_finance`、`oauth_pkce`、`station_connect_exchange`）、`yeschoy-bridges`（`token_estimate`）、`yeschoy-tools`（`manual_store`、`shell_environment`、`tool_discovery_core`、`tool_selection_core`、`windows_cli_locations`）、`yeschoy-activation`（`codex_history_takeover`）。
+- **Windows 目标 clippy。** 查出三处 macOS 上看不见的问题（`yeschoy-recovery` 的 `claude_bridge` 仅 `cfg(unix)` 测试使用、`yeschoy-install` 的 `platform` 仅 macOS 使用、`apps/desktop/src-tauri/src/data_purge.rs` 在 Windows/Linux 仍使用 `dirs`），一并修好。
+
+R7 之后实测（同一台机器，增量）：`run-rust-tests.py` 1035 个通过、4 个按名单跳过，12 个测试二进制，墙钟 34.7 秒（R0 基线 33.6 秒，+3.3%）；全部 11 个领域 crate 对 `tauri` 的正常依赖为 0；`scripts/ci` Python 单测 37/37 通过。
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

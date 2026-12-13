@@ -6,7 +6,7 @@ use super::*;
 /// Called only by the exit owner after admission closes and active operations
 /// drain. Blocking storage work stays off the UI/async executor. No remote keys
 /// are revoked, and missing originals fail visibly instead of inventing them.
-pub(crate) async fn restore_connection_for_exit(tool: &'static str) -> Result<(), ()> {
+pub async fn restore_connection_for_exit(tool: &'static str) -> Result<(), ()> {
     let _guard = tokio::time::timeout(CONNECTION_LOCK_WAIT_TIMEOUT, ACTIVATION_LOCK.lock())
         .await
         .map_err(|_| ())?;

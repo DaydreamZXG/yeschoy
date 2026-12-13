@@ -38,7 +38,7 @@ const BACKUP_SERVICE: &str = "com.yeschoy.desktop.displaced-login.v1";
 const OLD_BACKUP_SERVICE: &str = "com.kaifan.desktop.displaced-login.v1";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     /// 用户在系统弹窗上点了拒绝，或钥匙串被锁。可重试。
     NotPermitted,
     /// 钥匙串本身不可用。
@@ -174,7 +174,7 @@ pub(crate) fn take_over() -> Result<Outcome, Failure> {
 ///
 /// 「有没有」只查属性不读数据（和 `present` 同一条路），所以不弹窗；真去读
 /// 那条新登录态才会弹，而这里没有任何理由要读它。
-pub(crate) fn restore() -> Result<(), Failure> {
+pub fn restore() -> Result<(), Failure> {
     // 没接管过，或者已经还回去了 —— 都不是错误。
     let (service, account) = match locate(BACKUP_SERVICE)? {
         Some(account) => (BACKUP_SERVICE, account),

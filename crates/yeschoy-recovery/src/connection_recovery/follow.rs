@@ -146,7 +146,7 @@ pub(super) fn refresh_profiles(store: &Store, tool: &str) -> Result<bool> {
 }
 
 /// 启动时做一次，在恢复各个本地转发之前。
-pub(crate) fn refresh_model_profiles() {
+pub fn refresh_model_profiles() {
     let Ok(_lock) = operation_lock() else {
         return;
     };
@@ -165,7 +165,7 @@ pub(crate) fn refresh_model_profiles() {
 
 /// 启动时做一次。开发构建不做：不然在开发机上跑一下，就会把正式安装的那份
 /// 客户端接好的应用改成指向开发目录里的程序。
-pub(crate) fn follow_client_location() {
+pub fn follow_client_location() {
     if cfg!(debug_assertions) {
         return;
     }

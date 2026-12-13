@@ -29,11 +29,11 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Intent {
-    pub(crate) line_id: String,
-    pub(crate) model_id: String,
-    pub(crate) billing_group: String,
-    pub(crate) models: Vec<ModelBinding>,
+pub struct Intent {
+    pub line_id: String,
+    pub model_id: String,
+    pub billing_group: String,
+    pub models: Vec<ModelBinding>,
 }
 impl Intent {
     fn valid(&self) -> bool {
@@ -183,7 +183,7 @@ impl AppInstallationState {
             InstallProjection::idle(request)
         }
     }
-    pub(crate) fn claim(
+    pub fn claim(
         &self,
         id: &str,
         tool: &str,
@@ -475,7 +475,7 @@ fn new_id() -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-pub(crate) async fn install_manage(
+pub async fn install_manage(
     state: &AppInstallationState,
     account: &AccountV2State,
     request: InstallRequest,
