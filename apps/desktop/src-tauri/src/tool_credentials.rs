@@ -150,7 +150,7 @@ fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
             .any(|value| value.is_control() || value.is_whitespace())
         // Any station the user connected, not a fixed list: the record only
         // has to name a canonical HTTPS origin (no path, no IP literal).
-        && crate::station_origin::connect_origin_is_acceptable(&record.origin).as_deref()
+        && crate::origin_rules::connect_origin_is_acceptable(&record.origin).as_deref()
             == Some(record.origin.as_str())
         && !model.is_empty()
         && model.chars().count() <= 200

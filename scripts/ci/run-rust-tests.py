@@ -18,6 +18,8 @@ for stream in (sys.stdout, sys.stderr):
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = "yeschoy_desktop_lib"
+# 应用壳的库是 staticlib/cdylib/rlib，其余 crate 是普通 lib。
+LIBRARY_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib"})
 
 # 下面三份名单都按**测试函数名**点名，不写模块路径：把测试挪到别的模块（拆文件、
 # 改目录）不该让 CI 变红。代价是名字必须在整套测试里唯一，否则就点不准是哪一个
@@ -97,8 +99,9 @@ def run_command(argv: list[str], root: Path, timeout: int, *, cargo=False):
     return result.stdout
 
 
-def select_test_binary(output: str) -> str:
-    binaries = []
+def select_test_binaries(output: str) -> dict[str, str]:
+    """workspace 里每个库的单元测试二进制：库名 -> 可执行文件。应用壳那个必须在。"""
+    binaries: dict[str, list[str]] = {}
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -107,17 +110,18 @@ def select_test_binary(output: str) -> str:
         if (
             isinstance(event, dict)
             and event.get("reason") == "compiler-artifact"
-            and event.get("target", {}).get("name") == LIBRARY
+            and LIBRARY_KINDS.intersection(event.get("target", {}).get("kind", []))
             and event.get("profile", {}).get("test") is True
             and isinstance(event.get("executable"), str)
             and event["executable"]
         ):
-            binaries.append(event["executable"])
-    if len(binaries) != 1:
-        raise VerificationError(
-            f"Expected one {LIBRARY} test binary; found {len(binaries)}"
-        )
-    return binaries[0]
+            binaries.setdefault(event["target"]["name"], []).append(event["executable"])
+    if LIBRARY not in binaries:
+        raise VerificationError(f"Expected a {LIBRARY} test binary; found {sorted(binaries)}")
+    repeated = sorted(name for name, found in binaries.items() if len(found) != 1)
+    if repeated:
+        raise VerificationError(f"Expected one test binary per library; repeated: {repeated}")
+    return {name: found[0] for name, found in binaries.items()}
 
 
 def test_name(path: str) -> str:
@@ -189,8 +193,7 @@ def verify(root: Path = ROOT) -> int:
             "cargo",
             "test",
             "--locked",
-            "--manifest-path",
-            "apps/desktop/src-tauri/Cargo.toml",
+            "--workspace",
             "--lib",
             "--no-run",
             "--message-format=json",
@@ -199,27 +202,35 @@ def verify(root: Path = ROOT) -> int:
         timeout=2400,
         cargo=True,
     )
-    binary = select_test_binary(artifacts)
-    names = listed_tests(
-        run_command([binary, "--list", "--format=terse"], root, timeout=120)
-    )
-    ignored = set(
-        re.findall(
+    binaries = select_test_binaries(artifacts)
+    # 每个二进制里的测试路径前面加上库名，跨 crate 不会撞名；名单仍按函数名点名。
+    listing, ignored_listing = [], []
+    for library, binary in sorted(binaries.items()):
+        for path in re.findall(
             r"^([^\s]+): test$",
-            run_command(
-                [binary, "--ignored", "--list", "--format=terse"], root, timeout=120
-            ),
+            run_command([binary, "--list", "--format=terse"], root, timeout=120),
             flags=re.MULTILINE,
-        )
-    )
+        ):
+            listing.append(f"{library}::{path}: test\n")
+        for path in re.findall(
+            r"^([^\s]+): test$",
+            run_command([binary, "--ignored", "--list", "--format=terse"], root, timeout=120),
+            flags=re.MULTILINE,
+        ):
+            ignored_listing.append(f"{library}::{path}")
+    names = listed_tests("".join(listing))
+    ignored = set(ignored_listing)
     verify_ignored(names, ignored)
-    output = run_command(
-        [binary, "--test-threads=1", "--color=never"], root, timeout=300
-    )
-    verify_test_summary(output, len(names) - len(ignored), len(ignored))
+    for library, binary in sorted(binaries.items()):
+        own = sum(1 for name in names if name.startswith(f"{library}::"))
+        own_ignored = sum(1 for name in ignored if name.startswith(f"{library}::"))
+        output = run_command(
+            [binary, "--test-threads=1", "--color=never"], root, timeout=300
+        )
+        verify_test_summary(output, own - own_ignored, own_ignored)
     print(
-        f"Verified {len(names) - len(ignored)} current native tests: no failures "
-        f"or filters, and only the {len(ignored)} declared ignored."
+        f"Verified {len(names) - len(ignored)} current native tests in {len(binaries)} "
+        f"libraries: no failures or filters, and only the {len(ignored)} declared ignored."
     )
     return len(names)
 

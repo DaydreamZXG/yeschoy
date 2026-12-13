@@ -4,7 +4,7 @@
 
 OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI 和 Codex 桌面版共用 `codex_desktop` 这一个连接和同一份 `config.toml`。
 
-> 做法是先改 `src-tauri/src/tool_registry.rs` 这一张表，再照编译器的提示补分支。应用的身份和固定属性只在这张表里写一次；写配置是对 `ToolId` 的穷尽匹配（`tool_adapters/mod.rs` 的 `PreparedAdapter` 和 `prepare_catalog`）；还原规则是适配器里的 `impl ToolRecovery`，由 `tool_adapters/recovery.rs` 的 `rules` 穷尽分派。编译器管不到的是下面单列的几处：它们按字符串或列表匹配，漏了只会在运行时或某个测试里暴露。结构全貌见 [`architecture/11-architecture-after-refactor.md`](architecture/11-architecture-after-refactor.md) 的 11.6。清单和代码对不上时以代码为准，并顺手改这里。
+> 做法是先改 `crates/yeschoy-registry/src/lib.rs` 这一张表，再照编译器的提示补分支。应用的身份和固定属性只在这张表里写一次；写配置是对 `ToolId` 的穷尽匹配（`tool_adapters/mod.rs` 的 `PreparedAdapter` 和 `prepare_catalog`）；还原规则是适配器里的 `impl ToolRecovery`，由 `tool_adapters/recovery.rs` 的 `rules` 穷尽分派。编译器管不到的是下面单列的几处：它们按字符串或列表匹配，漏了只会在运行时或某个测试里暴露。结构全貌见 [`architecture/11-architecture-after-refactor.md`](architecture/11-architecture-after-refactor.md) 的 11.6。清单和代码对不上时以代码为准，并顺手改这里。
 
 ## 先定下来的事
 
@@ -25,7 +25,7 @@ OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI �
   - `token_code`：旧密钥名里的两字母代码；`token_label`：新密钥名里的应用名，不带空格（站点对密钥名有 50 字节上限）。两者都不能和已有的重复，`identifying_fields_never_repeat` 会查。
   - `accepts_new`：新应用填 `true`。
   - `helper_served`：只有把 `credential-helper` 命令写进自己配置的应用才填 `true`（目前是 Claude Code、Pi、Codex）。填了 `true` 还要在适配器的 `ToolRecovery::followed` 里写明这条命令在配置里的位置：客户端挪了位置，启动时靠它把配置里的命令改过去（JSON 配置可以直接用 `recovery::follow_commands_in_json`）；并扩充 `tool_credentials` 里的 `helper_commands_in_released_configs_are_still_served` 测试。
-  - 改完运行 `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry` 重写 `contracts/tool-registry.golden.json`，快照的 diff 和代码一起提交。
+  - 改完运行 `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry` 重写 `contracts/tool-registry.golden.json`，快照的 diff 和代码一起提交。
 
 ### 加了这一行，下面这些自动跟上，不用再改
 
@@ -90,9 +90,9 @@ OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI �
 ```bash
 pnpm typecheck && pnpm test:unit
 pnpm build:renderer
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cd src-tauri && cargo test --lib exit_restore && cargo test --lib connection_recovery && cd ..
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test -p yeschoy-desktop --lib exit_restore && cargo test -p yeschoy-desktop --lib connection_recovery
 python3 scripts/ci/run-rust-tests.py
 ```
 

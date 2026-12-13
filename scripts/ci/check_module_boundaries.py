@@ -1,5 +1,14 @@
 """Rust 模块分层边界检查：生产代码里的 `crate::` 引用只许往下层走。
 
+正在从单 crate 搬到 workspace 多 crate（docs/architecture/12-open-source-restructure.md）。
+搬迁期间两种口径并存：
+
+- 还在应用壳 crate 里的模块，照旧做下面的词法扫描。已经搬进 `crates/` 的模块，
+  在 lib.rs 里用 `use yeschoy_xxx::名字;` 取了同名别名，扫描把别名当成那一层的
+  模块，引用它的边照样核对。
+- 搬出去的 crate 之间的依赖由 Cargo 强制：`crate_problems` 读 `cargo metadata`，
+  要求每个 `crates/*` 只依赖 ALLOWED 放行的层对应的 crate，并且不依赖 tauri。
+
 分层见 docs/architecture/06-target-architecture.md 6.2。文件原地不动，分层先落在
 这张表里（搬目录会打断 git blame 和在途分支）；表和检查在同一个文件里，改分层就
 得改这个脚本，文档改了脚本没改的情况不会发生。
@@ -24,6 +33,7 @@
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +48,8 @@ LAYERS = {
         "legacy",
         "linux_renderer",
         "logging",
+        # 站点地址的硬规则（原 station_origin）：凭据层和站点层都要用，放在最底下。
+        "origin_rules",
         "platform",
         "shutdown_coordinator",
         "storage",
@@ -59,7 +71,6 @@ LAYERS = {
         "station_connect",
         "station_connect_exchange",
         "station_connect_loopback",
-        "station_origin",
         "station_probe",
         "station_trust",
         # 转发给站点的请求贴设备凭据的窄口子，背后是 account_v2::app_token。
@@ -100,7 +111,8 @@ LAYERS = {
         "tool_activation",
     },
     # 组合根一侧：lib.rs/main.rs 不在表里，它们本来就依赖一切。
-    "app": {"app_update", "data_purge", "feedback", "native_shell", "update_channel"},
+    # commands/ 是注册给界面的 Tauri 命令，正在一批批从各模块搬过来。
+    "app": {"app_update", "commands", "data_purge", "feedback", "native_shell", "update_channel"},
 }
 
 _BASE = {"registry", "platform"}
@@ -125,9 +137,17 @@ ALLOWED = {
 EXCEPTIONS = {
     # 转发给上游请求贴站点令牌，只许经 upstream_auth 这个窄口子；P6 若引入站点 trait 就把这条删掉。
     ("bridges", "station"): ("upstream_auth",),
-    # 存下来的凭据只认合规的站点地址，和连接时同一条规则。
-    ("credentials", "station"): ("station_origin::connect_origin_is_acceptable",),
 }
+
+# 已经搬进 `crates/` 的 crate 属于哪一层。crate 之间的依赖照 ALLOWED 核对。
+CRATE_LAYERS = {
+    "yeschoy-registry": "registry",
+    "yeschoy-platform": "platform",
+    "yeschoy-net": "net",
+    "yeschoy-catalog": "catalog",
+}
+# 领域 crate 一律不许依赖的框架。
+FORBIDDEN_IN_CRATES = ("tauri",)
 
 # 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加；P2 之后已经清零。
 KNOWN_VIOLATIONS: frozenset[str] = frozenset()
@@ -288,9 +308,32 @@ _MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*
 _PATH_MOUNT = re.compile(r'#\[path\s*=\s*"([^"]+)"\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;')
 
 
+_ALIAS = re.compile(r"^\s*use\s+(yeschoy_\w+)\s*(::\s*\{[^}]*\}|::\s*\w+|as\s+\w+)\s*;", re.M)
+
+
+def aliases(lib_rs: str) -> dict[str, str]:
+    """lib.rs 根上给搬进 workspace crate 的模块取的别名：别名 -> crate 包名。
+
+    认三种写法：`use yeschoy_x as name;`、`use yeschoy_x::name;`、
+    `use yeschoy_x::{a, b};`。
+    """
+    found: dict[str, str] = {}
+    for crate, rest in _ALIAS.findall(blank(lib_rs)):
+        package = crate.replace("_", "-")
+        rest = rest.strip()
+        if rest.startswith("as"):
+            names = [rest[2:].strip()]
+        else:
+            names = [n.strip() for n in rest[2:].strip().strip("{}").split(",")]
+        for name in names:
+            if name:
+                found[name.split(" as ")[-1].strip()] = package
+    return found
+
+
 def top_modules(lib_rs: str) -> tuple[set[str], set[str]]:
-    """lib.rs 声明的顶层模块，以及其中只在测试里编译的。"""
-    modules, test_only = set(), set()
+    """lib.rs 声明的顶层模块（含搬出去的模块的别名），以及其中只在测试里编译的。"""
+    modules, test_only = set(aliases(lib_rs)), set()
     for attrs, name in _MOD.findall(blank(lib_rs)):
         modules.add(name)
         if _CFG_TEST.search(attrs):
@@ -432,6 +475,64 @@ def problems(report: dict, known=None, cycles=None) -> list[str]:
     return found
 
 
+def crate_problems(metadata: dict, lib_rs: str) -> list[str]:
+    """workspace 里 `crates/*` 的依赖和别名是否守规矩（`metadata` 是 `cargo metadata` 的输出）。"""
+    found = []
+    owners = layer_of()
+    for module, package in sorted(aliases(lib_rs).items()):
+        if package not in CRATE_LAYERS:
+            found.append(f"{module} is aliased from {package}, which is not in CRATE_LAYERS")
+        elif owners.get(module) != CRATE_LAYERS[package]:
+            found.append(
+                f"{module} is aliased from {package} ({CRATE_LAYERS[package]}) "
+                f"but LAYERS puts it in {owners.get(module)}"
+            )
+    members = set(metadata.get("workspace_members", []))
+    seen = set()
+    for package in metadata.get("packages", []):
+        if package.get("id") not in members:
+            continue
+        manifest = Path(package.get("manifest_path", "")).as_posix()
+        if "/crates/" not in manifest:
+            continue
+        name = package["name"]
+        seen.add(name)
+        if name not in CRATE_LAYERS:
+            found.append(f"Crate {name} is missing from CRATE_LAYERS")
+            continue
+        layer = CRATE_LAYERS[name]
+        for dep in package.get("dependencies", []):
+            if dep.get("kind") == "dev":
+                continue
+            target = dep["name"]
+            if any(target == f or target.startswith(f + "-") for f in FORBIDDEN_IN_CRATES):
+                found.append(f"Crate {name} must not depend on {target}")
+            if target in CRATE_LAYERS:
+                target_layer = CRATE_LAYERS[target]
+                if target_layer != layer and target_layer not in ALLOWED[layer]:
+                    found.append(
+                        f"Crate {name} ({layer}) must not depend on {target} ({target_layer})"
+                    )
+    for name in sorted(set(CRATE_LAYERS) - seen):
+        found.append(f"CRATE_LAYERS lists crates that no longer exist: {name}")
+    return found
+
+
+def cargo_metadata() -> dict:
+    result = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise BoundaryError(f"cargo metadata failed: {result.stderr.strip()[:400]}")
+    return json.loads(result.stdout)
+
+
 def main(argv: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
@@ -440,7 +541,8 @@ def main(argv: list[str]) -> int:
     try:
         report = analyse(*collect(SRC))
         errors = problems(report)
-    except (BoundaryError, OSError) as error:
+        errors += crate_problems(cargo_metadata(), (SRC / "lib.rs").read_text(encoding="utf-8"))
+    except (BoundaryError, OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         print(f"Module boundary check failed: {error}", file=sys.stderr)
         return 1
     if "--json" in argv:

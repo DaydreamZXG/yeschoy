@@ -12,14 +12,14 @@ use tokio::{sync::watch, task::JoinSet, time::Instant};
 
 // Reuse the account request bound and existing Codex runtime grace, as frozen
 // in RU-042. The former is a progress notice, not permission to abort a write.
-pub(crate) const FINISHING_NOTICE_AFTER: Duration = Duration::from_secs(20);
-pub(crate) const RUNTIME_STOP_GRACE: Duration = Duration::from_secs(2);
+pub const FINISHING_NOTICE_AFTER: Duration = Duration::from_secs(20);
+pub const RUNTIME_STOP_GRACE: Duration = Duration::from_secs(2);
 
 type StopFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 type StopHook = Box<dyn FnOnce() -> StopFuture + Send + 'static>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ShuttingDown;
+pub struct ShuttingDown;
 
 impl std::fmt::Display for ShuttingDown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -30,13 +30,13 @@ impl std::fmt::Display for ShuttingDown {
 impl std::error::Error for ShuttingDown {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RegisterError {
+pub enum RegisterError {
     ShuttingDown,
     Duplicate,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ShutdownProgress {
+pub enum ShutdownProgress {
     Running,
     Draining,
     FinishingOperation,
@@ -45,17 +45,17 @@ pub(crate) enum ShutdownProgress {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DrainOutcome {
+pub enum DrainOutcome {
     Quiescent,
     FinishingOperation,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ShutdownReport {
+pub struct ShutdownReport {
     pub(crate) finished: Vec<&'static str>,
-    pub(crate) cancelled: Vec<&'static str>,
-    pub(crate) failed: Vec<&'static str>,
-    pub(crate) ready_to_exit: bool,
+    pub cancelled: Vec<&'static str>,
+    pub failed: Vec<&'static str>,
+    pub ready_to_exit: bool,
 }
 
 struct State {
@@ -79,7 +79,7 @@ impl Inner {
 }
 
 #[derive(Clone)]
-pub(crate) struct ShutdownCoordinator {
+pub struct ShutdownCoordinator {
     inner: Arc<Inner>,
 }
 
@@ -101,22 +101,22 @@ impl Default for ShutdownCoordinator {
     }
 }
 
-pub(crate) fn global() -> &'static ShutdownCoordinator {
+pub fn global() -> &'static ShutdownCoordinator {
     static COORDINATOR: OnceLock<ShutdownCoordinator> = OnceLock::new();
     COORDINATOR.get_or_init(ShutdownCoordinator::default)
 }
 
 #[must_use = "keep this permit until local transaction cleanup is safe"]
-pub(crate) struct OperationPermit {
+pub struct OperationPermit {
     inner: Arc<Inner>,
 }
 
 impl OperationPermit {
-    pub(crate) fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         *self.inner.cancellation.borrow()
     }
 
-    pub(crate) async fn cancelled(&self) {
+    pub async fn cancelled(&self) {
         let mut signal = self.inner.cancellation.subscribe();
         // wait_for observes the current value as well as future changes, so a
         // shutdown between admission and this subscription cannot be lost.
@@ -125,7 +125,7 @@ impl OperationPermit {
 
     /// Only for cancellation-safe work. Never wrap an entire transaction or a
     /// token-create/rotating-refresh request in this helper.
-    pub(crate) async fn cancel_safe<F: Future>(&self, step: F) -> Result<F::Output, ShuttingDown> {
+    pub async fn cancel_safe<F: Future>(&self, step: F) -> Result<F::Output, ShuttingDown> {
         tokio::select! {
             biased;
             _ = self.cancelled() => Err(ShuttingDown),
@@ -143,7 +143,7 @@ impl Drop for OperationPermit {
 }
 
 impl ShutdownCoordinator {
-    pub(crate) fn admit_operation(&self) -> Result<OperationPermit, ShuttingDown> {
+    pub fn admit_operation(&self) -> Result<OperationPermit, ShuttingDown> {
         let mut state = self.inner.state();
         if state.progress != ShutdownProgress::Running {
             return Err(ShuttingDown);
@@ -155,29 +155,29 @@ impl ShutdownCoordinator {
         })
     }
 
-    pub(crate) fn is_shutting_down(&self) -> bool {
+    pub fn is_shutting_down(&self) -> bool {
         self.progress() != ShutdownProgress::Running
     }
 
-    pub(crate) fn progress(&self) -> ShutdownProgress {
+    pub fn progress(&self) -> ShutdownProgress {
         self.inner.state().progress
     }
 
-    #[cfg(any(test, not(target_os = "windows")))]
-    pub(crate) fn request_close_choice(&self) {
+    #[cfg(any(test, feature = "test-support", not(target_os = "windows")))]
+    pub fn request_close_choice(&self) {
         self.inner.state().close_requested = true;
     }
 
-    pub(crate) fn close_choice_requested(&self) -> bool {
+    pub fn close_choice_requested(&self) -> bool {
         self.inner.state().close_requested
     }
 
-    pub(crate) fn dismiss_close_choice(&self) {
+    pub fn dismiss_close_choice(&self) {
         self.inner.state().close_requested = false;
     }
 
     /// Returns true only for the owner of the one shutdown task.
-    pub(crate) fn request_shutdown(&self) -> bool {
+    pub fn request_shutdown(&self) -> bool {
         let mut state = self.inner.state();
         if state.progress != ShutdownProgress::Running {
             return false;
@@ -188,7 +188,7 @@ impl ShutdownCoordinator {
         true
     }
 
-    pub(crate) async fn wait_quiescent(&self, deadline: Instant) -> DrainOutcome {
+    pub async fn wait_quiescent(&self, deadline: Instant) -> DrainOutcome {
         let mut active = self.inner.active.subscribe();
         if tokio::time::timeout_at(deadline, active.wait_for(|count| *count == 0))
             .await
@@ -207,11 +207,7 @@ impl ShutdownCoordinator {
         }
     }
 
-    pub(crate) fn register_stop<F, Fut>(
-        &self,
-        id: &'static str,
-        stop: F,
-    ) -> Result<(), RegisterError>
+    pub fn register_stop<F, Fut>(&self, id: &'static str, stop: F) -> Result<(), RegisterError>
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -227,7 +223,7 @@ impl ShutdownCoordinator {
         Ok(())
     }
 
-    pub(crate) async fn stop_registered(&self, deadline: Instant) -> ShutdownReport {
+    pub async fn stop_registered(&self, deadline: Instant) -> ShutdownReport {
         let stops = {
             let mut state = self.inner.state();
             if let Some(report) = &state.report {

@@ -80,7 +80,7 @@ pnpm build           # 打包
 pnpm typecheck
 pnpm test:unit       # 前端测试（vitest）
 pnpm build:renderer  # Rust 编译要用 dist/，先跑一次
-cd apps/desktop/src-tauri && cargo test --lib   # Rust 测试（CI 的跑法：python3 scripts/ci/run-rust-tests.py）
+cargo test --workspace --lib   # Rust 测试（CI 的跑法：python3 scripts/ci/run-rust-tests.py）
 ```
 
 目录大致如下：

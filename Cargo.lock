@@ -6379,6 +6379,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "yeschoy-catalog"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "minisign-verify",
+ "reqwest 0.13.2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "yeschoy-net",
+ "yeschoy-platform",
+]
+
+[[package]]
 name = "yeschoy-desktop"
 version = "0.5.8"
 dependencies = [
@@ -6397,7 +6412,6 @@ dependencies = [
  "json5",
  "keyring",
  "log",
- "minisign-verify",
  "objc2-app-kit",
  "objc2-foundation",
  "quick-xml",
@@ -6426,7 +6440,46 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "winreg 0.56.0",
+ "yeschoy-catalog",
+ "yeschoy-net",
+ "yeschoy-platform",
+ "yeschoy-registry",
  "zip 8.6.0",
+]
+
+[[package]]
+name = "yeschoy-net"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "http",
+ "hyper-util",
+ "reqwest 0.13.2",
+ "system-configuration",
+ "tokio",
+ "tower",
+ "winreg 0.56.0",
+]
+
+[[package]]
+name = "yeschoy-platform"
+version = "0.0.0"
+dependencies = [
+ "dirs",
+ "keyring",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+ "windows",
+]
+
+[[package]]
+name = "yeschoy-registry"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

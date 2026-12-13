@@ -47,8 +47,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            apps/desktop/src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-yeschoy-internal-v2-${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-yeschoy-internal-v3-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Enable locked pnpm
         shell: pwsh
@@ -75,7 +75,7 @@ jobs:
         run: pnpm run build:renderer
 
       - name: Verify native core
-        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo test --locked --workspace
 
       - name: Build internal NSIS installer and signed updater payload
         env:
@@ -93,7 +93,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $installer = Get-ChildItem -Path 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*.exe' -File |
+          $installer = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe' -File |
             Select-Object -First 1
           if ($null -eq $installer) {
             throw 'No NSIS installer was produced for the running-upgrade smoke test.'
@@ -104,13 +104,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $installer = Get-ChildItem -Path 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*.exe' -File |
+          $installer = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe' -File |
             Select-Object -First 1
           if ($null -eq $installer) {
             throw 'No NSIS installer was produced.'
           }
           # 更新器构件是可选的，理由见上面的构建步骤。安装包才是这个作业的产出。
-          $updater = Get-ChildItem -Path 'apps/desktop/src-tauri/target/release/bundle/nsis' -Filter '*.nsis.zip' -File |
+          $updater = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.nsis.zip' -File |
             Select-Object -First 1
           $updaterSignature = if ($null -ne $updater) { "$($updater.FullName).sig" } else { $null }
           $hasUpdater = ($null -ne $updater) -and (Test-Path -LiteralPath $updaterSignature -PathType Leaf)

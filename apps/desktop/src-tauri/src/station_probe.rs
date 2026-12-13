@@ -11,7 +11,7 @@ use reqwest::{header, redirect::Policy, Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::station_origin::{connect_origin_is_acceptable, station_host_is_refused};
+use crate::origin_rules::{connect_origin_is_acceptable, station_host_is_refused};
 
 const TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_BYTES: usize = 2 * 1024 * 1024;

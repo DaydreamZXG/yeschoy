@@ -59,10 +59,10 @@ Run them from the repository root; some tests read files relative to it.
 For Rust backend (run `pnpm build:renderer` once first):
 
 ```bash
-cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py      # the same test run as CI
-cd apps/desktop/src-tauri && cargo test --lib <filter> # one module while iterating
+cargo test -p yeschoy-desktop --lib <filter> # one module while iterating
 ```
 
 ## Code Style
@@ -76,8 +76,8 @@ Run all checks before submitting:
 ```bash
 pnpm typecheck && pnpm format:check && pnpm test:unit
 pnpm build:renderer
-cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py
 ```
 
@@ -197,10 +197,10 @@ pnpm dev
 Rust 后端命令（先跑一次 `pnpm build:renderer`）：
 
 ```bash
-cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py      # 和 CI 一样的跑法
-cd apps/desktop/src-tauri && cargo test --lib <过滤词>  # 开发时只跑一个模块
+cargo test -p yeschoy-desktop --lib <过滤词>  # 开发时只跑一个模块
 ```
 
 ## 代码规范
@@ -214,8 +214,8 @@ cd apps/desktop/src-tauri && cargo test --lib <过滤词>  # 开发时只跑一�
 ```bash
 pnpm typecheck && pnpm format:check && pnpm test:unit
 pnpm build:renderer
-cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py
 ```
 

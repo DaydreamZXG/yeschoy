@@ -12,9 +12,9 @@ use crate::account_v2::{
     account_project_line_after_connect, install_station_connect_session,
     line_id_for_station_connect_origin, station_connect_projection_failure_reason, AccountV2State,
 };
+use crate::origin_rules::connect_origin_is_acceptable;
 use crate::platform::open_system_browser;
 use crate::station_connect_exchange::{exchange_connect_code, station_connect_exchange_enabled};
-use crate::station_origin::connect_origin_is_acceptable;
 
 pub(crate) const STATION_CONNECT_PROGRESS_EVENT: &str = "yeschoy://station-connect-progress";
 

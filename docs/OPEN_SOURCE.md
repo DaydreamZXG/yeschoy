@@ -90,7 +90,7 @@ scripts/oss/clean-history.sh ../yeschoy-oss main
 
 发版由 `.github/workflows/release.yml` 完成，各步骤和所需密钥见 [`deploy/self-update/README.md`](../deploy/self-update/README.md)。顺序：
 
-1. 先合并只改版本号的 PR：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 四处一致。
+1. 先合并只改版本号的 PR：`package.json`、`src-tauri/Cargo.toml`、仓库根的 `Cargo.lock`、`src-tauri/tauri.conf.json` 四处一致。
 2. 确认上文 Secret scanning / Push protection 已打开。
 3. 在 Actions 里运行 **YesChoy Release**：先用 `dry-run`；通过后用同一版本号跑 `publish`，并在 `yeschoy-release` 环境里批准。
 4. **验证**：匿名浏览器打开 Release 页可下载；`releases/latest/download/latest.json` 里是新版本；用干净机器安装后能完成一次「选应用 → 预览 → 取消」。

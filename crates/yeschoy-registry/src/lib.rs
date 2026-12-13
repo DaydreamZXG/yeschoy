@@ -16,7 +16,7 @@
 /// 一个接入的应用。顺序就是扫描结果、连接列表和退出还原的顺序，
 /// 前端的 `ACTIVATION_TOOL_IDS` 也照这个顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ToolId {
+pub enum ToolId {
     ClaudeCode,
     ClaudeDesktop,
     CodexDesktop,
@@ -34,7 +34,7 @@ pub(crate) enum ToolId {
 
 /// 应用装在本机是什么形态：决定去哪里找它、找到的东西怎样才算能接。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Install {
+pub enum Install {
     /// 命令行工具，按可执行文件名找；找到的必须是文件。
     Cli { executable: &'static str },
     /// 桌面应用，按 slug 交给桌面应用发现。macOS 上靠 bundle id 认身份、
@@ -44,32 +44,32 @@ pub(crate) enum Install {
     ConfigFolder,
 }
 
-pub(crate) struct ToolSpec {
-    pub(crate) id: ToolId,
+pub struct ToolSpec {
+    pub id: ToolId,
     /// IPC、钥匙串账户名、恢复日志文件名里用的那个字符串。改了就认不出用户
     /// 已有的接入，所以它一旦发布就不能再改。
-    pub(crate) slug: &'static str,
+    pub slug: &'static str,
     /// 给人看的名字：扫描结果、Windows 还原失败提示。
-    pub(crate) display_name: &'static str,
+    pub display_name: &'static str,
     /// 扫描结果里的一句说明（`TargetProjection.surface`）。
-    pub(crate) surface: &'static str,
-    pub(crate) install: Install,
+    pub surface: &'static str,
+    pub install: Install,
     /// 旧密钥名里的两字母代码（`野菜API cx-…`）。站点上的旧密钥靠它认领，
     /// 两个应用不能共用。
-    pub(crate) token_code: &'static str,
+    pub token_code: &'static str,
     /// 新密钥名里的应用名（`野菜API Codex-…`）。站点对密钥名有 50 字节上限，
     /// 所以不带空格。
-    pub(crate) token_label: &'static str,
+    pub token_label: &'static str,
     /// false：只能还原以前的接入，不再接受新接入。
-    pub(crate) accepts_new: bool,
+    pub accepts_new: bool,
     /// `credential-helper` 给不给它发站点密钥。只有把这条命令写进自己配置的
     /// 应用才需要；多开一个，本机任何进程就能多读一把站点密钥（03 · D7）。
     /// 打开它还要让这个应用的 `ToolRecovery::followed` 认得它写命令的
     /// 位置，不然客户端挪了位置，启动时不会把它配置里的命令跟着改过去。
-    pub(crate) helper_served: bool,
+    pub helper_served: bool,
 }
 
-pub(crate) const TOOLS: &[ToolSpec; 13] = &[
+pub const TOOLS: &[ToolSpec; 13] = &[
     ToolSpec {
         id: ToolId::ClaudeCode,
         slug: "claude_code",
@@ -258,7 +258,7 @@ const _: () = {
 };
 
 /// 全部 slug，按 `TOOLS` 的顺序。
-pub(crate) const SLUGS: [&str; TOOLS.len()] = {
+pub const SLUGS: [&str; TOOLS.len()] = {
     let mut slugs = [""; TOOLS.len()];
     let mut row = 0;
     while row < TOOLS.len() {
@@ -279,17 +279,17 @@ impl ToolId {
         ids
     };
 
-    pub(crate) const fn spec(self) -> &'static ToolSpec {
+    pub const fn spec(self) -> &'static ToolSpec {
         &TOOLS[self as usize]
     }
 
-    pub(crate) const fn slug(self) -> &'static str {
+    pub const fn slug(self) -> &'static str {
         self.spec().slug
     }
 
     /// 认不出的字符串（渲染进程传来的、旧版本留下的）一律是 `None`，
     /// 由调用方决定怎么拒绝。
-    pub(crate) fn from_slug(slug: &str) -> Option<Self> {
+    pub fn from_slug(slug: &str) -> Option<Self> {
         TOOLS
             .iter()
             .find(|spec| spec.slug == slug)
@@ -297,44 +297,44 @@ impl ToolId {
     }
 
     /// 命令行工具的可执行文件名。
-    pub(crate) const fn executable(self) -> Option<&'static str> {
+    pub const fn executable(self) -> Option<&'static str> {
         match self.spec().install {
             Install::Cli { executable } => Some(executable),
             _ => None,
         }
     }
 
-    pub(crate) const fn macos_bundle_id(self) -> Option<&'static str> {
+    pub const fn macos_bundle_id(self) -> Option<&'static str> {
         match self.spec().install {
             Install::Desktop { macos_bundle_id } => Some(macos_bundle_id),
             _ => None,
         }
     }
 
-    pub(crate) const fn is_desktop(self) -> bool {
+    pub const fn is_desktop(self) -> bool {
         matches!(self.spec().install, Install::Desktop { .. })
     }
 }
 
 /// 按 slug 查展示名；认不出就是 `None`，让调用方自己决定兜底（不要猜成别的应用）。
-pub(crate) fn display_name(slug: &str) -> Option<&'static str> {
+pub fn display_name(slug: &str) -> Option<&'static str> {
     ToolId::from_slug(slug).map(|id| id.spec().display_name)
 }
 
 /// 这个可执行文件属于哪个应用：`ToolId::executable` 的反查。
-pub(crate) fn cli_tool_for(executable: &str) -> Option<ToolId> {
+pub fn cli_tool_for(executable: &str) -> Option<ToolId> {
     ToolId::ALL
         .into_iter()
         .find(|id| id.executable() == Some(executable))
 }
 
 /// 客户端在站点上铸的密钥都以它开头。站点上已有的密钥靠它认领，改了就认不出。
-pub(crate) const TOKEN_NAME_PREFIX: &str = "野菜API ";
+pub const TOKEN_NAME_PREFIX: &str = "野菜API ";
 
 /// 服务端用量日志里的密钥名反查应用（`token_code` / `token_label` 的反查）。
 /// 客户端为每个应用铸独立的密钥，名字形如 `野菜API Codex-<分组哈希>`，旧的是
 /// `野菜API cx-<哈希>`，所以按名字前缀归因。
-pub(crate) fn tool_for_token_name(name: &str) -> Option<&'static str> {
+pub fn tool_for_token_name(name: &str) -> Option<&'static str> {
     TOOLS
         .iter()
         // 新名字写应用名，旧名字写两字母代码。两种都要认：用量日志里它们会长期
@@ -354,8 +354,8 @@ mod tests {
 
     use super::*;
 
-    const GOLDEN_PATH: &str = "../../../contracts/tool-registry.golden.json";
-    const GOLDEN: &str = include_str!("../../../../contracts/tool-registry.golden.json");
+    const GOLDEN_PATH: &str = "../../contracts/tool-registry.golden.json";
+    const GOLDEN: &str = include_str!("../../../contracts/tool-registry.golden.json");
 
     fn snapshot() -> Value {
         let tools: Vec<Value> = TOOLS
@@ -386,7 +386,7 @@ mod tests {
     /// 表和快照必须一致。故意改表时，用下面的命令重写快照，再把快照的 diff
     /// 一起提交（slug、密钥名、helper 名单的变化都要在评审里看得见）：
     ///
-    /// `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry`
+    /// `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry`
     #[test]
     fn the_golden_snapshot_matches_the_table() {
         let expected = snapshot();
@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(
             golden, expected,
             "contracts/tool-registry.golden.json is stale; rerun with \
-             YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry and commit the diff"
+             YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry and commit the diff"
         );
     }
 

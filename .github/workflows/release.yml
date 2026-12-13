@@ -65,7 +65,7 @@ jobs:
             'package.json': JSON.parse(fs.readFileSync('package.json')).version,
             'apps/desktop/src-tauri/tauri.conf.json': JSON.parse(fs.readFileSync('apps/desktop/src-tauri/tauri.conf.json')).version,
             'apps/desktop/src-tauri/Cargo.toml': fs.readFileSync('apps/desktop/src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1],
-            'apps/desktop/src-tauri/Cargo.lock': fs.readFileSync('apps/desktop/src-tauri/Cargo.lock', 'utf8').match(/name = "yeschoy-desktop"\nversion = "([^"]+)"/)?.[1],
+            'Cargo.lock': fs.readFileSync('Cargo.lock', 'utf8').match(/name = "yeschoy-desktop"\nversion = "([^"]+)"/)?.[1],
           };
           const bad = Object.entries(found).filter(([, value]) => value !== v);
           if (bad.length) throw new Error(`version mismatch with input ${v}: ${JSON.stringify(found)}`);
@@ -116,7 +116,7 @@ jobs:
       # Native tests run on Windows and macOS in YesChoy CI for every PR and push
       # to main; the step above requires that run to be green. Only formatting is
       # re-checked here on the exact release commit.
-      - run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
+      - run: cargo fmt --all -- --check
 
   renderer:
     name: Renderer production build
@@ -184,7 +184,7 @@ jobs:
           scripts/ci/restore-updater-key.sh "${{ matrix.variant }}"
           scripts/ci/verify-updater-key.sh "${{ matrix.variant }}"
       - name: Fetch crates (build-local builds offline)
-        run: cargo +1.94.0 fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo +1.94.0 fetch --locked
       - name: build-local.mjs windows ${{ matrix.variant }}
         run: node deploy/self-update/build-local.mjs windows "${{ matrix.variant }}" "$GITHUB_WORKSPACE/$OUT"
         env:
@@ -258,7 +258,7 @@ jobs:
       - name: Rust 1.94.0 with both Apple targets
         run: |
           rustup toolchain install 1.94.0 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
-          cargo +1.94.0 fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          cargo +1.94.0 fetch --locked
           brew install minisign
       - name: Temporary keychain with the Developer ID identity and notary profile
         run: |
@@ -390,7 +390,7 @@ jobs:
       - name: Rust 1.94.0
         run: |
           rustup toolchain install 1.94.0 --profile minimal --target x86_64-unknown-linux-gnu
-          cargo +1.94.0 fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          cargo +1.94.0 fetch --locked
       - name: Restore and verify the ${{ matrix.variant }} updater key
         run: |
           scripts/ci/restore-updater-key.sh "${{ matrix.variant }}"

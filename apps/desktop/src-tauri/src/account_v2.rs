@@ -850,7 +850,7 @@ fn authorization_url_is_allowed_for(raw: &str, user_code: &str, page_origin: &st
 fn authorization_page_origin_for_line(line_id: &str) -> Option<String> {
     match station_connect_origin_from_line_id(line_id) {
         Some(origin) if crate::station_trust::is_trusted(origin) => {
-            crate::station_origin::connect_origin_is_acceptable(origin)
+            crate::origin_rules::connect_origin_is_acceptable(origin)
         }
         Some(_) => None,
         None => Some(COMPILED_AUTHORIZATION_PAGE_ORIGIN.to_owned()),
@@ -1290,7 +1290,7 @@ pub(crate) fn station_connect_origin_from_line_id(line_id: &str) -> Option<&str>
 pub(crate) fn activation_line_id_is_valid(line_id: &str) -> bool {
     matches!(line_id, "mainland_optimized" | "global_accelerated")
         || station_connect_origin_from_line_id(line_id).is_some_and(|origin| {
-            crate::station_origin::connect_origin_is_acceptable(origin).is_some()
+            crate::origin_rules::connect_origin_is_acceptable(origin).is_some()
         })
         || key_session::origin_from_line_id(line_id).is_some()
 }
@@ -1303,7 +1303,7 @@ fn line_is_refused_station(line_id: &str) -> bool {
         .and_then(|origin| reqwest::Url::parse(origin).ok())
         .is_some_and(|url| {
             url.host_str()
-                .is_some_and(crate::station_origin::station_host_is_refused)
+                .is_some_and(crate::origin_rules::station_host_is_refused)
         })
 }
 

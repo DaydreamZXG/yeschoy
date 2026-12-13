@@ -34,7 +34,9 @@ describe("lineIdForStationConnectOrigin", () => {
 
 describe("canonicalStationHttpsOrigin", () => {
   it("accepts bare domains", () => {
-    expect(canonicalStationHttpsOrigin("Example.COM")).toBe("https://example.com");
+    expect(canonicalStationHttpsOrigin("Example.COM")).toBe(
+      "https://example.com",
+    );
   });
 
   it("accepts https URLs and strips paths for convenience", () => {
@@ -79,9 +81,9 @@ describe("canonicalStationHttpsOrigin", () => {
 });
 
 describe("REFUSED_STATION_HOSTS", () => {
-  it("matches the list in station_origin.rs", () => {
+  it("matches the list in origin_rules.rs", () => {
     const rust = readFileSync(
-      resolve(process.cwd(), "apps/desktop/src-tauri/src/station_origin.rs"),
+      resolve(process.cwd(), "crates/yeschoy-platform/src/origin_rules.rs"),
       "utf8",
     );
     const literal = rust.match(

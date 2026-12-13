@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import runpy
 import unittest
@@ -78,6 +79,35 @@ class NamedTestsTest(unittest.TestCase):
         every |= {name for names in platform.values() for name in names}
         self.assertTrue(every)
         self.assertEqual([name for name in every if "::" in name], [])
+
+    def test_every_workspace_library_brings_exactly_one_test_binary(self):
+        select = script["select_test_binaries"]
+
+        def artifact(name, executable, test=True, kind=("lib",)):
+            return json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "target": {"name": name, "kind": list(kind)},
+                    "profile": {"test": test},
+                    "executable": executable,
+                }
+            )
+
+        lines = [
+            artifact("yeschoy_desktop_lib", "/t/app", kind=("staticlib", "cdylib", "rlib")),
+            artifact("yeschoy_platform", "/t/platform"),
+            artifact("yeschoy_platform", None, test=False),
+            artifact("yeschoy-desktop", "/t/bin", kind=("bin",)),
+            "not json",
+        ]
+        self.assertEqual(
+            select("\n".join(lines)),
+            {"yeschoy_desktop_lib": "/t/app", "yeschoy_platform": "/t/platform"},
+        )
+        with self.assertRaisesRegex(VerificationError, "yeschoy_desktop_lib"):
+            select(artifact("yeschoy_platform", "/t/platform"))
+        with self.assertRaisesRegex(VerificationError, "repeated"):
+            select("\n".join(lines + [artifact("yeschoy_platform", "/t/again")]))
 
     def test_summary_still_rejects_filters_and_skips(self):
         ok = "test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished\n"

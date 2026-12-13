@@ -1,6 +1,6 @@
 /**
  * Fixed station connect page path and HTTPS origin helpers (desktop + docs).
- * Validation mirrors `connect_origin_is_acceptable` in `station_origin.rs`.
+ * Validation mirrors `connect_origin_is_acceptable` in `crates/yeschoy-platform/src/origin_rules.rs`.
  */
 
 export const STATION_CONNECT_PAGE_PATH = "/desktop/connect";
@@ -19,7 +19,7 @@ export function lineIdForStationConnectOrigin(origin: string): StationConnectLin
 }
 
 /**
- * 不给连的站点：名单上的域名和它下面的所有子域。必须和 `station_origin.rs`
+ * 不给连的站点：名单上的域名和它下面的所有子域。必须和 `crates/yeschoy-platform/src/origin_rules.rs`
  * 的 `REFUSED_STATION_HOSTS` 一致（stationConnectPage.test.ts 会对照两边），
  * 否则这里放过的站点要到原生侧才被拒，用户看到的是「打不开浏览器」。
  */

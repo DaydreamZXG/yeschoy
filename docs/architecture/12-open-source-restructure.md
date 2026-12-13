@@ -414,6 +414,32 @@ R1 到 R7 是后端主线，必须按顺序；R8 只依赖 R1 和 R6（生成清
 
 O8、O10 拿这一节做对照。CI 各 job 的时长要等推送后从 Actions 里取。
 
+### R2 实施记录
+
+workspace 根和 `Cargo.lock` 在仓库根，`target/` 也在仓库根。抽出了 4 个 crate：`yeschoy-registry`（`tool_registry`）、`yeschoy-platform`（`legacy`、`logging`、`platform`、`shutdown_coordinator`、`storage`、`ui_language`，加上从 `station_origin` 改名来的 `origin_rules`）、`yeschoy-net`（`net_route`）、`yeschoy-catalog`（`model_catalog`、`provider_presets`、`tool_model_profile`）。`Cargo.lock` 只多了这 4 个本地包，外部依赖的版本一个没变。
+
+和设计不一样、或者设计没写到的地方：
+
+- **应用壳里取同名别名。** `lib.rs` 根上写 `use yeschoy_platform::legacy;`、`use yeschoy_registry as tool_registry;` 这样的别名，应用壳里其余代码照旧写 `crate::legacy::…`，这一步不改调用方。调用方各自搬进 crate 的那一阶段再换成直接引用。
+- **crate 内部用 `pub mod`。** 12.3 说「内部模块一律 `mod`，只在 `lib.rs` 用 `pub use` 导出」，但 Rust 不许 `pub use` 一个私有模块，按模块整体导出只能 `pub mod`。跨 crate 用到的条目逐个从 `pub(crate)` 改成 `pub`（按编译器报的错改，没用到的保持 `pub(crate)`）。R7 结束时照原计划逐 crate 审一遍 `pub` 清单。
+- **`origin_rules` 提前到 R2。** 它没有依赖，放进 platform 之后 credentials→station 那条例外就删掉了，`check_module_boundaries.py` 里只剩 bridges→`upstream_auth` 一条（R4 删）。
+- **`provider_presets` 的两个命令先搬进了 `commands/`。** catalog crate 不能依赖 tauri，所以 `provider_presets_v1`、`provider_open_key_page_v1` 在 R2 就搬到 `apps/desktop/src-tauri/src/commands/provider.rs`，命令名不变（改名在 R3）。领域侧只剩 `PRESETS` 和 `key_page(id)`。
+- **测试替身走 feature。** `legacy::memory_keychain` 原来是 `#[cfg(test)]`，应用壳的测试要用它，改成 `test-support` feature，只在应用壳的 `[dev-dependencies]` 里打开；发布构建打开它会 `compile_error!`。`cargo tree -e normal,features` 确认正常构建不带这个 feature。
+- **日志版本号由应用壳传入。** `logging::init(env!("CARGO_PKG_VERSION"))`。日志里每行的模块名会从 `yeschoy_desktop_lib::legacy` 变成 `yeschoy_platform::legacy`，这是本阶段唯一能看到的差别，只出现在诊断日志里。
+- **crate 依赖检查查「不越界」，不查「完全相等」。** platform 现在用不到 registry，硬要求相等就得加一条没用的依赖。`check_module_boundaries.py` 新增的 `crate_problems` 读 `cargo metadata`：每个 `crates/*` 只许依赖 `ALLOWED` 放行的层，不许依赖 `tauri*`；别名所在的 crate 必须和 `LAYERS` 里登记的层一致。
+- **`run-rust-tests.py` 提前改成 workspace 版。** 原计划 R7 改，但 R2 一抽 crate 测试就分散到 5 个二进制，不改就漏测。现在跑 `cargo test --workspace --lib`，收集每个库的测试二进制，名字前加库名，名单仍按函数名点名，每个二进制各自核对「没失败、没过滤、只跳过名单上的」。
+- **内置型号目录跨目录引用。** `tool_model_profile` 用 `include_str!` 编入 `apps/desktop/ui/model-profiles/catalog.json`，catalog crate 因此读前端目录里的文件。R8 前端重组时考虑把它挪进 `contracts/`。
+- **`[workspace.lints]` 没加。** 原来的 `Cargo.toml` 没有 lints 配置，clippy 级别靠 `-D warnings`，暂不新增。
+
+R2 之后实测（同一台机器，增量）：
+
+| 项 | R2 | 对照 R0 |
+|---|---|---|
+| `run-rust-tests.py` | 1029 个通过、4 个按名单跳过；5 个测试二进制（应用壳 941+4、catalog 42、platform 34、net 7、registry 5）；墙钟 37.3 秒 | 33.6 秒，+11% |
+| touch 应用壳一个文件后 `cargo clippy --workspace --all-targets` | 3.6 秒 | 5.8 秒 |
+| touch `yeschoy-platform` 一个文件后同上 | 9.5 秒（下游 crate 都要重查） | — |
+| `pnpm test:unit` | 67 个文件、731 个用例 | 不变 |
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

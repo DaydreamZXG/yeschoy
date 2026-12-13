@@ -1,0 +1,32 @@
+[package]
+name = "yeschoy-platform"
+version = "0.0.0"
+description = "YesChoy: home and data directories, keychain, logging, shutdown coordination"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[features]
+# 给别的 crate 的测试用的替身（内存钥匙串等）。只在 [dev-dependencies] 里打开，
+# 发布构建里打开会直接编译失败，见 src/lib.rs。
+test-support = []
+
+[dependencies]
+dirs.workspace = true
+keyring.workspace = true
+log.workspace = true
+serde.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -17,6 +17,8 @@ LAYERS = script["LAYERS"]
 ALLOWED = script["ALLOWED"]
 EXCEPTIONS = script["EXCEPTIONS"]
 cycles = script["_cycles"]
+aliases = script["aliases"]
+crate_problems = script["crate_problems"]
 
 
 def paths(source: str) -> list[str]:
@@ -153,6 +155,80 @@ class RatchetTest(unittest.TestCase):
             "\n".join(problems(self.report(files), frozenset(), frozenset({pair}))),
             "no longer exists",
         )
+
+
+class WorkspaceCratesTest(unittest.TestCase):
+    LIB = "\n".join(
+        [
+            "use yeschoy_registry as tool_registry;",
+            "use yeschoy_platform::{legacy, logging as logging};",
+            "use yeschoy_net::net_route;",
+            "use serde::Serialize;",
+            "mod lib_local;",
+        ]
+    )
+
+    @staticmethod
+    def package(name: str, deps: list, where: str = "crates") -> dict:
+        return {
+            "id": name,
+            "name": name,
+            "manifest_path": f"/repo/{where}/{name}/Cargo.toml",
+            "dependencies": [
+                {"name": d, "kind": k}
+                for d, k in (x if isinstance(x, tuple) else (x, None) for x in deps)
+            ],
+        }
+
+    def clean(self) -> dict:
+        packages = [
+            self.package("yeschoy-registry", []),
+            self.package("yeschoy-platform", ["log"]),
+            self.package("yeschoy-net", ["yeschoy-platform", "reqwest"]),
+            self.package(
+                "yeschoy-catalog", ["yeschoy-net", "yeschoy-platform", ("yeschoy-station", "dev")]
+            ),
+            self.package("yeschoy-desktop", ["tauri"], where="apps/desktop/src-tauri"),
+        ]
+        return {"workspace_members": [p["id"] for p in packages], "packages": packages}
+
+    def test_aliases_cover_the_three_spellings(self):
+        self.assertEqual(
+            aliases(self.LIB),
+            {
+                "tool_registry": "yeschoy-registry",
+                "legacy": "yeschoy-platform",
+                "logging": "yeschoy-platform",
+                "net_route": "yeschoy-net",
+            },
+        )
+
+    def test_a_clean_workspace_passes_and_the_app_may_use_tauri(self):
+        self.assertEqual(crate_problems(self.clean(), self.LIB), [])
+
+    def test_upward_and_framework_dependencies_fail(self):
+        meta = self.clean()
+        platform = next(p for p in meta["packages"] if p["name"] == "yeschoy-platform")
+        platform["dependencies"] += [
+            {"name": "yeschoy-catalog", "kind": None},
+            {"name": "tauri-plugin-updater", "kind": None},
+        ]
+        text = "\n".join(crate_problems(meta, self.LIB))
+        self.assertIn("yeschoy-platform (platform) must not depend on yeschoy-catalog", text)
+        self.assertIn("must not depend on tauri-plugin-updater", text)
+
+    def test_an_alias_from_the_wrong_crate_fails(self):
+        lib = "use yeschoy_net::legacy;"
+        self.assertRegex("\n".join(crate_problems(self.clean(), lib)), "LAYERS puts it in platform")
+
+    def test_unlisted_and_vanished_crates_fail(self):
+        meta = self.clean()
+        meta["packages"] = [p for p in meta["packages"] if p["name"] != "yeschoy-net"]
+        meta["packages"].append(self.package("yeschoy-new", []))
+        meta["workspace_members"].append("yeschoy-new")
+        text = "\n".join(crate_problems(meta, ""))
+        self.assertIn("yeschoy-new is missing from CRATE_LAYERS", text)
+        self.assertIn("no longer exist: yeschoy-net", text)
 
 
 if __name__ == "__main__":

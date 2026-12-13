@@ -4,3 +4,6 @@
 
 # chore(layout): src → apps/desktop/ui，src-tauri → apps/desktop/src-tauri，public/connect/download → web/
 88036410cfbd784cd14af7b25750c895bee2fb54
+
+# chore(layout): 搬文件：注册表、平台、网络、型号目录各成一个 crate（R2，纯 git mv）
+9e8210a5b1aec822b642e9665669531c30c590ff

@@ -18,6 +18,7 @@ backend:
   - changed-files:
       - any-glob-to-any-file:
           - "apps/desktop/src-tauri/**"
+          - "crates/**"
 
 i18n:
   - changed-files:
@@ -35,8 +36,10 @@ dependencies:
           - "package.json"
           - "pnpm-lock.yaml"
           - "pnpm-workspace.yaml"
+          - "Cargo.toml"
+          - "Cargo.lock"
+          - "crates/*/Cargo.toml"
           - "apps/desktop/src-tauri/Cargo.toml"
-          - "apps/desktop/src-tauri/Cargo.lock"
 
 documentation:
   - changed-files:

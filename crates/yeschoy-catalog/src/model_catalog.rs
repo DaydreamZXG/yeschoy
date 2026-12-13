@@ -33,7 +33,6 @@
 //! minisign signature (`<url>.minisig`) from the matching key, which never
 //! sits on the download host. Without that variable the signature step is
 //! skipped, so a build can only be as strict as the pipeline that made it.
-use crate::net_route::{SendWithFallback, StationRoute};
 use crate::tool_model_profile::{self, Catalog};
 use minisign_verify::{PublicKey, Signature};
 use reqwest::{redirect::Policy, Client};
@@ -41,6 +40,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use yeschoy_net::{SendWithFallback, StationRoute};
 
 // 远程模型目录：官方包在构建期注入地址；公开构建默认只用内置目录。
 const CATALOG_URL: Option<&str> = option_env!("YESCHOY_MODEL_CATALOG_URL");
@@ -61,7 +61,10 @@ fn cache_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    Some(crate::legacy::data_root(&crate::platform::user_home()?).join("model-catalog.json"))
+    Some(
+        yeschoy_platform::legacy::data_root(&yeschoy_platform::platform::user_home()?)
+            .join("model-catalog.json"),
+    )
 }
 
 /// Validate an untrusted payload against the catalog schema.
@@ -191,7 +194,7 @@ fn cached() -> Option<Catalog> {
 /// 启动时调一次，赶在第一次查表之前：缓存还校验得过就换上它，否则一直用编进程序的那份。
 /// 读盘放在这里而不是 `tool_model_profile` 第一次查表时：查表那边不碰磁盘，也不用知道
 /// 目录从哪来。
-pub(crate) fn adopt_cached() {
+pub fn adopt_cached() {
     if let Some(catalog) = cached() {
         tool_model_profile::install(catalog);
     }
@@ -315,14 +318,14 @@ async fn fetch_verified(
 
 impl CatalogProjection {
     /// 这次拉到了更新的一版，并且已经换上。
-    pub(crate) fn installed(&self) -> bool {
+    pub fn installed(&self) -> bool {
         self.status == "updated"
     }
 }
 
 /// `refresh_model_catalog_v1` 的拉取和校验。命令本身在 `lib.rs`：换上新目录之后还要改写
 /// 已接好的应用，那是上层 `connection_recovery` 的事，目录这一层不认识它。
-pub(crate) async fn refresh(request_id: String) -> Result<CatalogProjection, String> {
+pub async fn refresh(request_id: String) -> Result<CatalogProjection, String> {
     if request_id.is_empty()
         || request_id.len() > 100
         || !request_id

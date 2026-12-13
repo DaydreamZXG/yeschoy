@@ -56,8 +56,9 @@ fn log_path() -> Option<PathBuf> {
     crate::storage::logs_dir().map(|dir| dir.join("yeschoy.log"))
 }
 
-/// 安装日志器；失败时静默跳过（日志缺失不应影响启动）。
-pub(crate) fn init() {
+/// 安装日志器；失败时静默跳过（日志缺失不应影响启动）。`version` 是应用的版本号，
+/// 记在第一行。
+pub fn init(version: &str) {
     let Some(path) = log_path() else {
         return;
     };
@@ -81,7 +82,7 @@ pub(crate) fn init() {
         log::set_max_level(log::LevelFilter::Info);
         log::info!(
             "yeschoy_desktop stage=start version={} log={}",
-            env!("CARGO_PKG_VERSION"),
+            version,
             path.display()
         );
     }

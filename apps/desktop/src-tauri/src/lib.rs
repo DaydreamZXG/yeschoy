@@ -10,6 +10,15 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=embedded-custom-
 #[cfg(not(feature = "custom-protocol"))]
 const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 
+// 已经搬进独立 crate 的模块在这里取个同名的别名，crate 里其余代码照旧写
+// `crate::legacy::…`；后续阶段搬走调用方时再逐个换成直接引用。
+use yeschoy_catalog::{model_catalog, provider_presets, tool_model_profile};
+use yeschoy_net as net_route;
+use yeschoy_platform::{
+    legacy, logging, origin_rules, platform, shutdown_coordinator, storage, ui_language,
+};
+use yeschoy_registry as tool_registry;
+
 mod account_finance;
 mod account_v2;
 mod app_installation;
@@ -20,6 +29,7 @@ mod cline_bridge;
 mod codex_bridge;
 mod codex_history_takeover;
 mod codex_responses_bridge;
+mod commands;
 mod connection_recovery;
 mod connectivity;
 mod connectivity_core;
@@ -30,22 +40,16 @@ mod feedback;
 mod hermes_bridge;
 #[cfg(test)]
 mod ipc_contract;
-mod legacy;
 #[cfg(target_os = "linux")]
 mod linux_renderer;
 mod local_bridge;
-mod logging;
 mod manual_locations;
-mod model_catalog;
 mod native_shell;
-mod net_route;
 mod open_connection;
 mod openclaw_bridge;
 mod opencode_bridge;
-mod platform;
 mod probe_marks;
 mod provider;
-mod provider_presets;
 mod proxy;
 mod update_channel;
 // Client-first OAuth preparation. Deliberately dormant until the server and
@@ -54,24 +58,18 @@ mod exit_restore;
 mod oauth_pkce;
 mod request_diagnostics;
 mod shell_environment;
-mod shutdown_coordinator;
 mod station_connect;
 mod station_connect_exchange;
 mod station_connect_loopback;
-mod station_origin;
 mod station_probe;
 mod station_trust;
-mod storage;
 mod token_estimate;
 mod tool_activation;
 mod tool_adapters;
 mod tool_credentials;
 mod tool_discovery;
 mod tool_discovery_core;
-mod tool_model_profile;
-mod tool_registry;
 mod tool_selection_core;
-mod ui_language;
 mod upstream_auth;
 mod window_appearance;
 mod windows_cli_locations;
@@ -98,7 +96,7 @@ pub fn run() {
     // 先搬旧数据目录再开日志：日志写在数据目录里，Windows 上开着的日志文件
     // 会让整个目录改不了名。
     legacy::move_in();
-    logging::init();
+    logging::init(env!("CARGO_PKG_VERSION"));
     // 缓存在数据目录里，所以在搬目录之后；在恢复转发、改写已接应用之前，它们都要查型号。
     model_catalog::adopt_cached();
     log::info!("{FRONTEND_MODE_MARKER} selected={FRONTEND_MODE}");
@@ -252,8 +250,8 @@ pub fn run() {
             account_v2::account_session_snapshot_v2,
             account_v2::account_inspect_v2,
             account_v2::key_session::account_connect_with_key_v1,
-            provider_presets::provider_presets_v1,
-            provider_presets::provider_open_key_page_v1,
+            commands::provider::provider_presets_v1,
+            commands::provider::provider_open_key_page_v1,
             account_v2::account_begin_authorization_v2,
             account_v2::account_open_authorization_v2,
             account_v2::account_poll_authorization_v2,

@@ -63,7 +63,7 @@ jobs:
           cp "$dir/community.key.pub" apps/desktop/src-tauri/community-updater.pub
           # The real path's key check, against the throwaway key.
           scripts/ci/verify-updater-key.sh community
-      - run: cargo +1.94.0 fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+      - run: cargo +1.94.0 fetch --locked
       - name: build-local.mjs windows community
         run: node deploy/self-update/build-local.mjs windows community "$GITHUB_WORKSPACE/$OUT"
       - name: Show build log on failure

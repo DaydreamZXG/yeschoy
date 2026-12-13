@@ -1,0 +1,51 @@
+# YesChoy 的 Rust workspace。每个 crate 管哪一层、能依赖谁，见
+# docs/architecture/12-open-source-restructure.md 的 12.3；越界的依赖由
+# scripts/ci/check_module_boundaries.py 拦下。
+#
+# 依赖只用 Cargo.lock 和本地缓存里已有的 crate，保证 `--locked --offline` 能构建。
+# 用 `=` 锁定的版本不要随手升级。
+[workspace]
+resolver = "2"
+members = ["apps/desktop/src-tauri", "crates/*"]
+# 站点连接接口的本地 mock 是独立的小 crate，有自己的 Cargo.lock。
+exclude = ["tools/station-connect-mock"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.89.0"
+license = "MIT"
+authors = ["YesChoy contributors"]
+
+[workspace.dependencies]
+yeschoy-registry = { path = "crates/yeschoy-registry" }
+yeschoy-platform = { path = "crates/yeschoy-platform" }
+yeschoy-net = { path = "crates/yeschoy-net" }
+yeschoy-catalog = { path = "crates/yeschoy-catalog" }
+
+base64 = "0.22"
+# 只用来找系统分给应用的数据目录；6.0.0 本来就在 lock 里（tauri 依赖它）。
+dirs = "6"
+http = "1"
+hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy", "client-proxy-system"] }
+keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
+log = "0.4"
+# 模型目录的内容签名校验：和更新插件是同一个 crate（零依赖），0.2.5 本来就在 lock 与本地缓存里。
+minisign-verify = "=0.2.5"
+reqwest = { version = "=0.13.2", default-features = false, features = ["json", "native-tls", "socks", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", default-features = false }
+# reqwest::Url 就是它；平台层只要解析网址，不必拉进整个 reqwest。2.5.8 本来就在 lock 里。
+url = "2"
+winreg = "=0.56.0"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+system-configuration = "=0.7.0"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+panic = "unwind"
+strip = "symbols"

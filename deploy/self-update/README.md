@@ -4,7 +4,7 @@
 
 ## 现行发布流程（`release.yml`）
 
-在 GitHub Actions 里手动运行 **YesChoy Release**，填三个参数：`version`（必须等于 `package.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`、`apps/desktop/src-tauri/tauri.conf.json` 里的版本）、`mode`（先 `dry-run`，再 `publish`）、`notes`（1–600 字）。
+在 GitHub Actions 里手动运行 **YesChoy Release**，填三个参数：`version`（必须等于 `package.json`、`apps/desktop/src-tauri/Cargo.toml`、仓库根的 `Cargo.lock`、`apps/desktop/src-tauri/tauri.conf.json` 里的版本）、`mode`（先 `dry-run`，再 `publish`）、`notes`（1–600 字）。
 
 1. **gate**（ubuntu-24.04）：`publish` 只能从 `main` 运行；四处版本一致，并且严格大于最新的 GitHub release；依次跑 `pnpm typecheck`、`pnpm test:unit`、`deploy/yeschoy-app` 和 `scripts/ci` 两组 Python unittest、`cargo fmt --check`。
 2. **renderer**：`pnpm build:renderer`，把 `dist/` 交给后面三个打包任务。

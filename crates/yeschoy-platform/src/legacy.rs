@@ -15,15 +15,15 @@
 use keyring::v1::{Entry, Error as KeyringError};
 use std::path::{Path, PathBuf};
 
-pub(crate) const IDENTIFIER: &str = "com.yeschoy.desktop";
-pub(crate) const OLD_IDENTIFIER: &str = "com.kaifan.desktop";
+pub const IDENTIFIER: &str = "com.yeschoy.desktop";
+pub const OLD_IDENTIFIER: &str = "com.kaifan.desktop";
 const HOME: &str = ".yeschoy";
 const OLD_HOME: &str = ".kaifan";
 /// “开饭”测试版的可执行文件名（不带扩展名）。
 const OLD_BINARY: &str = "kaifan-desktop";
 
 /// 客户端自己的数据目录。旧目录还没搬过来时就是旧目录，绝不会两边各建一份。
-pub(crate) fn data_root(home: &Path) -> PathBuf {
+pub fn data_root(home: &Path) -> PathBuf {
     let current = home.join(HOME);
     if current.symlink_metadata().is_ok() {
         return current;
@@ -79,7 +79,7 @@ fn adopt_home(old: &Path, current: &Path) -> bool {
 }
 
 /// 启动最早的一步：任何模块读写数据目录、拿锁、建窗口之前。
-pub(crate) fn move_in() {
+pub fn move_in() {
     if let Some(home) = crate::platform::user_home() {
         let moved = adopt_home(&home.join(OLD_HOME), &home.join(HOME));
         log::info!("legacy stage=home moved={moved}");
@@ -98,7 +98,7 @@ pub(crate) fn move_in() {
     }
 }
 
-pub(crate) struct KeyFault;
+pub struct KeyFault;
 
 pub(crate) trait Keys {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, KeyFault>;
@@ -113,7 +113,7 @@ pub(crate) struct OsKeys;
 
 impl Keys for OsKeys {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, KeyFault> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(found) = memory_keychain::with(|keys| {
             keys.get(&(service.to_owned(), account.to_owned())).cloned()
         }) {
@@ -129,7 +129,7 @@ impl Keys for OsKeys {
         }
     }
     fn set(&self, service: &str, account: &str, value: &str) -> Result<(), KeyFault> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if memory_keychain::with(|keys| {
             keys.insert((service.to_owned(), account.to_owned()), value.to_owned());
         })
@@ -143,7 +143,7 @@ impl Keys for OsKeys {
             .map_err(|_| KeyFault)
     }
     fn delete(&self, service: &str, account: &str) -> Result<(), KeyFault> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if memory_keychain::with(|keys| {
             keys.remove(&(service.to_owned(), account.to_owned()));
         })
@@ -161,7 +161,7 @@ impl Keys for OsKeys {
     }
     fn hold(&self) -> Option<Box<dyn std::any::Any>> {
         // 内存钥匙串没有别的进程要错开，也不该去碰真实的数据目录。
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if memory_keychain::with(|_| ()).is_some() {
             return None;
         }
@@ -258,22 +258,22 @@ pub(crate) fn delete_secret_in(
     }
 }
 
-pub(crate) fn read_secret(service: &str, account: &str) -> Result<Option<String>, KeyFault> {
+pub fn read_secret(service: &str, account: &str) -> Result<Option<String>, KeyFault> {
     read_secret_in(&OsKeys, service, account)
 }
 
-pub(crate) fn write_secret(service: &str, account: &str, value: &str) -> Result<(), KeyFault> {
+pub fn write_secret(service: &str, account: &str, value: &str) -> Result<(), KeyFault> {
     write_secret_in(&OsKeys, service, account, value)
 }
 
-pub(crate) fn delete_secret(service: &str, account: &str) -> Result<(), KeyFault> {
+pub fn delete_secret(service: &str, account: &str) -> Result<(), KeyFault> {
     delete_secret_in(&OsKeys, service, account)
 }
 
 /// 取密钥命令里的客户端路径该不该跟到 `current`：它已经不存在了，或者它是改名前
 /// 的那个程序（旧版还装着也一样——它读不到已经搬走的密钥），或者它是以前写下的
 /// 带 `\\?\` 前缀的写法（文件在，但应用跑不起来这条命令）。
-pub(crate) fn should_follow(old: &Path, current: &Path) -> bool {
+pub fn should_follow(old: &Path, current: &Path) -> bool {
     old != current
         && (!old.exists()
             || old
@@ -317,7 +317,7 @@ fn helper_executable(command: &str, tool: &str) -> Option<(String, &'static str)
 
 /// 这条取密钥命令换成 `current` 之后的样子；不用换、认不出来都是 `None`。
 /// `quote` 是当前平台给路径加引号的规则，加不了引号时返回空串。
-pub(crate) fn followed_command(
+pub fn followed_command(
     command: &str,
     tool: &str,
     current: &Path,
@@ -336,8 +336,8 @@ pub(crate) fn followed_command(
 ///
 /// 只对不跳线程的路径有效：`spawn_blocking` 里的钥匙串访问会绕过它，直接打到真钥匙串上。
 /// 用它的测试要先确认被测路径没有这种跳转。
-#[cfg(test)]
-pub(crate) mod memory_keychain {
+#[cfg(any(test, feature = "test-support"))]
+pub mod memory_keychain {
     use std::{cell::RefCell, collections::BTreeMap};
 
     type Keys = BTreeMap<(String, String), String>;
@@ -347,9 +347,9 @@ pub(crate) mod memory_keychain {
     }
 
     #[must_use = "钥匙串只在这个守卫活着的时候是内存版"]
-    pub(crate) struct Armed;
+    pub struct Armed;
 
-    pub(crate) fn arm() -> Armed {
+    pub fn arm() -> Armed {
         ARMED.with(|armed| *armed.borrow_mut() = Some(Keys::new()));
         Armed
     }
@@ -370,6 +370,18 @@ pub(crate) mod memory_keychain {
 mod tests {
     use super::*;
     use std::{cell::RefCell, collections::BTreeMap};
+
+    /// 每个测试一个新建的空目录，名字带进程号和时间，不和别的测试撞。
+    fn scratch_home(label: &str) -> std::io::Result<PathBuf> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("yeschoy-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&path)?;
+        Ok(path)
+    }
 
     #[derive(Default)]
     struct Memory {
@@ -528,8 +540,7 @@ mod tests {
 
     #[test]
     fn the_old_data_directory_is_renamed_once_and_never_split_in_two() {
-        let home =
-            crate::tool_adapters::common::temporary_working_directory("legacy-home").unwrap();
+        let home = scratch_home("legacy-home").unwrap();
         let home = home.as_path();
         // 全新安装：直接用新名字。
         assert_eq!(data_root(home), home.join(HOME));
@@ -552,14 +563,20 @@ mod tests {
 
     #[test]
     fn the_data_directory_stays_put_while_an_old_client_is_mid_operation() {
-        let home =
-            crate::tool_adapters::common::temporary_working_directory("legacy-busy").unwrap();
+        let home = scratch_home("legacy-busy").unwrap();
         let (old, current) = (home.as_path().join(OLD_HOME), home.as_path().join(HOME));
         let recovery = old.join("connection-recovery");
         std::fs::create_dir_all(&recovery).unwrap();
         std::fs::write(recovery.join("claude_code.journal"), "pending").unwrap();
         // 旧版客户端做到一半：锁在它手里。
-        let busy = crate::connection_recovery::operation_lock_at(&recovery).unwrap();
+        let busy = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(recovery.join("operation.lock"))
+            .unwrap();
+        busy.lock().unwrap();
         assert!(!adopt_home(&old, &current));
         assert!(recovery.join("claude_code.journal").exists());
         assert_eq!(data_root(home.as_path()), old);
@@ -638,8 +655,7 @@ mod tests {
 
     #[test]
     fn a_helper_command_is_left_alone_when_it_is_current_foreign_or_still_valid() {
-        let home =
-            crate::tool_adapters::common::temporary_working_directory("legacy-helper").unwrap();
+        let home = scratch_home("legacy-helper").unwrap();
         let other = home.join("yeschoy-desktop");
         std::fs::write(&other, b"").unwrap();
         let current = Path::new("/opt/yeschoy/yeschoy-desktop");

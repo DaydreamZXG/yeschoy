@@ -20,9 +20,9 @@ use crate::account_v2::{
 use crate::oauth_pkce::{
     CallbackOutcome, DeviceMetadata, PkceFailure, PreparedAuthorization, SensitiveFormRequest,
 };
+use crate::origin_rules::connect_origin_is_acceptable;
 use crate::platform::open_system_browser;
 use crate::station_connect::{emit_station_connect_progress, station_connect_progress_event};
-use crate::station_origin::connect_origin_is_acceptable;
 const CALLBACK_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]

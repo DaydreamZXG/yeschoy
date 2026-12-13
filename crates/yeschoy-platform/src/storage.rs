@@ -29,7 +29,7 @@ const MOVED_STATE_FILES: [&str; 3] = [
 /// 以前的安装包缓存（在系统缓存目录下）。
 const OLD_INSTALLER_CACHE: &str = "installers-v2";
 
-pub(crate) fn root() -> Option<PathBuf> {
+pub fn root() -> Option<PathBuf> {
     crate::platform::user_home().map(|home| crate::legacy::data_root(&home))
 }
 
@@ -37,23 +37,23 @@ pub(crate) fn logs_dir() -> Option<PathBuf> {
     root().map(|root| root.join(LOGS))
 }
 
-pub(crate) fn state_dir() -> Option<PathBuf> {
+pub fn state_dir() -> Option<PathBuf> {
     root().map(|root| root.join(STATE))
 }
 
-pub(crate) fn cache_dir() -> Option<PathBuf> {
+pub fn cache_dir() -> Option<PathBuf> {
     root().map(|root| root.join(CACHE))
 }
 
 /// 客户端自己装的命令行工具，各占 `tools/<应用>/` 一个子目录。安装往这里放
 /// （`app_installation`），应用发现也要来这里找：它们不在 PATH 上。
-pub(crate) const OWN_CLI_TOOLS: [&str; 3] = ["claude_code", "opencode", "pi"];
+pub const OWN_CLI_TOOLS: [&str; 3] = ["claude_code", "opencode", "pi"];
 
-pub(crate) fn cli_tools_dir() -> Option<PathBuf> {
+pub fn cli_tools_dir() -> Option<PathBuf> {
     root().map(|root| root.join("tools"))
 }
 
-pub(crate) fn own_cli_directories() -> Vec<PathBuf> {
+pub fn own_cli_directories() -> Vec<PathBuf> {
     cli_tools_dir()
         .map(|dir| OWN_CLI_TOOLS.iter().map(|tool| dir.join(tool)).collect())
         .unwrap_or_default()
@@ -87,7 +87,7 @@ fn windows_legacy_log_dir(local_app_data: &Path) -> PathBuf {
 }
 
 /// 启动时把旧版本散在系统目录里的东西收回数据目录。
-pub(crate) fn gather_scattered(old_app_data: Option<PathBuf>, old_app_cache: Option<PathBuf>) {
+pub fn gather_scattered(old_app_data: Option<PathBuf>, old_app_cache: Option<PathBuf>) {
     let Some(root) = root() else { return };
     let moved = gather_scattered_at(
         &root,
@@ -179,7 +179,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "yeschoy-storage-{label}-{}-{}",
             std::process::id(),
-            crate::probe_marks::now_ms()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or(0)
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

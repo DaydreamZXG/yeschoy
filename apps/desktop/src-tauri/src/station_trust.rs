@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::origin_rules::connect_origin_is_acceptable;
 use crate::station_connect::StationConnectRequest;
-use crate::station_origin::connect_origin_is_acceptable;
 
 /// 参考站点：官方包内置信任，免确认。社区构建同样保留，作为默认示例。
 pub(crate) const BUILTIN_TRUSTED: &[&str] = &["https://yeschoy.com", "https://ai.yeschoy.io"];

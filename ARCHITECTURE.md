@@ -38,7 +38,7 @@ React 界面 src/kaifan ──invoke──▶ Tauri 命令（lib.rs 的 generate
 | `src/ipc/` | 前端调原生命令的唯一入口（只有 `invoke.ts` 认得 Tauri 的 core 包） |
 | `src/configuration/`、`src/account/` 等 | 经 `src/ipc/` 调原生命令，严格解码返回值 |
 | `apps/desktop/src-tauri/src/lib.rs` | 启动顺序、插件、命令注册、关闭与退出 |
-| `apps/desktop/src-tauri/src/tool_registry.rs` | 13 个接入应用的唯一清单：`ToolId` 枚举和 `TOOLS` 表，别处从它派生 |
+| `crates/yeschoy-registry/src/lib.rs` | 13 个接入应用的唯一清单：`ToolId` 枚举和 `TOOLS` 表，别处从它派生 |
 | `apps/desktop/src-tauri/src/tool_activation.rs`、`tool_activation/` | 「接入一个应用」的事务。入口和命令在前者；分阶段的步骤在 `configure.rs`；令牌、连接列表、型号校验在同目录其余文件 |
 | `apps/desktop/src-tauri/src/tool_adapters/` | 每个应用一份适配器。`mod.rs` 的 `PreparedAdapter` 是写配置的接缝，`recovery.rs` 的 `ToolRecovery` 是还原的接缝，`common.rs` 是事务写入 |
 | `apps/desktop/src-tauri/src/connection_recovery.rs`、`connection_recovery/` | 原配置的加密备份、三方合并还原（`merge.rs`）、启动时跟随客户端位置（`follow.rs`）。引擎里没有应用名，应用专属的规则在各适配器里 |

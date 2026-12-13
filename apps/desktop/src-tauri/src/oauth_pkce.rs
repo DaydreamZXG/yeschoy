@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::station_origin::connect_origin_is_acceptable;
+use crate::origin_rules::connect_origin_is_acceptable;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use reqwest::Url;
 use serde::Deserialize;

@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 /// 当前用户的主目录。会读真实环境：测试里改用接收 `home` 参数的版本，不要调它。
-pub(crate) fn user_home() -> Option<PathBuf> {
+pub fn user_home() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         std::env::var_os("USERPROFILE")
@@ -31,7 +31,7 @@ pub(crate) fn user_home() -> Option<PathBuf> {
 /// 命令的，cmd.exe 不认这个前缀，报“系统找不到指定的路径”，应用就拿不到密钥。
 /// 这里返回去掉前缀后的写法；本来就没有前缀、或者去掉以后不再是同一个位置的
 /// （不是盘符开头的），返回 `None`。
-pub(crate) fn without_long_path_prefix(path: &str) -> Option<&str> {
+pub fn without_long_path_prefix(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(r"\\?\")?;
     let mut letters = rest.chars();
     let on_a_drive = letters.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -41,7 +41,9 @@ pub(crate) fn without_long_path_prefix(path: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
+// 打不开只有一种结果，调用方各自换成自己的原因码；不值得为此定义错误类型。
+#[allow(clippy::result_unit_err)]
+pub fn open_system_browser(url: &str) -> Result<(), ()> {
     std::process::Command::new("/usr/bin/open")
         .arg(url)
         .spawn()

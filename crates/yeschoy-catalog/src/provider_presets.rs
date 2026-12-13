@@ -18,7 +18,7 @@ pub(crate) enum Billing {
 /// 连接时拿什么确认这把密钥是对的。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum KeyCheck {
+pub enum KeyCheck {
     /// 模型名单要密钥才给看：读得到就是对的。
     Models,
     /// 模型名单不要密钥也给看，另有一个只认密钥的地址。
@@ -29,13 +29,13 @@ pub(crate) enum KeyCheck {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Preset {
+pub struct Preset {
     pub(crate) id: &'static str,
     /// 同一家的国内站和海外站共用一个 `family`，界面上是一张卡片里的切换。
     pub(crate) family: &'static str,
     pub(crate) region: Option<&'static str>,
-    pub(crate) name: &'static str,
-    pub(crate) origin: &'static str,
+    pub name: &'static str,
+    pub origin: &'static str,
     // 两个路径界面也要：「别的应用」里把完整地址给用户照着填。
     openai_path: &'static str,
     anthropic_path: Option<&'static str>,
@@ -43,10 +43,10 @@ pub(crate) struct Preset {
     /// 界面也要：手填到别的应用里时得照实说。
     anthropic_bearer: bool,
     pub(crate) billing: Billing,
-    pub(crate) key_check: KeyCheck,
+    pub key_check: KeyCheck,
     /// 站点自己就有 Codex 要的 Responses 接口。没有的由本机桥转成 Chat。
     #[serde(skip)]
-    pub(crate) responses: bool,
+    pub responses: bool,
     /// 只有这些应用能接；空表示都能接。
     pub(crate) only_tools: &'static [&'static str],
     /// 这家要求每段对话带的会话标记叫什么；不带的请求它直接拒绝。经过本机桥的
@@ -92,7 +92,7 @@ const fn preset(
 
 /// 地址逐条对过官方文档，并用一把假密钥请求过（2026-11）：都回 401，
 /// 也就是地址在、只是密钥不对。加一家只加一行。
-pub(crate) const PRESETS: &[Preset] = &[
+pub const PRESETS: &[Preset] = &[
     preset(
         "zhipu_coding",
         "zhipu_coding",
@@ -274,13 +274,13 @@ pub(crate) const PRESETS: &[Preset] = &[
     },
 ];
 
-pub(crate) fn for_origin(origin: &str) -> Option<&'static Preset> {
+pub fn for_origin(origin: &str) -> Option<&'static Preset> {
     let origin = origin.trim_end_matches('/');
     PRESETS.iter().find(|preset| preset.origin == origin)
 }
 
 /// `/chat/completions`、`/responses`、`/models` 接在它后面。
-pub(crate) fn openai_base(origin: &str) -> String {
+pub fn openai_base(origin: &str) -> String {
     let origin = origin.trim_end_matches('/');
     match for_origin(origin) {
         Some(preset) => format!("{origin}{}", preset.openai_path),
@@ -290,7 +290,7 @@ pub(crate) fn openai_base(origin: &str) -> String {
 
 /// `/v1/messages` 接在它后面，也就是应用里 `ANTHROPIC_BASE_URL` 该填的值。
 /// 这一家不说 Anthropic 格式时是 `None`：Claude 只能过桥转成 Chat。
-pub(crate) fn anthropic_base(origin: &str) -> Option<String> {
+pub fn anthropic_base(origin: &str) -> Option<String> {
     let origin = origin.trim_end_matches('/');
     match for_origin(origin) {
         Some(preset) => preset.anthropic_path.map(|path| format!("{origin}{path}")),
@@ -300,46 +300,38 @@ pub(crate) fn anthropic_base(origin: &str) -> Option<String> {
 
 /// 这一家的 Anthropic 地址是不是只认 `Authorization: Bearer`。表里没有的站点
 /// 照旧：Claude Code 带 `x-api-key`。
-pub(crate) fn anthropic_bearer(origin: &str) -> bool {
+pub fn anthropic_bearer(origin: &str) -> bool {
     for_origin(origin).is_some_and(|preset| preset.anthropic_bearer)
 }
 
 /// 这一家要求带的会话标记叫什么。表里没有的站点、不要求的厂商都是 `None`。
-pub(crate) fn session_header(origin: &str) -> Option<&'static str> {
+pub fn session_header(origin: &str) -> Option<&'static str> {
     for_origin(origin.trim_end_matches('/'))?.session_header
 }
 
 /// 这一家能不能接这个应用。表里没有的站点不在这里判断。
-pub(crate) fn allows_tool(origin: &str, tool_id: &str) -> bool {
+pub fn allows_tool(origin: &str, tool_id: &str) -> bool {
     for_origin(origin)
         .is_none_or(|preset| preset.only_tools.is_empty() || preset.only_tools.contains(&tool_id))
 }
 
-/// 连接屏「云厂商」那一组要画的全部内容。
-#[tauri::command]
-pub fn provider_presets_v1() -> &'static [Preset] {
+/// 这一家拿密钥的网页。界面只能说「哪一家」，网址只从表里取：界面不能让客户端
+/// 打开任意网址。
+pub fn key_page(id: &str) -> Option<&'static str> {
     PRESETS
-}
-
-/// 在浏览器里打开这一家拿密钥的网页。界面只能说「哪一家」，网址只从表里取：
-/// 界面不能让客户端打开任意网址。
-#[tauri::command]
-pub fn provider_open_key_page_v1(id: String) -> Result<(), String> {
-    let preset = PRESETS
         .iter()
         .find(|preset| preset.id == id)
-        .ok_or("unknown_provider")?;
-    crate::platform::open_system_browser(preset.key_page).map_err(|()| "browser_unavailable".into())
+        .map(|preset| preset.key_page)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::station_origin::connect_origin_is_acceptable;
+    use yeschoy_platform::origin_rules::connect_origin_is_acceptable;
 
     #[test]
     fn the_table_sent_to_the_ui_carries_what_it_needs_to_show_full_addresses() {
-        let rows = serde_json::to_value(provider_presets_v1()).unwrap();
+        let rows = serde_json::to_value(PRESETS).unwrap();
         let row = |id: &str| {
             rows.as_array()
                 .unwrap()

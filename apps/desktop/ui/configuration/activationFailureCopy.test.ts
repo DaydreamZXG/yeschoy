@@ -31,9 +31,11 @@ function sources(directory: string, extensions: string[]): string[] {
  */
 function pipelineReasonCodes(): string[] {
   const codes = new Set<string>();
-  for (const file of sources(resolve(root, "apps/desktop/src-tauri/src"), [
-    ".rs",
-  ])) {
+  // 原生代码在应用壳和 crates/ 两处（workspace 重组正把模块一批批搬进 crates/）。
+  const native = ["apps/desktop/src-tauri/src", "crates"].flatMap((dir) =>
+    sources(resolve(root, dir), [".rs"]),
+  );
+  for (const file of native) {
     const text = readFileSync(file, "utf8");
     const testModule = text.search(/^#\[cfg\(test\)\]\s*\r?\nmod tests/m);
     const body = (testModule === -1 ? text : text.slice(0, testModule))

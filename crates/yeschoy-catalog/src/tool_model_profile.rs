@@ -7,7 +7,7 @@ use std::sync::{OnceLock, RwLock};
 
 /// Safe fallback for Claude Code model IDs whose capabilities are not in the
 /// bundled registry. The outbound model ID is always left unchanged.
-pub(crate) const CLAUDE_BEHAVES_AS: &str = "claude-sonnet-4-6";
+pub const CLAUDE_BEHAVES_AS: &str = "claude-sonnet-4-6";
 
 /// Return a Claude-native model family accepted by the desktop client's
 /// fail-all validator. New point releases in an already supported native role
@@ -34,7 +34,7 @@ fn native_claude_capability_family(id: &str) -> Option<&str> {
 /// Whether the exact model is an Anthropic-native Claude model, as opposed to
 /// a third-party model merely projected onto a Claude capability family.
 /// Anthropic-only request features must be gated on this, never on the family.
-pub(crate) fn is_native_claude(id: &str) -> bool {
+pub fn is_native_claude(id: &str) -> bool {
     native_claude_capability_family(id).is_some()
 }
 
@@ -85,7 +85,7 @@ fn catalog_capability_family(id: &str) -> Option<&'static str> {
     Some("claude-opus-5")
 }
 
-pub(crate) fn claude_code_behaves_as(id: &str) -> &str {
+pub fn claude_code_behaves_as(id: &str) -> &str {
     claude_capability_family(id).unwrap_or(CLAUDE_BEHAVES_AS)
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn claude_code_behaves_as(id: &str) -> &str {
 /// route names look like Anthropic models. Keep the real account model in the
 /// visible label and resolve this deterministic, opaque local alias in the
 /// loopback bridge before forwarding upstream.
-pub(crate) fn claude_gateway_route_id(model_id: &str) -> String {
+pub fn claude_gateway_route_id(model_id: &str) -> String {
     match claude_capability_family(model_id) {
         // Claude Desktop removes a trailing numeric `-v...` suffix before its
         // capability lookup. A decimal SHA-256 suffix keeps routes distinct
@@ -135,7 +135,7 @@ fn decimal_route(stem: &str, model_id: &str) -> String {
 /// naming rule; `-router` keeps it from colliding with any real model.
 const CLAUDE_SAFE_OPAQUE_FAMILY: &str = "claude-sonnet-router";
 
-pub(crate) fn legacy_claude_gateway_route_id(model_id: &str) -> String {
+pub fn legacy_claude_gateway_route_id(model_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"yeschoy:claude-desktop-route:v1\0");
     hasher.update(model_id.as_bytes());
@@ -160,7 +160,7 @@ pub(crate) fn legacy_claude_gateway_route_id(model_id: &str) -> String {
 /// `claude_gateway_route_matches` resolves them by recomputing it.
 /// The prefix carried by the opaque alias form only -- see
 /// `is_claude_gateway_route`, which must also recognise the other one.
-pub(crate) const CLAUDE_GATEWAY_ROUTE_PREFIX: &str = "anthropic/claude-router-";
+pub const CLAUDE_GATEWAY_ROUTE_PREFIX: &str = "anthropic/claude-router-";
 
 /// Whether a requested id is one of our own Claude Desktop route aliases.
 ///
@@ -181,7 +181,7 @@ pub(crate) const CLAUDE_GATEWAY_ROUTE_PREFIX: &str = "anthropic/claude-router-";
 /// Matching on structure rather than a name list keeps this correct when the
 /// family table grows. Neither shape can collide with a real upstream id: no
 /// model carries a 96-digit tail.
-pub(crate) fn is_claude_gateway_route(requested: &str) -> bool {
+pub fn is_claude_gateway_route(requested: &str) -> bool {
     let (requested, _) = split_one_m_context_marker(requested);
     if let Some(hex) = requested.strip_prefix(CLAUDE_GATEWAY_ROUTE_PREFIX) {
         return hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -191,7 +191,7 @@ pub(crate) fn is_claude_gateway_route(requested: &str) -> bool {
     })
 }
 
-pub(crate) fn claude_gateway_route_matches(model_id: &str, requested: &str) -> bool {
+pub fn claude_gateway_route_matches(model_id: &str, requested: &str) -> bool {
     // Claude's picker may append a context marker. It is not part of the
     // upstream ID; normalize only for an exact, already-enrolled route lookup.
     let (requested, _) = split_one_m_context_marker(requested);
@@ -201,7 +201,7 @@ pub(crate) fn claude_gateway_route_matches(model_id: &str, requested: &str) -> b
         || legacy_claude_gateway_route_id(model_id) == requested
 }
 
-pub(crate) fn split_one_m_context_marker(model: &str) -> (&str, bool) {
+pub fn split_one_m_context_marker(model: &str) -> (&str, bool) {
     let trimmed = model.trim();
     let marker = b"[1m]";
     let bytes = trimmed.as_bytes();
@@ -215,7 +215,7 @@ pub(crate) fn split_one_m_context_marker(model: &str) -> (&str, bool) {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ModelProfile {
+pub struct ModelProfile {
     pub id: String,
     pub display_name: String,
     #[serde(default)]
@@ -243,8 +243,10 @@ pub(crate) struct Catalog {
 pub(crate) fn bundled() -> &'static Catalog {
     static BUNDLED: OnceLock<Catalog> = OnceLock::new();
     BUNDLED.get_or_init(|| {
-        serde_json::from_str(include_str!("../../ui/model-profiles/catalog.json"))
-            .expect("validated bundled model profiles")
+        serde_json::from_str(include_str!(
+            "../../../apps/desktop/ui/model-profiles/catalog.json"
+        ))
+        .expect("validated bundled model profiles")
     })
 }
 
@@ -289,7 +291,7 @@ pub(crate) fn profile_catalog_verified_at() -> String {
 
 /// 站点后台填的型号名大小写随人（`DeepSeek-V4.1-Flash-1017`），目录里一律小写：
 /// 精确命中优先，否则不分大小写再找一次。Claude 自家的型号名照官方写法精确匹配，不猜。
-pub(crate) fn profile(id: &str) -> Option<&'static ModelProfile> {
+pub fn profile(id: &str) -> Option<&'static ModelProfile> {
     let native = id
         .get(..7)
         .is_some_and(|head| head.eq_ignore_ascii_case("claude-"));
@@ -297,7 +299,7 @@ pub(crate) fn profile(id: &str) -> Option<&'static ModelProfile> {
 }
 
 /// 写给 Codex 的型号目录只拿来显示档位和上下文，Claude 自家型号也不分大小写。
-pub(crate) fn profile_any_case(id: &str) -> Option<&'static ModelProfile> {
+pub fn profile_any_case(id: &str) -> Option<&'static ModelProfile> {
     find_profile(id, true)
 }
 
@@ -370,19 +372,19 @@ fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
 /// 只用于**档位改变不了答案**的那些字段：上下文窗口、工具调用、1M 支持。
 /// 推理档位本身不能走这里 —— 基础型号的整条阶梯对一个钉死档位的 id 是错的，
 /// 所以 `profile` 保持精确匹配语义不变。
-pub(crate) fn capability_profile(id: &str) -> Option<&'static ModelProfile> {
+pub fn capability_profile(id: &str) -> Option<&'static ModelProfile> {
     // 精确命中优先：将来目录直接收了带后缀的完整型号名，它说了算。
     profile(id).or_else(|| split_effort_suffix(id).and_then(|(base, _)| profile(base)))
 }
 
-pub(crate) fn display_name(id: &str) -> &str {
+pub fn display_name(id: &str) -> &str {
     profile(id).map_or(id, |p| p.display_name.as_str())
 }
 
 /// Advertise long context from the real model's exact metadata, never the
 /// Claude family used to expose effort controls. Unknown models stay unknown.
 /// An explicit Anthropic namespace is the same native model, not a new family.
-pub(crate) fn supports_one_m_context(id: &str) -> bool {
+pub fn supports_one_m_context(id: &str) -> bool {
     capability_profile(id)
         .or_else(|| {
             id.strip_prefix("anthropic/")
@@ -393,7 +395,7 @@ pub(crate) fn supports_one_m_context(id: &str) -> bool {
         .is_some_and(|tokens| tokens >= 1_000_000)
 }
 
-pub(crate) fn is_deepseek(id: &str) -> bool {
+pub fn is_deepseek(id: &str) -> bool {
     profile(id).is_some_and(|p| p.reasoning_mode.as_deref() == Some("deepseek"))
 }
 
@@ -461,7 +463,7 @@ pub(crate) fn normalize_supported_effort(id: &str, effort: &str) -> Option<Strin
 }
 
 /// Explicit semantic effort is not a request to choose the strongest setting.
-pub(crate) fn apply_chat_effort(body: &mut Value, id: &str, effort: &str) {
+pub fn apply_chat_effort(body: &mut Value, id: &str, effort: &str) {
     let Some(effort) = normalize_supported_effort(id, effort) else {
         if let Some(object) = body.as_object_mut() {
             object.remove("reasoning_effort");
@@ -485,7 +487,7 @@ pub(crate) fn apply_chat_effort(body: &mut Value, id: &str, effort: &str) {
 
 /// Adapt documented nested custom-provider efforts and DeepSeek's
 /// off toggle. Unknown models and unrelated payload fields remain untouched.
-pub(crate) fn normalize_chat_reasoning(body: &mut Value) -> bool {
+pub fn normalize_chat_reasoning(body: &mut Value) -> bool {
     let Some(id) = body["model"].as_str().map(str::to_owned) else {
         return false;
     };
@@ -529,7 +531,7 @@ pub(crate) fn normalize_chat_reasoning(body: &mut Value) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ModelConsumer {
+pub enum ModelConsumer {
     Pi,
     Dsh,
 }
@@ -582,7 +584,7 @@ pub(crate) fn native_chat_model(id: &str, consumer: ModelConsumer) -> Value {
 
 /// `native_chat_catalog` 合并时会留着旧条目里的上下文长度和思考设置。目录更新后
 /// 重算之前先把这些按目录写的项拿掉，新目录没有的（比如去掉了思考档位）才会跟着消失。
-pub(crate) fn without_profile_fields(models: &Value, consumer: ModelConsumer) -> Value {
+pub fn without_profile_fields(models: &Value, consumer: ModelConsumer) -> Value {
     let owned: &[&str] = match consumer {
         ModelConsumer::Pi => &["input", "contextWindow", "reasoning", "thinkingLevelMap"],
         ModelConsumer::Dsh => &["input", "contextWindow", "reasoningEfforts"],
@@ -627,7 +629,7 @@ const MIN_OUTPUT_BUDGET: u64 = 1024;
 /// the user's money; preserving a cap that truncates every tool call is just
 /// carrying someone else's mistake forward, and the user has no way to know
 /// that is why their agent keeps failing.
-pub(crate) fn native_chat_catalog(
+pub fn native_chat_catalog(
     existing: Option<&Value>,
     ids: &[String],
     consumer: ModelConsumer,
@@ -700,10 +702,9 @@ mod tests {
     /// 一致；已知不一致的几条在向量文件里分别写了两边的答案和原因。
     #[test]
     fn capability_lookup_follows_the_shared_vectors() {
-        let vectors: Value = serde_json::from_str(include_str!(
-            "../../../../contracts/model-lookup.vectors.json"
-        ))
-        .expect("vectors are valid JSON");
+        let vectors: Value =
+            serde_json::from_str(include_str!("../../../contracts/model-lookup.vectors.json"))
+                .expect("vectors are valid JSON");
         assert_eq!(vectors["schemaVersion"], 1);
         let cases = vectors["cases"].as_array().expect("cases");
         assert!(!cases.is_empty());
@@ -804,8 +805,10 @@ mod tests {
         struct Catalog {
             models: Vec<ModelProfile>,
         }
-        let catalog: Catalog =
-            serde_json::from_str(include_str!("../../ui/model-profiles/catalog.json")).unwrap();
+        let catalog: Catalog = serde_json::from_str(include_str!(
+            "../../../apps/desktop/ui/model-profiles/catalog.json"
+        ))
+        .unwrap();
         assert!(!catalog.models.is_empty());
         // xAI documents no numeric text-output cap for these two ("No text
         // output limit" / the model card omits one). Leaving the field off
@@ -1212,8 +1215,10 @@ mod tests {
         assert!(profile("org/gpt-6-astra").is_none());
         assert!(profile("gpt-6-astra-custom").is_none());
         assert_eq!(display_name("unknown/model"), "unknown/model");
-        let catalog: Value =
-            serde_json::from_str(include_str!("../../ui/model-profiles/catalog.json")).unwrap();
+        let catalog: Value = serde_json::from_str(include_str!(
+            "../../../apps/desktop/ui/model-profiles/catalog.json"
+        ))
+        .unwrap();
         let mut ids = std::collections::HashSet::new();
         for model in catalog["models"].as_array().unwrap() {
             let id = model["id"].as_str().unwrap();

@@ -8,7 +8,7 @@
 //! 这**不是**授权页的编译期白名单（`account_v2` / `oauth_pkce`）：第三方 HTTPS
 //! 站点只要结构合规就能连。
 
-use reqwest::Url;
+use url::Url;
 
 /// 不给连的站点：名单上的域名和它下面的所有子域。连接、信任、探测、读已存的
 /// 接入都从 `connect_origin_is_acceptable` 过，所以拦在这一处就全拦住了。
@@ -16,7 +16,7 @@ use reqwest::Url;
 /// OpenDesign 以应用的名义做中转站，客户端不接它。
 const REFUSED_STATION_HOSTS: &[&str] = &["open-design.ai"];
 
-pub(crate) fn station_host_is_refused(host: &str) -> bool {
+pub fn station_host_is_refused(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     REFUSED_STATION_HOSTS.iter().any(|refused| {
         host == *refused
@@ -30,7 +30,7 @@ pub(crate) fn station_host_is_refused(host: &str) -> bool {
 ///
 /// This is **not** the compile-time authorization-page allowlist; third-party
 /// HTTPS origins are allowed when they pass structural checks.
-pub(crate) fn connect_origin_is_acceptable(raw: &str) -> Option<String> {
+pub fn connect_origin_is_acceptable(raw: &str) -> Option<String> {
     let Ok(url) = Url::parse(raw) else {
         return None;
     };

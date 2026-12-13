@@ -255,8 +255,8 @@ mod tests {
             ),
             ("tool_credentials.rs", include_str!("tool_credentials.rs")),
             (
-                "shutdown_coordinator.rs",
-                include_str!("shutdown_coordinator.rs"),
+                "../../../../crates/yeschoy-platform/src/shutdown_coordinator.rs",
+                include_str!("../../../../crates/yeschoy-platform/src/shutdown_coordinator.rs"),
             ),
             ("app_update.rs", include_str!("app_update.rs")),
             (

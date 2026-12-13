@@ -58,7 +58,7 @@ impl Picked {
     }
 }
 
-pub(crate) trait StationRoute {
+pub trait StationRoute {
     /// 跟着系统代理走，连不上就换线路。`connect_timeout` 是每条线路各自的建连时限。
     fn station_route(self, connect_timeout: Duration) -> Self;
 }
@@ -72,7 +72,7 @@ impl StationRoute for ClientBuilder {
     }
 }
 
-pub(crate) trait SendWithFallback {
+pub trait SendWithFallback {
     /// 和 `send` 一样；只是连接没建立就失败、而线路刚换过时，换条线路再发一次。
     fn send_with_fallback(self) -> impl Future<Output = reqwest::Result<Response>> + Send;
 }
@@ -99,7 +99,7 @@ async fn send(request: RequestBuilder) -> reqwest::Result<Response> {
 }
 
 /// 只能给整个请求指定一条线路的场合（应用更新）：要试的线路，先试当前该走的那条。`None` 是直连。
-pub(crate) fn routes_for(url: &Url) -> Vec<Option<Url>> {
+pub fn routes_for(url: &Url) -> Vec<Option<Url>> {
     let Some(host) = remote_host(url) else {
         return vec![None];
     };
@@ -114,7 +114,7 @@ pub(crate) fn routes_for(url: &Url) -> Vec<Option<Url>> {
 }
 
 /// 记下 [`routes_for`] 给的某条线路连不上，之后几分钟先试另一条。
-pub(crate) fn route_failed(url: &Url, via_proxy: bool) {
+pub fn route_failed(url: &Url, via_proxy: bool) {
     if let Some(host) = remote_host(url) {
         Picked { host, via_proxy }.failed();
     }

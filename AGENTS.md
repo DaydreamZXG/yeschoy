@@ -59,16 +59,19 @@ pnpm build:download      # 重新生成 public/download.js（已提交进仓库�
 
 `pnpm lint` **不存在**，仓库里没有 ESLint 依赖、配置或脚本。测试要在仓库根目录跑，因为有的测试按 `process.cwd()` 读文件。
 
-### Rust（`apps/desktop/src-tauri/`）
+### Rust（workspace 根在仓库根目录，应用壳在 `apps/desktop/src-tauri/`，其余 crate 在 `crates/`）
 
 ```bash
 pnpm build:renderer      # 必须先有 dist/：custom-protocol 和 generate_context! 要用
-cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/check_module_boundaries.py   # 模块分层检查：文本扫描，不用编译，不到一秒
 python3 scripts/ci/run-rust-tests.py       # 和 CI 一样的跑法（见第 7 节）；一开头就会跑上一条
-cd apps/desktop/src-tauri && cargo test --lib <过滤词>  # 本地按模块跑
+cargo test -p yeschoy-desktop --lib <过滤词>  # 本地按模块跑
+cargo test -p yeschoy-platform               # 已搬进 crates/ 的模块按 crate 跑（registry/platform/net/catalog）
 ```
+
+重组进行中（`docs/architecture/12-open-source-restructure.md`）：搬进 `crates/` 的模块在应用壳的 `lib.rs` 里取了同名别名（如 `use yeschoy_platform::legacy;`），应用壳里照旧写 `crate::legacy::…`。下文提到的 `legacy.rs`、`net_route.rs` 等文件路径以 12 章的对照表为准。
 
 ### Python（部署和 CI 脚本，只在发布门禁里跑）
 
@@ -219,7 +222,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ## 5. 接入的应用（适配器）
 
-工具 ID、顺序和固定属性只在 `apps/desktop/src-tauri/src/tool_registry.rs` 的 `TOOLS` 里写一次，Rust 其余地方从它派生或对 `ToolId` 穷尽匹配。改了表要用 `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry` 重写 `contracts/tool-registry.golden.json`。
+工具 ID、顺序和固定属性只在 `crates/yeschoy-registry/src/lib.rs` 的 `TOOLS` 里写一次，Rust 其余地方从它派生或对 `ToolId` 穷尽匹配。改了表要用 `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry` 重写 `contracts/tool-registry.golden.json`。
 
 - 前端仍手写：`src/configuration/activation.ts` 的 `ACTIVATION_TOOL_IDS`（顺序同 `TOOLS`）和 `src/workbench/appCatalog.ts`（名字同 `display_name`）。`src/configuration/toolRegistry.test.ts` 拿 golden 快照核对两者，`appCatalog.test.ts` 另外核对它们彼此一致。
 
@@ -272,7 +275,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 官方清单是 `docs/adding-a-tool.md`，逐处写了位置和原因；结构上的来龙去脉在 `docs/architecture/11-architecture-after-refactor.md` 的 11.6。做法是先改 `tool_registry.rs` 这一张表，再照编译器的提示补分支。要点如下：
 
 - Rust：
-  - 先写这两处：`tool_adapters/<id>.rs`（`prepare` 返回带 `FileTransaction` 的 `Prepared`，再给它一个 `Recovery` 类型并 `impl ToolRecovery`）和 `tool_registry.rs`（枚举末尾加变体、`TOOLS` 末尾加一行；`token_code` 两字母且唯一；`helper_served` 只有把 helper 命令写进配置的应用才是 `true`），然后 `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry` 重写 golden 快照。
+  - 先写这两处：`tool_adapters/<id>.rs`（`prepare` 返回带 `FileTransaction` 的 `Prepared`，再给它一个 `Recovery` 类型并 `impl ToolRecovery`）和 `tool_registry.rs`（枚举末尾加变体、`TOOLS` 末尾加一行；`token_code` 两字母且唯一；`helper_served` 只有把 helper 命令写进配置的应用才是 `true`），然后 `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry` 重写 golden 快照。
   - 自动跟上的：扫描列表、接入校验、密钥命名、凭据与还原白名单、连接列表、退出还原、彻底卸载、登出清理。往返守卫（`connection_recovery.rs` 的 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`）会遍历注册表，对新应用跑一遍真实的 `prepare_catalog`、提交、还原，还原规则写错它会红。
   - **编译器会指出的穷尽匹配**：`tool_adapters/mod.rs` 的 `PreparedAdapter` 和 `prepare_catalog`；`tool_adapters/recovery.rs` 的 `rules`；`tool_activation.rs` 的 `start_runtime` 和 `handoff`。`open_connection.rs` 不用改。
   - **编译器不会指出的**（按字符串或列表匹配，漏了不报错）：`tool_activation/connections.rs` 的 `needs_background`、`legacy_paths`；带本地转发的应用还要加 `tool_activation.rs` 的 `stop_helper_runtime` 和 `tool_activation/configure.rs` 的 `restore_after_failure`；要退出再重开的桌面应用要加 `desktop_lifecycle.rs` 的 `requires_reload` 和 `configure.rs` 的 `DesktopReloadGuard::drop`；桌面应用检测要补 `desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS`、`desktop_app_discovery.rs`、`manual_locations.rs` 的 Windows exe 名、`app_installation/catalog.rs`；`provider_presets.rs` 的 `only_tools`（只有经本机桥的应用才加）。
@@ -337,7 +340,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 不要新建 `zh-TW.json`、`ja.json` 之类的语言文件。
   - 所有用户可见的文字都用 `useTranslation()` 的 `t("…")`。键按命名空间组织：`kaifan.<屏幕>.*`、`configuration.*`、`roster.<id>.*` 等。
   - `src/i18n/i18n.test.ts` 要求：`en` 和 `zh` 的键集合完全一致；`en` 里不能有中文；`{{占位符}}` 两边一一对应。
-  - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `set_ui_language_v1`（在 `native_shell.rs`，顺带重建菜单）记进 `apps/desktop/src-tauri/src/ui_language.rs`。
+  - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `set_ui_language_v1`（在 `native_shell.rs`，顺带重建菜单）记进 `crates/yeschoy-platform/src/ui_language.rs`。
 - **禁止在代码里写中文**：`src/i18n/noInlineChinese.test.ts` 规定，`src/**` 下非测试的 `.ts`/`.tsx` 文件去掉注释后，不能出现中文、CJK 标点（U+3000–303F）或全角字符（U+FF00–FFEF）。
   - 豁免名单只有 4 个文件：`configuration/billing.ts`、`diagnostics/contract.ts`、`i18n/language.ts`、`dev/mockIpc.ts`。
   - 豁免不再需要时，测试同样会失败。
@@ -429,7 +432,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 - `package.json` 的 `version`
 - `apps/desktop/src-tauri/Cargo.toml` 的 `version`
-- `apps/desktop/src-tauri/Cargo.lock` 中 `yeschoy-desktop` 的版本
+- 仓库根的 `Cargo.lock` 中 `yeschoy-desktop` 的版本
 - `apps/desktop/src-tauri/tauri.conf.json` 的 `version`
 
 ### 流程

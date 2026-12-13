@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Language {
+pub enum Language {
     Zh,
     En,
 }
@@ -37,7 +37,7 @@ impl Language {
     }
 
     /// 按当前语言二选一。原生文案不多，一处一对字面量比一套 i18n 表更好维护。
-    pub(crate) fn pick<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
+    pub fn pick<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
         match self {
             Self::Zh => zh,
             Self::En => en,
@@ -47,11 +47,11 @@ impl Language {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
-pub(crate) fn current() -> Language {
+pub fn current() -> Language {
     Language::from_code(CURRENT.load(Ordering::Relaxed))
 }
 
-pub(crate) fn set(language: Language) {
+pub fn set(language: Language) {
     CURRENT.store(language.code(), Ordering::Relaxed);
 }
 

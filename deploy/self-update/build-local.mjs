@@ -62,11 +62,11 @@ function run(command, args, overrides = {}, timeout = 1800000) {
 }
 function snapshot() {
   const files = execFileSync('git', ['ls-files', '-c', '-o', '--exclude-standard'], { cwd: repo, encoding: 'utf8' }).trim().split('\n')
-    .filter(p => /^(apps\/desktop\/|contracts\/|package.json$|pnpm-lock.yaml$|vite.config|tsconfig)/.test(p) && !p.startsWith('apps/desktop/apps/desktop/src-tauri/target/'));
+    .filter(p => /^(apps\/desktop\/|crates\/|contracts\/|Cargo.toml$|Cargo.lock$|package.json$|pnpm-lock.yaml$|vite.config|tsconfig)/.test(p) && !p.startsWith('target/'));
   return Object.fromEntries([...new Set(files)].sort().map(p => [p, hash(`${repo}/${p}`)]));
 }
 function buildEvidence(target) {
-  const base = `${repo}/apps/desktop/src-tauri/target/${target}/release/build`;
+  const base = `${repo}/target/${target}/release/build`;
   const outputs = readdirSync(base).filter(n => n.startsWith('yeschoy-desktop-')).map(n => join(base, n, 'output'))
     .filter(p => existsSync(p)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   const latest = outputs[0];
@@ -89,13 +89,13 @@ if (platform === 'windows') {
     // Linux CI uses clang-cl: its xwin sysroot has the case-variant header links
     // (Windows.h) that a case-insensitive Mac disk never needed.
     XWIN_CROSS_COMPILER: process.env.YESCHOY_XWIN_CROSS_COMPILER || 'clang', STATIC_VCRUNTIME: 'false', RUSTFLAGS: '-C target-feature=+crt-static -C target-feature=+crt-static',
-    CARGO_TARGET_DIR: `${repo}/apps/desktop/src-tauri/target`, RC: `${repo}/deploy/self-update/llvm-rc`, YESCHOY_ZIG: zig,
+    CARGO_TARGET_DIR: `${repo}/target`, RC: `${repo}/deploy/self-update/llvm-rc`, YESCHOY_ZIG: zig,
   });
   const build = buildEvidence('x86_64-pc-windows-msvc');
   const resource = resolve(build.output, '../out/resource.rc');
   assert(readFileSync(resource, 'utf8').includes(`FILEVERSION ${version.split('.').join(', ')}, 0`));
   assert(statSync(resolve(resource, '../resource.lib')).size > 0);
-  const exe = `${repo}/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/yeschoy-desktop.exe`;
+  const exe = `${repo}/target/x86_64-pc-windows-msvc/release/yeschoy-desktop.exe`;
   const binary = readFileSync(exe), pe = binary.readUInt32LE(0x3c);
   assert.equal(binary.readUInt16LE(pe + 4), 0x8664);
   assert.equal(binary.readUInt16LE(pe + 24 + 68), 2);
@@ -125,7 +125,7 @@ if (platform === 'windows') {
   run('pnpm', ['exec', 'tauri', 'build', '--ci', '--target', 'universal-apple-darwin', '--bundles', 'app', '--config', config, '--', '--locked', '--offline']);
   mkdirSync(stage, { recursive: true });
   const app = `${stage}/YesChoy.app`;
-  run('ditto', [`${repo}/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/YesChoy.app`, app]);
+  run('ditto', [`${repo}/target/universal-apple-darwin/release/bundle/macos/YesChoy.app`, app]);
   symlinkSync('/Applications', `${stage}/Applications`);
   run('codesign', ['--verify', '--deep', '--strict', '--all-architectures', app]);
   const binary = `${app}/Contents/MacOS/yeschoy-desktop`;
@@ -143,7 +143,7 @@ if (platform === 'windows') {
   const config = `${folder}/build-config.json`;
   writeFileSync(config, JSON.stringify({ bundle: { active: true, createUpdaterArtifacts: false } }));
   run('pnpm', ['exec', 'tauri', 'build', '--ci', '--target', target, '--bundles', 'appimage,deb', '--config', config, '--', '--locked', '--offline']);
-  const bundle = `${repo}/apps/desktop/src-tauri/target/${target}/release/bundle`;
+  const bundle = `${repo}/target/${target}/release/bundle`;
   const only = (dir, extension) => {
     const found = readdirSync(`${bundle}/${dir}`).filter(name => name.endsWith(extension) && name.includes(`_${version}_`));
     assert.equal(found.length, 1, `expected one ${extension} in ${bundle}/${dir}, got ${found}`);
@@ -151,7 +151,7 @@ if (platform === 'windows') {
   };
   copyFileSync(only('appimage', '.AppImage'), destination.appimage);
   copyFileSync(only('deb', '.deb'), destination.deb);
-  const elf = readFileSync(`${repo}/apps/desktop/src-tauri/target/${target}/release/yeschoy-desktop`);
+  const elf = readFileSync(`${repo}/target/${target}/release/yeschoy-desktop`);
   assert.equal(elf.toString('latin1', 1, 4), 'ELF');
   assert.equal(elf.readUInt16LE(18), 0x3e);
   const control = run('dpkg-deb', ['--field', destination.deb, 'Package', 'Version', 'Architecture']);
