@@ -6380,7 +6380,7 @@ dependencies = [
 
 [[package]]
 name = "yeschoy-desktop"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "aes-gcm",
  "async-stream",
