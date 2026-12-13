@@ -85,4 +85,5 @@ React 界面 src/kaifan ──invoke──▶ Tauri 命令（lib.rs 的 generate
 - 新增一个应用：[`docs/adding-a-tool.md`](docs/adding-a-tool.md)。
 - 研究、问题、目标架构：[`docs/architecture/README.md`](docs/architecture/README.md)。迁移进度看 [07 迁移路线图](docs/architecture/07-migration-roadmap.md) 的状态列。
 - 架构决策记录：[`docs/architecture/adr/`](docs/architecture/adr/)。
+- 开源前的下一轮重组（提案，尚未实施）：[`docs/architecture/12-open-source-restructure.md`](docs/architecture/12-open-source-restructure.md)、[ADR-0008](docs/architecture/adr/0008-workspace-crates-for-open-source.md)。
 - 发版：[`deploy/self-update/README.md`](deploy/self-update/README.md)。

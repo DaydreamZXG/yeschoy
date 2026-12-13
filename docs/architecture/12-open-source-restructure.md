@@ -1,0 +1,410 @@
+# 12 开源前的分层重组（设计）
+
+> 状态：**提案（Proposed）**，代码一行没动。决策记录是 [ADR-0008](adr/0008-workspace-crates-for-open-source.md)，它取代 [ADR-0002](adr/0002-modular-monolith-single-crate.md)。
+> 起点是 [11 重构后的架构现状](11-architecture-after-refactor.md)，基线 `main@e259630`。本章里的数字都实测过（`check_module_boundaries.py --json`、`rg` 计数），找代码请搜符号名。
+> 维护者已定下的约束：Cargo workspace 多 crate；前端、Rust、仓库布局、文档都在范围内；新增应用用「trait 加注册表」；IPC 命令统一为 `<领域>_<对象>_<动作>`；用户行为与磁盘数据、`proxy/` 原样、安全不变量与现有守卫三者不变。
+
+## 12.1 目标与不做的事
+
+**目标**
+
+1. **目录即分层。** 打开仓库就能看出分几层、谁依赖谁；越界引用由编译器拒绝，不靠脚本和评审。
+2. **领域与框架分离。** 领域 crate 不依赖 Tauri；应用壳只做适配：注册命令、管理窗口、把领域事件转成 Tauri 事件。
+3. **新增应用只碰一处。** 注册表加一行，写一个适配器文件；编译器查不出来的手改点降到 0。
+4. **前端同样分层**：app、features、domain、platform，导入方向由测试守。
+5. **文档面向外部贡献者**：README、CONTRIBUTING、ARCHITECTURE、`adding-a-tool.md` 跟新结构一致。
+
+**不做**
+
+- 不改用户可见的行为：可执行文件名 `yeschoy-desktop`（用户配置里写的 `credential-helper` 命令路径依赖它）、bundle 标识、`~/.yeschoy`、钥匙串服务名、`.sealed` 格式、端口 15728 到 15735、写进第三方配置的内容、`localStorage` 的 `kaifan.*` 键。
+- 不改 `proxy/` 的任何字节，`provider.rs` 字段继续和上游一致。
+- 不做运行时插件、动态加载，不引入新的状态库、IPC 代码生成框架或 zod。
+- 不新增 crates.io 依赖，`--locked --offline` 保持可用。
+- 不顺手修产品缺陷。重组期间发现的问题记下来，单独提 PR。
+
+## 12.2 仓库布局
+
+```text
+Cargo.toml                    workspace 根：members、[workspace.dependencies]、[workspace.lints]
+Cargo.lock                    从 src-tauri/ 移来，锁定版本不变
+package.json  pnpm-lock.yaml  仍是单个前端包（不拆 pnpm workspace，避免 lockfile 大改）
+rust-toolchain.toml  .node-version
+apps/
+  desktop/
+    ui/                       React 渲染进程（原 src/，Vite root）
+    src-tauri/                应用壳 crate yeschoy-desktop：main.rs、lib.rs、commands/、shell/
+                              tauri.conf.json 及 overlay、capabilities/、icons/、windows/、wix/
+                              community-updater.pub、update-channels.json、build.rs
+crates/
+  yeschoy-registry/  yeschoy-platform/  yeschoy-net/  yeschoy-catalog/
+  yeschoy-station/   yeschoy-credentials/  yeschoy-bridges/  yeschoy-tools/
+  yeschoy-recovery/  yeschoy-install/  yeschoy-activation/
+web/
+  site/                       yeschoy.app 静态站（原 public/）
+  connect/                    站点「一键连接」嵌入脚本源码（构建到 web/site/connect.js）
+  download/                   下载嵌入脚本源码（构建到 web/site/download.js）
+contracts/                    位置不变；新增 fixtures/account/（原 src/account/fixtures/）
+deploy/  scripts/  docs/  tools/station-connect-mock/   位置不变
+tests/                        Vitest setup 与 msw（位置不变，路径配置跟着改）
+```
+
+几点取舍：
+
+- **workspace 根放在仓库根目录**，不放在 `apps/desktop/src-tauri`。`tools/station-connect-mock` 以后也可以并进来（本章不做）。
+- **`target/` 跟着移到仓库根**。CI 的缓存键、`.gitignore`、`build-local.mjs` 里找产物的路径一起改。
+- **`src/account/fixtures/` 搬到 `contracts/fixtures/account/`**。它现在由 Rust 测试经 `CARGO_MANIFEST_DIR` 读取，属于跨语言契约，应该和其他 fixture 放在一起。
+- **前端不拆成多个 npm 包**。分层靠目录和 `importDirection.test.ts`，和 Rust 那边「编译器强制」相比弱一档，但前端只有约 1.6 万行，多包的成本不值。
+
+## 12.3 Rust crate 与依赖
+
+### crate 清单与模块归属
+
+左列是 [11 · 11.3](11-architecture-after-refactor.md#113-后端分层) 的层。60 个顶层模块全部有去处。
+
+| crate | 原模块 | 说明 |
+|---|---|---|
+| `yeschoy-registry` | `tool_registry` | 纯数据：`ToolId`、`TOOLS`、`Install` 等。不依赖任何 crate |
+| `yeschoy-platform` | `legacy`、`logging`、`platform`、`shutdown_coordinator`、`storage`、`ui_language` | 数据目录、钥匙串、日志、关闭协调；新增注入用的 trait（12.4） |
+| `yeschoy-net` | `net_route` | 系统代理、线路切换、不重发 |
+| `yeschoy-catalog` | `model_catalog`、`provider_presets`、`tool_model_profile` | 型号目录与预设 |
+| `yeschoy-station` | `account_v2`（含 `key_session`）、`account_finance`、`connectivity`（含 `_core`）、`oauth_pkce`、`probe_marks`、`request_diagnostics`、`station_connect`（含 `_exchange`、`_loopback`）、`station_origin`、`station_probe`、`station_trust`、`upstream_auth` | 站点账户、连接、信任、诊断。层内的 4 模块环整体在这个 crate 里 |
+| `yeschoy-credentials` | `tool_credentials` | 钥匙串凭据、credential-helper 的逻辑（入口仍在 `main.rs`） |
+| `yeschoy-bridges` | `local_bridge`、`claude_bridge`（含 `chat`）、`cline_bridge`、`codex_bridge`、`codex_responses_bridge`、`hermes_bridge`、`openclaw_bridge`、`opencode_bridge`、`token_estimate`、`proxy`、`provider` | 本地转发。`proxy/` 原样作为本 crate 的私有模块；`codex_bridge` 只剩的 `secure_equal` 并进 `local_bridge` |
+| `yeschoy-tools` | `tool_adapters`、`desktop_app_discovery`（含 `_core`）、`manual_locations`、`shell_environment`、`tool_discovery`（含 `_core`）、`tool_selection_core`、`windows_cli_locations` | 适配器与本机检测；`ToolAdapter` trait 定义在这里（12.5）。层内的 5 模块环在 R6 拆掉 |
+| `yeschoy-recovery` | `connection_recovery` | 加密备份、三方合并、启动跟随 |
+| `yeschoy-install` | `app_installation` | 下载安装、SHA-256 校验 |
+| `yeschoy-activation` | `tool_activation`（含 `pasted_key`）、`open_connection`、`claude_login_takeover`、`codex_history_takeover`、`exit_restore` 的领域部分 | 接入事务、打开使用、接管、退出还原的编排 |
+| 应用壳 `yeschoy-desktop` | `lib.rs`、`main.rs`、`app_update`、`data_purge`、`feedback`、`native_shell`、`update_channel`、`window_appearance`、`linux_renderer`、`ipc_contract`、`exit_restore` 的接线部分 | 外加新的 `commands/`（全部 Tauri 命令）。可执行文件名、lib 名不变 |
+
+三处 `#[path]` 挂载随搬迁消失：文件直接放进所属模块的目录（`account_v2/key_session.rs`、`tool_activation/pasted_key.rs`、`claude_bridge/chat.rs`）。
+
+`window_appearance`、`linux_renderer`、`native_shell` 在 11 里属于 platform 或 app 层，但它们本质上操作 Tauri 窗口和 WebView，所以留在应用壳，不进 `yeschoy-platform`。
+
+### 允许的依赖
+
+和 `check_module_boundaries.py` 现在的 `ALLOWED` 一一对应。表中没列的依赖一律不许加；两条 `EXCEPTIONS` 变成「依赖整个 crate，但只许用一个符号」，由 12.8 的检查守。
+
+| crate | 可以依赖 |
+|---|---|
+| registry | 无 |
+| platform | registry |
+| net | registry、platform |
+| catalog | registry、platform、net |
+| station | registry、platform、net、catalog |
+| credentials | registry、platform；station 只许用 `station_origin::connect_origin_is_acceptable` |
+| bridges | registry、platform、net、catalog、credentials；station 只许用 `upstream_auth` |
+| tools | registry、platform、net、catalog、credentials、bridges |
+| recovery | registry、platform、catalog、credentials、bridges、tools |
+| install | registry、platform、net、catalog、station、credentials、tools |
+| activation | 以上全部 |
+| 应用壳 | 以上全部，外加 tauri 和插件 |
+
+**两条例外怎么处理。** credentials 和 bridges 要依赖 station 就得拉进整个 station crate（含 `account_v2`），既拖慢编译，也让「只许用一个符号」变成纯约定。做法：
+
+- `station_origin::connect_origin_is_acceptable` 是纯函数，没有依赖，挪进 `yeschoy-platform`（新模块 `origin_rules`），station 和 credentials 都从那里取。这条例外消失。
+- `upstream_auth` 的作用是「给桥的请求贴设备凭据」。在 `yeschoy-bridges` 里定义 `trait UpstreamAuth`，由 station 实现，应用壳启动时注入。这条例外也消失，bridges 不再依赖 station。
+
+改完以后，允许表里不再有例外，crate 依赖就是全部规则。
+
+### pub 面的规矩
+
+- 每个 crate 只在 `lib.rs` 用 `pub use` 导出对外符号，内部模块一律 `mod`（不是 `pub mod`）。跨 crate 用到的符号逐个改成 `pub`，其余保持 `pub(crate)`。
+- 测试要跨 crate 用的替身（`legacy::tests::Memory`、`FixtureStore`、`FakeTokens`、`common::test_support::Script`、`temporary_working_directory`）放在各 crate 的 `test-support` feature 后面，只在 `[dev-dependencies]` 里打开。
+- `[workspace.lints]` 统一 clippy 级别，各 crate `lints.workspace = true`。
+
+## 12.4 领域 crate 去掉 Tauri
+
+实测：除 `lib.rs` 外有 23 个文件用到 `tauri::` 或 `AppHandle`，`#[tauri::command]` 分布在 17 个文件里（`account_v2.rs` 10 个、`tool_activation.rs` 4 个、`station_connect.rs` 和 `station_connect_loopback.rs` 各 3 个……）。重组后：
+
+**命令全部移到应用壳的 `commands/`**，按领域分文件：
+
+```text
+apps/desktop/src-tauri/src/commands/
+  mod.rs          generate_handler! 的清单只在这里
+  account.rs  station.rs  provider.rs  activation.rs  connection.rs
+  install.rs  update.rs  app.rs  location.rs  catalog.rs  diagnostics.rs  feedback.rs
+```
+
+每个命令只做三件事：从 Tauri state 取出领域对象，调领域函数，把结果原样返回。请求和响应结构体（`#[serde(rename_all = "camelCase", deny_unknown_fields)]`）留在领域 crate，因为严格解码的契约属于领域，不属于框架。
+
+**领域层需要框架能力时，通过 trait 注入**，trait 定义在 `yeschoy-platform`：
+
+```rust
+/// 领域层发给界面的进度事件。应用壳用 AppHandle::emit 实现。
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: &'static str, payload: serde_json::Value);
+}
+
+/// 用系统浏览器打开网址；网址一律由领域层从内置表或已校验的站点算出。
+pub trait UrlOpener: Send + Sync {
+    fn open(&self, url: &str) -> Result<(), OpenError>;
+}
+```
+
+- 事件名常量（`yeschoy://activation-progress` 等）留在发事件的领域 crate 里，前端照旧监听。
+- `tauri::async_runtime::spawn` 改成 `tokio::spawn`（Tauri 用的就是 tokio）。
+- 9 个 Tauri state（`AccountV2State`、`ActivationOperationState` 等）本体是普通结构体，留在领域 crate；应用壳负责 `manage` 它们。
+- 原生文件选择器（`manual_locations` 用）抽象成 `trait FilePicker`。界面仍然只能拿到不透明 ID，安全不变量第 6 条不变。
+
+**退出还原的接线。** `exit_restore` 的源码守卫断言了 `lib.rs` 里的 `begin_user_shutdown(window.app_handle().clone(), true)`，以及 `app_update` 里不调 `begin_user_shutdown`。这些接线本来就属于应用壳。拆法：
+
+- `restore_all`、`drain_desktop_runtimes` 这类编排留在 `yeschoy-activation`。
+- 窗口事件、`quit_desktop_assistant` 命令、更新器的接线留在应用壳。
+- 守卫测试搬到应用壳，`include_str!` 的 14 个文件改成新路径（跨 crate 用 `concat!(env!("CARGO_MANIFEST_DIR"), "/../../../crates/…")`）。断言的内容一条不改，`exit_restore_fixture_binary_matches_current_sources` 照旧覆盖全部 14 个文件。
+
+## 12.5 新增应用：ToolAdapter trait
+
+### 现在的问题
+
+写配置靠 `PreparedAdapter` 枚举和 `prepare_catalog`，还原靠 `ToolRecovery` 和 `rules`，这两处编译器能查。但下面这些按字符串或列表匹配，漏了不报错（出处是 [`adding-a-tool.md`](../adding-a-tool.md)）：
+
+| 位置 | 管什么 |
+|---|---|
+| `connections.rs` 的 `needs_background`、`legacy_paths` | 要不要后台转发；还原记录出现之前的旧文件 |
+| `tool_activation.rs` 的 `stop_helper_runtime`、`configure.rs` 的 `restore_after_failure` | 停桥；失败回滚时把桥换回旧凭据 |
+| `desktop_lifecycle.rs` 的 `requires_reload`、`configure.rs` 的 `DesktopReloadGuard::drop` | 要不要退出再重开 |
+| `desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS`、`desktop_app_discovery.rs` 的平台认法、`manual_locations.rs` 的 Windows exe 过滤名 | 桌面应用检测 |
+| `app_installation/catalog.rs` | 安装引导链接 |
+| `lib.rs` 的 `resume_if_configured` 分组、`register_runtime_stops` | 启动恢复转发、退出停转发 |
+| `shell_environment.rs` 的 `WANTED`、`CLEARED_BEFORE_PROBE` | 适配器要读的环境变量 |
+| `provider_presets.rs` 的 `only_tools` | 预设对哪些应用可用 |
+| 前端 `cardInfo.ts` 的 `DIRECT_APPS`、`modelRoom`，`joinOutcome.ts` 的 `usesTerminal`，`undo.ts` 的 `LIVE` | 界面上的按应用差异 |
+
+### 设计
+
+`ToolId` 仍是封闭枚举，`TOOLS` 表和 golden 快照不变。trait 定义在 `yeschoy-tools`（它要用到 `FileTransaction` 和桥的类型，registry 是纯数据层，放不下）：
+
+```rust
+pub trait ToolAdapter: Sync {
+    fn id(&self) -> ToolId;
+
+    /// 只在内存里算出要写的变更，不碰盘。
+    fn prepare(&self, input: &PrepareInput<'_>) -> Result<Box<dyn PreparedChange>, AdapterError>;
+
+    /// 还原规则；原来的 ToolRecovery 原样保留，方法都有默认实现。
+    fn recovery(&self) -> &dyn ToolRecovery;
+
+    /// 本地转发：端口、启动时恢复、停止、换凭据、是否要等登录 shell 环境。没有转发返回 None。
+    fn runtime(&self) -> Option<&dyn LocalRuntime> { None }
+
+    /// 桌面应用：检测规格（各平台的 .app、exe、包名）、要不要退出再重开、文件选择器过滤名。
+    fn desktop(&self) -> Option<&DesktopSpec> { None }
+
+    /// 接好以后怎么交给用户：终端打开、启动桌面版、没在跑才打开、什么都不做。
+    fn handoff(&self) -> Handoff;
+
+    /// 适配器会读的环境变量（自动进入 shell 探测的 WANTED 和 CLEARED_BEFORE_PROBE）。
+    fn env_vars(&self) -> &'static [&'static str] { &[] }
+
+    /// 还原记录出现之前的旧接入文件；新应用用默认的空列表。
+    fn legacy_paths(&self, home: &Path) -> Vec<PathBuf> { Vec::new() }
+
+    fn install_guide(&self) -> Option<&InstallGuide> { None }
+}
+
+/// 全仓库唯一的按应用穷尽匹配：漏了新变体编译不过。
+pub fn adapter(id: ToolId) -> &'static dyn ToolAdapter {
+    match id {
+        ToolId::ClaudeCode => &claude_code::ADAPTER,
+        // ……
+    }
+}
+```
+
+原来散落的判断全部改成问适配器：
+
+- `needs_background` 等于 `adapter(id).runtime().is_some()`。
+- `stop_helper_runtime`、`restore_after_failure`、`register_runtime_stops`、启动恢复：遍历 `TOOLS`，对有 `runtime()` 的适配器调用；`needs_shell_environment()` 为真的放进等待 `shell_environment::initialize()` 的那一组。
+- `requires_reload`、`DesktopReloadGuard`：看 `desktop().requires_reload`。
+- `DESKTOP_APP_SPECS`、平台认法、exe 过滤名：从 `desktop()` 收集。
+- `WANTED`、`CLEARED_BEFORE_PROBE`：常量部分加上各适配器 `env_vars()` 的并集。
+- `PreparedAdapter` 枚举换成 `Box<dyn PreparedChange>`（`changes`、`commit`、`rollback`、`validate_existing` 四个方法），12 个变体的转发样板消失。接入每次只准备少量应用，动态分派的开销可以忽略。
+
+**界面上的按应用差异**挪进注册表，作为数据导出：`TOOLS` 每行新增 `direct`（不经本机转发）、`terminal`（接好后开终端）、`live_reload`（改回去马上生效）、`model_room`（能放几个型号）四个字段。它们写进 `contracts/tool-registry.golden.json`，前端从快照生成（12.6）。`only_tools` 改成预设上的能力要求（例如「需要本机桥补会话标记」），由适配器声明自己满足哪些能力，不再列应用名。
+
+**守卫**：
+
+- 往返守卫 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added` 改成遍历 `adapter(id)`，逻辑不变。
+- 新增 `adapter_declarations_are_consistent`：有 `runtime()` 的端口落在 15728 到 15739，互不重复，也不是旧端口 15722、15730；`desktop()` 的 bundle id 和注册表一致；`helper_served` 的应用必须实现 `recovery().followed`。
+- `local_bridge/tests.rs` 的三桥一致性契约测试不变。
+
+**做完以后，新增一个应用要做的事**：
+
+1. `crates/yeschoy-registry`：`ToolId` 加变体，`TOOLS` 加一行，重写 golden。
+2. `crates/yeschoy-tools/src/adapters/<id>.rs`：实现 `ToolAdapter`，在 `adapter()` 里加一个分支（编译器会提示）。
+3. 需要新转发时，在 `yeschoy-bridges` 用 `local_bridge` 骨架和 `pipeline.rs` 写一座桥，或复用 `opencode_bridge` 的路由。
+4. 前端：图标、中英文案；有专属提示时放 `features/join/tools/<id>.tsx`（可选）。
+5. README 和官网的应用列表。
+
+## 12.6 前端分层
+
+### 目录
+
+```text
+apps/desktop/ui/
+  main.tsx  index.html
+  app/                      根组件与叠放：KaifanApp → App.tsx、overlay.ts、stageState.ts、Stage、Boot、WindowBar、Drawer、Fx、entry.tsx
+  features/                 每屏一个目录，组件、hook、纯逻辑、测试放一起
+    connect/  card/  join/  ledger/  news/  settings/  shutdown/  trust/  reveal/  feedback/  other-apps/
+    join/tools/             按应用的专属分支（JoinNotes、JoinFooter、joinPricing 里的 if 收进这里）
+  domain/                   与界面无关的领域逻辑和严格解码器
+    account/  configuration/  installation/  update/  station/  diagnostics/  distribution/  model-profiles/  workbench/  roster/
+  platform/                 框架与运行时
+    ipc/                    原 src/ipc（invoke.ts 仍是唯一认得 @tauri-apps/api/core 的文件）
+    storage/                legacyStorage 与 localStorage 的 try/catch 包装
+    query/                  原 lib/query
+    i18n/                   原 src/i18n（locales/zh.json、en.json 位置随之变）
+    sound/                  原 kaifan/sound.ts
+  shared/                   跨 feature 的小组件和工具（useTyped 等）
+  styles/                   原 kaifan/styles，index.css 只有按层叠顺序排的 @import
+  assets/  dev/
+```
+
+- **导入方向**：`app → features → domain → platform`，`shared` 谁都能用但只依赖 `platform`。feature 之间不许互相 import，要共用就上移到 `shared` 或 `domain`。`importDirection.test.ts` 扩成按这张表检查。
+- **`kaifan` 这个名字从目录和组件名里退出**（`KaifanApp` 改为 `App`）。保留的只有用户数据：`localStorage` 的 `kaifan.*` 键和 `kaifan-card-picks`，以及迁移代码里的旧名。i18n 的 `kaifan.<屏幕>.*` 键改成 `screens.<屏幕>.*`，中英两份一起改，`i18n.test.ts` 守着。
+- **CSS**：类名不改，只搬文件；`cssClassNames.test.ts` 的路径跟着改。
+- **应用清单从快照生成**：新增 `pnpm gen:registry`，从 `contracts/tool-registry.golden.json` 生成 `domain/configuration/toolRegistry.generated.ts`（ID、顺序、显示名、`direct`、`terminal`、`live_reload`、`model_room`）。`ACTIVATION_TOOL_IDS`、`WORKBENCH_APPS` 的名字部分、`DIRECT_APPS`、`usesTerminal`、`LIVE`、`modelRoom` 都从它派生。测试检查生成物是最新的，忘了重新生成就红。
+
+### 配置文件跟着改
+
+`vite.config.ts` 的 `root`、`vitest` 的 include 和 exclude、`tsconfig.json` 的 include、`tests/setupTests.ts` 读文案的路径、`tauri.conf.json` 的 `frontendDist` 和 `devUrl`、prettier 的范围（`apps/desktop/ui/**`）、`noInlineChinese.test.ts` 的 4 个豁免路径、有的测试按 `process.cwd()` 读文件的相对路径。
+
+## 12.7 IPC 命令改名
+
+命名规则：`<领域>_<对象>_<动作>`，动作放最后，用 `read`、`open`、`begin`、`cancel`、`poll`、`scan`、`manage` 这类固定动词。去掉 `_v1`、`_v2`、`_read_only`：前后端同包发布，旧前端永远不会对上新后端；线上格式的版本由载荷里的 `schemaVersion` 承担，不放在命令名里。
+
+| 现在 | 改为 | 状态 |
+|---|---|---|
+| `account_announcement_action_v2` | `account_announcement_follow` | active |
+| `account_announcements_read_v2` | `account_announcements_read` | active |
+| `account_begin_authorization_v2` | `account_authorization_begin` | active |
+| `account_cancel_authorization_v2` | `account_authorization_cancel` | active |
+| `account_open_authorization_v2` | `account_authorization_open` | active |
+| `account_poll_authorization_v2` | `account_authorization_poll` | active |
+| `account_connect_with_key_v1` | `account_key_connect` | active |
+| `account_inspect_v2` | `account_inspect` | active |
+| `account_logout_v2` | `account_logout` | active |
+| `account_open_wallet_v2` | `account_wallet_open` | active |
+| `account_session_snapshot_v2` | `account_session_read` | active |
+| `configure_desktop_tool_v2` | `activation_configure` | active |
+| `cancel_tool_activation_v1` | `activation_cancel` | active |
+| `scan_activation_targets_v1` | `activation_targets_scan` | active |
+| `manage_tool_connections_v1` | `connection_manage` | active |
+| `open_tool_connection_v1` | `connection_open` | active |
+| `manual_location_pick` | `location_pick` | active |
+| `manual_location_clear` | `location_clear` | active |
+| `manage_app_installation_v2` | `install_manage` | active |
+| `manage_desktop_update_v1` | `update_manage` | active |
+| `refresh_model_catalog_v1` | `catalog_refresh` | active |
+| `provider_presets_v1` | `provider_presets_read` | active |
+| `provider_open_key_page_v1` | `provider_key_page_open` | active |
+| `station_probe_v1` | `station_probe` | active |
+| `station_trust_origin_v1` | `station_origin_trust` | active |
+| `station_connect_confirm_origin_v1` | `station_origin_confirm` | active |
+| `station_connect_open_connect_page_v1` | `station_connect_page_open` | active |
+| `station_connect_loopback_capabilities_v1` | `station_loopback_capabilities_read` | exempted |
+| `station_connect_begin_loopback_oauth_v1` | `station_loopback_oauth_begin` | exempted |
+| `station_connect_cancel_loopback_oauth_v1` | `station_loopback_oauth_cancel` | exempted |
+| `check_line_connectivity_read_only` | `diagnostics_connectivity_check` | exempted |
+| `scan_desktop_apps_read_only` | `discovery_desktop_apps_scan` | exempted |
+| `scan_tools_read_only` | `discovery_tools_scan` | exempted |
+| `open_feedback_v1` | `feedback_open` | active |
+| `set_ui_language_v1` | `app_ui_language_set` | active |
+| `quit_desktop_assistant` | `app_quit` | active |
+| `background_desktop_assistant` | `app_background` | active |
+| `read_desktop_exit_state` | `app_exit_state_read` | active |
+| `dismiss_desktop_exit_prompt` | `app_exit_prompt_dismiss` | active |
+| `purge_all_data_v1` | `app_data_purge` | active |
+
+一共 40 条，active 34 条、exempted 6 条，和 `contracts/ipc-commands.golden.json` 现状一致。改名在 R3 和「命令移到 `commands/`」一起做，一次改完：
+
+- Rust 侧函数名和命令名相同，`generate_handler!` 只在 `commands/mod.rs` 出现。
+- `contracts/ipc-commands.golden.json`、`ipc_contract.rs`、`src/dev/ipcContract.test.ts`、`mockIpc.ts` 的 `handlers`、各领域 api 文件里的命令名常量一起改。
+- requestId 前缀（`nextRequestId(前缀)`）跟着改成新的领域名，便于日志对照。
+- **注意**：`exit_restore` 守卫里的函数名（`begin_user_shutdown`、`drain_desktop_runtimes` 等）是内部函数，不是 IPC 命令，不改名。
+
+6 条 exempted 命令要不要删，是 ADR-0004 附录里另一件事，本章只改名不删。
+
+## 12.8 守卫怎么跟着变
+
+原则沿用 ADR-0007：先让新守卫进 CI，再删旧的，不留空窗。
+
+| 现在的守卫 | 重组后 |
+|---|---|
+| `check_module_boundaries.py`（词法扫描 13 层） | 改成两项：一是用 `cargo metadata` 读 workspace 依赖图，要求它和 12.3 的允许表完全相等，领域 crate 不许出现 `tauri`；二是 proxy 引用扫描（只许 `codex_responses_bridge`、`claude_bridge::chat`）。词法扫描保留到 R7，之后删掉 |
+| `proxy::tests::vendored_files_are_unmodified`、`only_the_bridges_reach_into_the_vendored_code` | 随 `proxy/` 进 `yeschoy-bridges`，路径改，逻辑不变 |
+| `exit_restore` 源码守卫（14 个文件） | 搬到应用壳，路径改，断言不变（12.4） |
+| `run-rust-tests.py`（7 个点名测试、ignore 名单、不许过滤、单线程） | 改成 `cargo test --workspace`，从全部测试二进制收集名字；点名测试按名字找唯一路径（已经是这样），ignore 名单改成带 crate 名的完整路径 |
+| IPC golden 三件套 | 换成新命令名，规则不变 |
+| 注册表 golden、`toolRegistry.test.ts`、`appCatalog.test.ts` | 快照多 4 个字段；前端改为检查生成物最新 |
+| 往返守卫、`local_bridge` 一致性契约、型号查找向量 | 路径改，逻辑不变 |
+| `ipc/boundary.test.ts`、`importDirection.test.ts`、i18n 守卫、`cssClassNames.test.ts` | 路径改；导入方向扩成 app、features、domain、platform 四层 |
+
+## 12.9 CI、构建与发布要改的地方
+
+实测有 17 个 CI、发布和构建文件写死了 `src-tauri`（`build-local.mjs` 11 处、`release.yml` 7 处、`yeschoy-windows-internal.yml` 7 处、`deploy/self-update/README.md` 6 处、`ci.yml` 5 处……）。逐个改：
+
+- `ci.yml`：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`run-rust-tests.py`、`cargo build -p yeschoy-desktop --bin yeschoy-desktop`；缓存键和 `target/` 路径。
+- `release.yml`、`build-local.mjs`、`community-release.mjs`、`local-signing.mjs`、`notarize-local.mjs`：manifest 路径、产物路径、Tauri 配置路径。
+- `verify-updater-key.sh`、`restore-updater-key.sh`：`community-updater.pub` 的新位置。
+- 4 个 `*-discovery.yml`、`yeschoy-release-toolchain-test.yml`、`labeler.yml`。
+- `scripts/qa/station-connect-t8-security-regression.sh`：`web/site/connect.js`、`update-channels.json` 的新位置。
+- `THIRD_PARTY_NOTICES.md`、`proxy/VENDOR.md`：proxy 的新路径。
+- `deploy/yeschoy-app/` 的 nginx 配置和 `refresh-release.py`：静态站目录从 `public/` 变成 `web/site/`，服务器上的部署路径要和维护者确认。
+- `package.json`：`dev`、`build:renderer`、`build:connect`、`build:download`、`test:unit`、`format` 的路径；新增 `gen:registry`。
+
+## 12.10 迁移路线
+
+每一阶段结束时构建是绿的、行为不变，可以单独合并。`git mv` 和内容修改分成两个提交，搬家提交登记进 `.git-blame-ignore-revs`。
+
+| 阶段 | 内容 | 完成的标志 |
+|---|---|---|
+| R0 | ADR-0008 获批；建分支；测基线：clippy 增量时间、`cargo test` 总时长、CI 各 job 时长 | 基线数字写进本章 12.12 |
+| R1 | 仓库布局搬迁：`apps/desktop/ui`、`apps/desktop/src-tauri`、`web/`、fixtures 进 `contracts/`；改 17 个 CI 和发布文件、前端配置；仍是单 crate | 全部现有检查绿；`build-local.mjs` dry-run 通过；uxaudit 预览页打开正常 |
+| R2 | 建 workspace 骨架，根 `Cargo.toml`、`Cargo.lock` 上移；抽出 registry、platform（含 `origin_rules`）、net、catalog | `cargo tree` 和允许表对得上；`--locked --offline` 构建通过 |
+| R3 | 领域层去掉 Tauri：命令移到 `commands/`，事件、开网页、文件选择器改成注入；IPC 统一改名 | 除应用壳外没有文件 import `tauri`；IPC golden 三件套绿；`exit_restore` 守卫绿 |
+| R4 | 抽出 station、credentials；`UpstreamAuth` trait 落地，两条分层例外消失 | 允许表里没有例外 |
+| R5 | 抽出 bridges（含原样的 `proxy/`），`secure_equal` 并进 `local_bridge` | proxy sha256 守卫绿；`local_bridge` 契约测试绿 |
+| R6 | 抽出 tools；`ToolAdapter` trait 落地，`PreparedAdapter` 换成 `Box<dyn PreparedChange>`；12.5 表里的散落判断全部改为问适配器；拆掉 tools 层的 5 模块环 | 往返守卫、`adapter_declarations_are_consistent` 绿；`adding-a-tool.md` 的「编译器不会指出的」一节清空 |
+| R7 | 抽出 recovery、install、activation；`run-rust-tests.py` 和边界检查改成 workspace 版，删掉词法扫描 | 改造后的 `run-rust-tests.py` 绿；7 个点名测试都找得到 |
+| R8 | 前端按 12.6 重组；注册表多 4 个字段，`gen:registry` 生成清单；`kaifan.*` 文案键改名 | `pnpm typecheck`、`pnpm test:unit` 绿；uxaudit 各场景目检；`pnpm dev` 真机走一遍接入、打开、还原、退出 |
+| R9 | 文档：README、ARCHITECTURE、AGENTS.md、CONTRIBUTING、`adding-a-tool.md`；11 章标成「重组前现状」，本章改成现状文档 | 文档里的路径和命令都能跑 |
+
+R1 到 R7 是后端主线，必须按顺序；R8 只依赖 R1 和 R6（生成清单要用新字段），可以和 R7 并行。
+
+**每阶段跑的检查**：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -D warnings`、`run-rust-tests.py`（R7 之前用旧版加 `--workspace`）、`exit_restore` 和 `connection_recovery` 测试、`pnpm typecheck`、`pnpm test:unit`、`pnpm build:renderer`、`cargo build -p yeschoy-desktop`。
+
+## 12.11 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| Windows 原生编译、交叉编译、发布流程本机验证不了 | 每阶段推送分支跑 CI 的 Windows job；R1、R7 之后各跑一次 `release.yml` dry-run；带 `cfg(windows)` 的文件搬迁时逐个检查 `use` |
+| 用户配置里的 `credential-helper` 路径失效 | 可执行文件名、bundle 标识、安装位置都不变；R1 之后真机检查 Claude Code、Pi、Codex 的 helper 调用；`follow_client_location` 的测试照旧跑 |
+| 守卫在搬家时静默失效（比如 `include_str!` 指向旧文件、测试被漏收） | 守卫路径错了编译就会失败；`run-rust-tests.py` 不许过滤、点名测试必须存在；每阶段对比测试总数，只能增加不能减少 |
+| `pub` 面扩大，内部细节泄露成公共 API | 只在 `lib.rs` 导出；R7 结束时逐 crate 审一遍 `pub` 清单 |
+| 编译和 CI 时间变长 | R0 测基线；R2、R7 后复测；超过基线 20% 就合并相邻的小 crate（候选：net 并进 platform、install 并进 tools） |
+| 在途分支冲突 | 开源前、推送前做；每个阶段尽快合并，不留长分支 |
+| `Box<dyn PreparedChange>` 改变了事务的行为 | 只是把枚举转发换成虚调用，`FileTransaction` 本身不动；往返守卫和接入事务的故障注入测试覆盖 |
+| 静态站目录改名影响线上 | `deploy/` 的 nginx 根目录和 cron 路径要维护者在服务器上同步改；R1 的 PR 写明上线步骤 |
+
+## 12.12 验收
+
+| 编号 | 指标 | 目标 | 测法 |
+|---|---|---|---|
+| O1 | 领域 crate 依赖 tauri 的数量 | 0 | `cargo tree -p <crate> -e normal \| rg tauri` |
+| O2 | crate 依赖图和允许表的差异 | 0 | 改造后的 `check_module_boundaries.py` |
+| O3 | 分层例外条数 | 0（现在 2） | 同上 |
+| O4 | 层内模块环 | ≤ 1（现在 2，tools 层的环拆掉） | `module_graph.py` 按 crate 内统计 |
+| O5 | 新增应用时编译器查不出的 Rust 手改点 | 0（现在约 15） | `adding-a-tool.md` 的清单 |
+| O6 | 前端手写的按应用列表 | 0（现在 6：`ACTIVATION_TOOL_IDS`、`appCatalog` 名字、`DIRECT_APPS`、`modelRoom`、`usesTerminal`、`LIVE`） | `rg` 应用 slug 字面量 |
+| O7 | 现有守卫 | 全部保留并全绿 | 12.8 的表逐项 |
+| O8 | 测试数 | 不少于基线（Rust 测试数在 R0 记录；Vitest 731 个用例） | `cargo test` 和 `vitest` 汇总 |
+| O9 | 用户可见的变化 | 无 | 12.1「不做」一节逐项真机核对 |
+| O10 | 构建时长 | 不超过基线 120% | R0 的基线 |
+
+## 12.13 待定的问题
+
+1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。
+2. **6 条 exempted 命令要不要删**，沿用 ADR-0004 附录的处置，不在本章范围。
+3. **`tools/station-connect-mock` 要不要并进 workspace。** 它现在是独立 crate，有自己的 lock，并进来会改它的依赖解析。本章默认不并。
+4. **服务器上的静态站路径**（`public/` → `web/site/`）：需要维护者在 yeschoy.app 的服务器上同步改 nginx 和 cron。
