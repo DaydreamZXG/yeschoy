@@ -22,10 +22,10 @@
 //! So the fetch happens here, next to the installer's mirror fetch which uses
 //! the same host and already works. Everything else about the contract is
 //! unchanged and deliberately strict: sha256, schema, and strictly-newer
-//! `verifiedAt` must all pass, and any failure keeps the bundled catalog.
+//! `verifiedAt` must all pass, and any failure keeps the active catalog.
 use crate::tool_model_profile::{self, Catalog};
 use reqwest::{Client, Url};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -155,7 +155,9 @@ fn accept(text: &str, current_verified_at: &str) -> Option<Catalog> {
     if !is_newer(verified_at, current_verified_at) {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let mut catalog = Catalog::deserialize(&value).ok()?;
+    catalog.verified_payload = Some(value);
+    Some(catalog)
 }
 
 /// The catalog to start the process with: a cached revision when it still
@@ -195,15 +197,23 @@ pub struct CatalogProjection {
     catalog: Option<Value>,
 }
 
-fn bundled_projection(request_id: String, reason_code: &'static str) -> CatalogProjection {
+fn current_projection(
+    request_id: String,
+    reason_code: &'static str,
+    active: &Catalog,
+) -> CatalogProjection {
     CatalogProjection {
         request_id,
         schema_version: 1,
-        status: "bundled",
+        status: if active.verified_payload.is_some() {
+            "cached"
+        } else {
+            "bundled"
+        },
         reason_code,
-        verified_at: tool_model_profile::bundled().verified_at.clone(),
-        model_count: tool_model_profile::bundled().models.len(),
-        catalog: None,
+        verified_at: active.verified_at.clone(),
+        model_count: active.models.len(),
+        catalog: active.verified_payload.clone(),
     }
 }
 
@@ -302,21 +312,28 @@ pub async fn refresh_model_catalog_v1(request_id: String) -> Result<CatalogProje
     {
         return Err("invalid_request".into());
     }
+    let no_update = |request_id, reason| {
+        Ok(current_projection(
+            request_id,
+            reason,
+            tool_model_profile::active_catalog(),
+        ))
+    };
     let Ok(client) = Client::builder().https_only(true).build() else {
-        return Ok(bundled_projection(request_id, "fetch_failed"));
+        return no_update(request_id, "fetch_failed");
     };
     let urls = catalog_urls(CATALOG_URLS, CATALOG_URL);
-    let current = tool_model_profile::profile_catalog_verified_at();
-    let (body, catalog) = match fetch_first_catalog(&client, &urls, &current, REFRESH_TIMEOUT).await
+    let current = &tool_model_profile::active_catalog().verified_at;
+    let (body, catalog) = match fetch_first_catalog(&client, &urls, current, REFRESH_TIMEOUT).await
     {
         Ok(revision) => revision,
-        Err(reason) => return Ok(bundled_projection(request_id, reason)),
+        Err(reason) => return no_update(request_id, reason),
     };
     if !is_newer(
         &catalog.verified_at,
-        &tool_model_profile::profile_catalog_verified_at(),
+        &tool_model_profile::active_catalog().verified_at,
     ) {
-        return Ok(bundled_projection(request_id, "not_newer"));
+        return no_update(request_id, "not_newer");
     }
     let verified_at = catalog.verified_at.clone();
     let model_count = catalog.models.len();
@@ -331,7 +348,7 @@ pub async fn refresh_model_catalog_v1(request_id: String) -> Result<CatalogProje
             let _ = std::fs::rename(&temporary, &path);
         }
     }
-    let payload = serde_json::from_str::<Value>(&body).ok();
+    let payload = catalog.verified_payload.clone();
     tool_model_profile::install(catalog);
     // 启动时已经按旧目录刷过一遍，这里拉到了新的，已接好的应用再跟着改一次。
     let _ =
@@ -477,6 +494,23 @@ mod tests {
     #[test]
     fn a_well_formed_revision_validates() {
         assert!(validate(&revision("2099-01-01"), schema_version()).is_some());
+    }
+
+    #[test]
+    fn no_update_returns_the_active_cached_payload() {
+        let body = revision("2099-01-01");
+        let bundled = tool_model_profile::bundled();
+        let cached = accept(&body.to_string(), &bundled.verified_at).unwrap();
+        let projection = current_projection("test".into(), "not_newer", &cached);
+        assert_eq!(projection.status, "cached");
+        assert_eq!(projection.reason_code, "not_newer");
+        assert_eq!(projection.verified_at, "2099-01-01");
+        assert_eq!(projection.model_count, 1);
+        assert_eq!(projection.catalog, Some(body));
+
+        let projection = current_projection("test".into(), "fetch_failed", bundled);
+        assert_eq!(projection.status, "bundled");
+        assert!(projection.catalog.is_none());
     }
 
     /// Each of these is a way an untrusted payload could put something the

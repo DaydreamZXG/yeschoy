@@ -8,7 +8,7 @@ import { applyModelCatalogOverride } from "./profile";
  * The reviewed catalog ships with the app and remains the fallback. At
  * startup we try to pull a newer revision from the official static host and
  * only apply it after a sha256 integrity check and schema validation —
- * any failure keeps the bundled catalog (client-autonomous, PRD 6.5:
+ * any failure keeps the active catalog (client-autonomous, PRD 6.5:
  * catalog updates must never require a NewAPI server change or a release).
  */
 
@@ -21,7 +21,7 @@ export interface ModelCatalogFile {
 }
 
 export type RemoteCatalogOutcome =
-  | { status: "updated"; verifiedAt: string; modelCount: number }
+  | { status: "updated" | "cached"; verifiedAt: string; modelCount: number }
   | {
       status: "bundled";
       reason:
@@ -184,13 +184,13 @@ export async function refreshModelCatalog(): Promise<RemoteCatalogOutcome> {
   if (value.schemaVersion !== 1 || typeof value.reasonCode !== "string") {
     return { status: "bundled", reason: "invalid_payload" };
   }
-  if (value.status !== "updated") {
+  if (value.status !== "updated" && value.status !== "cached") {
     return {
       status: "bundled",
       reason: FALLBACK_REASONS.has(value.reasonCode)
         ? (value.reasonCode as Exclude<
             RemoteCatalogOutcome,
-            { status: "updated" }
+            { status: "updated" | "cached" }
           >["reason"])
         : "invalid_payload",
     };
@@ -201,7 +201,7 @@ export async function refreshModelCatalog(): Promise<RemoteCatalogOutcome> {
   }
   applyModelCatalogOverride(parsed.models);
   return {
-    status: "updated",
+    status: value.status,
     verifiedAt: parsed.verifiedAt,
     modelCount: parsed.models.length,
   };
