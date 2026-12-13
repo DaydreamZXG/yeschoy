@@ -30,7 +30,7 @@
 | PR | 内容 | 关键验收 | 状态 |
 |---|---|---|---|
 | PR-1.1 | `ToolId` + `ToolSpec` + `TOOLS`；6 份列表改派生（03 · S1 的清单逐个消灭）；D2/D3 改成穷尽匹配 | `rg '"claude_code"'` 类字面量只剩 registry 与适配器自身；编译器接管穷尽性 | 已完成。新文件 `src-tauri/src/tool_registry.rs`；`TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS` 删除，`allowed()`、`exit_restore::TOOLS`、`account_v2` 的清理循环改读注册表；D3 那处改成对 `ToolId` 的穷尽匹配。字面量这条只做到一部分：生产代码里的 slug 字面量从 644 降到 428，剩下的是适配器分派、还原规则、安装和检测里的按工具分支，归 P3/P4，分布见 [09 · 9.5](09-acceptance-criteria.md#p1-measurements) |
-| PR-1.2 | golden 导出（`contracts/tool-registry.golden.json`）+ 前端 `ACTIVATION_TOOL_IDS`/`WORKBENCH_APPS` 对齐测试 + 型号查找测试向量两侧统一 | golden 三件套进 CI；M2 = 0 | 已完成。Rust 快照测试加 `src/configuration/toolRegistry.test.ts`（顺序、可新接与退役名单、展示名）。型号查找改为两侧都跑 `contracts/model-lookup.vectors.json`：15 条向量，其中 2 条是已知分歧，记为 [Q10](10-open-questions.md) |
+| PR-1.2 | golden 导出（`contracts/tool-registry.golden.json`）+ 前端 `ACTIVATION_TOOL_IDS`/`WORKBENCH_APPS` 对齐测试 + 型号查找测试向量两侧统一 | golden 三件套进 CI；M2 = 0 | 已完成。Rust 快照测试加 `src/configuration/toolRegistry.test.ts`（顺序、可新接与退役名单、展示名）。型号查找改为两侧都跑 `contracts/model-lookup.vectors.json`：当时 15 条向量，其中 2 条是已知分歧，记为 [Q10](10-open-questions.md)；P8 把其中一条对齐了（Rust 的档位后缀改为不分大小写），现 16 条，2 条有意分歧都是 Claude 官方写法 |
 | PR-1.3 | D7 考古（旧版本是否往 7 个工具的配置写过 helper 命令；查 git 历史与 `connection_recovery` 的旧格式识别）→ 收窄 `helper_serves` 为 `helper_served` 标志 | 考古结论写进 PR 描述；收窄后有真实配置回归测试 | 已完成。考古：公开历史最早是 0.5.1 快照 `b8d9283`，其中往配置里写 helper 命令的只有 claude_code、pi、codex_desktop，和 PR-0.7 的结论一致；更早的版本仍无法核对（[08](08-risks.md) R2 的剩余风险不变）。`helper_serves` 改读 `helper_served`；新测试拿已发布版本写出的真实配置逐条解析 helper 参数；客户端挪位置后的跟随改写也改为只处理 `helper_served` 的应用 |
 
 **阶段退出**：M1/M2/M3 达标（M1 用下一个真实工具实测，本阶段先测「清单类改动面」）。

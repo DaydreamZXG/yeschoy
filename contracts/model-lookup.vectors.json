@@ -23,9 +23,14 @@
     },
     {
       "id": "Gemini-3.7-Flash-HIGH",
+      "expect": "gemini-3.7-flash",
+      "note": "档位后缀不分大小写，两侧一致"
+    },
+    {
+      "id": "Claude-Opus-4-7-HIGH",
       "rust": null,
-      "ts": "gemini-3.7-flash",
-      "why": "TS 拆档位后缀不分大小写（profile.test.ts 有专门的用例），Rust 的 split_effort_suffix 区分大小写。疑似只修了一侧，是否对齐见 docs/architecture/10-open-questions.md。"
+      "ts": "claude-opus-4-7",
+      "why": "同 Claude-Sonnet-4-6：拆掉后缀以后，基础型号 Claude-Opus-4-7 仍以 claude- 开头，Rust 的 profile 只认官方写法。"
     }
   ]
 }

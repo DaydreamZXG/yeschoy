@@ -345,8 +345,15 @@ fn effort_suffixed_family(bare: &str) -> bool {
 }
 
 /// 拆出「基础型号 + 被钉死的档位」。查不出来就返回 None。
+/// 后缀不分大小写（站点后台填的 `-HIGH` 也算），与 TS 侧一致；返回的档位是小写常量。
 fn split_effort_suffix(id: &str) -> Option<(&str, &'static str)> {
-    let suffix = EFFORT_SUFFIXES.iter().find(|s| id.ends_with(**s))?;
+    let suffix = EFFORT_SUFFIXES.iter().find(|s| {
+        // `get` 在切到多字节字符中间时返回 None，不会 panic。
+        id.len()
+            .checked_sub(s.len())
+            .and_then(|start| id.get(start..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(s))
+    })?;
     let base = &id[..id.len() - suffix.len()];
     let bare = base.rsplit('/').next().unwrap_or(base).to_ascii_lowercase();
     effort_suffixed_family(&bare).then_some((base, &suffix[1..]))
@@ -715,6 +722,21 @@ mod tests {
                 "{id:?}"
             );
         }
+    }
+
+    #[test]
+    fn effort_suffix_is_split_in_any_case_without_cutting_a_multibyte_char() {
+        assert_eq!(
+            split_effort_suffix("Gemini-3.7-Flash-HIGH"),
+            Some(("Gemini-3.7-Flash", "high"))
+        );
+        assert_eq!(
+            split_effort_suffix("GPT-5.5-XHigh"),
+            Some(("GPT-5.5", "xhigh"))
+        );
+        assert_eq!(split_effort_suffix("gemini-3.7-flash-é"), None);
+        assert_eq!(split_effort_suffix("-high"), None);
+        assert_eq!(split_effort_suffix(""), None);
     }
 
     #[test]

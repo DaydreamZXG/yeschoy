@@ -65,7 +65,7 @@
 | 接入事务前半段、桌面应用重启、本机转发还原的演练 | 测试接缝覆盖不到，`run` 本身也测不到 | [06 · 6.15](06-target-architecture.md) |
 | 12 个已豁免、未被前端调用的 IPC 命令删不删 | 要连带删模块和 `lib.rs` 注册，由维护者逐条定 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
 | P2 的 proxy crate 拆分、PR-2.6（vendored proxy 再同步） | 前者推迟（维护者确认），后者未开始 | [ADR-0002 补记](adr/0002-modular-monolith-single-crate.md)、[07 · 7.3](07-migration-roadmap.md) |
-| 内容签名（Q3）、CODEOWNERS 与维护者备份（Q8）、发布门禁补 clippy 和 Rust 测试（Q9）、Q10 的型号查找分歧 | 要维护者决定 | [10](10-open-questions.md) |
+| 内容签名（Q3）、CODEOWNERS 与维护者备份（Q8）、发布门禁补 clippy 和 Rust 测试（Q9） | 要维护者决定 | [10](10-open-questions.md) |
 
 **评估后不做**（理由在对应章节，条件变了再议）：P6 站点边界（[07 · 7.7](07-migration-roadmap.md)）、转发运行时持有方式统一（[10 · Q11](10-open-questions.md)）、`Ownership` 数据声明与 `restore.rs`（[ADR-0005 补记](adr/0005-adapter-contract-and-ownership.md)）、journal 多文件单条目（07 · PR-4.3）、`KaifanApp` 的其余 14 个 `useState` 并进 reducer（07 · PR-7.2c）。
 

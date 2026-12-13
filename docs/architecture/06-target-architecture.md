@@ -175,7 +175,7 @@ P1 的实际处理：`TARGETS`、`CONNECTION_TOOLS`、`ALLOWED_TOOLS` 删除；`
 
 - Rust 测试把 `TOOLS` 序列化成 JSON，和 `contracts/tool-registry.golden.json` 逐项比对；不一致即失败，附再生成命令。
 - 前端 Vitest 读同一份 JSON，断言 `ACTIVATION_TOOL_IDS` 与 `WORKBENCH_APPS` 与之完全一致。前端列表仍手写（不生成代码），但对齐由测试强制，两边任何一边漂移都会红。
-- Rust 和 TS 的型号查找分歧（大小写处理）顺带收敛：查找函数两侧对同一份测试向量表跑测试。P1 落地为 `contracts/model-lookup.vectors.json`，Rust（`tool_model_profile` 的测试）和 TS（`src/model-profiles/lookupVectors.test.ts`）都跑它。分歧没有改代码去对齐，而是逐条写进向量（`rust`/`ts` 两个答案加 `why`）；要不要对齐见 [10](10-open-questions.md) Q10。
+- Rust 和 TS 的型号查找分歧（大小写处理）顺带收敛：查找函数两侧对同一份测试向量表跑测试。P1 落地为 `contracts/model-lookup.vectors.json`，Rust（`tool_model_profile` 的测试）和 TS（`src/model-profiles/lookupVectors.test.ts`）都跑它。当时没有改代码去对齐，而是逐条写进向量（`rust`/`ts` 两个答案加 `why`）。之后 Q10 的处理：档位后缀的大小写已对齐，只剩 Claude 官方写法这一类有意的分歧，见 [10](10-open-questions.md) Q10。
 
 **为什么不用 `inventory`/`linkme` 链接期注册**：注册不透明、离线构建更脆弱、枚举穷尽性检查反而没了（见 04 · 4.2 的分派结论）。
 
