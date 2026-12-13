@@ -110,7 +110,7 @@ describe("开饭首页自己会做的事", () => {
     act(() => void window.dispatchEvent(new Event("focus")));
     expect(refresh).not.toHaveBeenCalled();
 
-    act(() => void vi.advanceTimersByTime(6_000));
+    act(() => void vi.advanceTimersByTime(31_000));
     act(() => void window.dispatchEvent(new Event("focus")));
     expect(refresh).toHaveBeenCalledTimes(1);
 
@@ -128,7 +128,7 @@ describe("开饭首页自己会做的事", () => {
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>);
     render(<App />);
-    act(() => void vi.advanceTimersByTime(6_000));
+    act(() => void vi.advanceTimersByTime(31_000));
     act(() => void window.dispatchEvent(new Event("focus")));
     expect(refresh).not.toHaveBeenCalled();
   });
@@ -453,6 +453,56 @@ describe("开饭首页自己会做的事", () => {
     // 这一次还没回来，再来一个事件也不叠着试。
     act(() => void window.dispatchEvent(new Event("online")));
     expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => undefined);
+  });
+
+  it("站点连不上：自动重试越隔越久，也不叠内部的快速重试", async () => {
+    vi.useFakeTimers();
+    refresh.mockResolvedValue({ status: "network_error" });
+    session.mockReturnValue({
+      projection: { status: "network_error" },
+      loading: false,
+      stationCheck: "unreachable",
+      lastError: null,
+      refresh,
+    } as unknown as ReturnType<typeof useAccountSession>);
+    render(<App />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenLastCalledWith({ noRetry: true });
+    // 第二轮要等 40 秒，不是又一个 20 秒。
+    await act(async () => void (await vi.advanceTimersByTimeAsync(39_000)));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(refresh).toHaveBeenLastCalledWith({ noRetry: true });
+    // 第三轮 80 秒。
+    await act(async () => void (await vi.advanceTimersByTimeAsync(79_000)));
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1_000)));
+    expect(refresh).toHaveBeenCalledTimes(3);
+  });
+
+  it("站点连不上、窗口藏起来时不自动重试，回到窗口马上试", async () => {
+    vi.useFakeTimers();
+    const hidden = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    refresh.mockResolvedValue({ status: "network_error" });
+    session.mockReturnValue({
+      projection: { status: "network_error" },
+      loading: false,
+      stationCheck: "unreachable",
+      lastError: null,
+      refresh,
+    } as unknown as ReturnType<typeof useAccountSession>);
+    render(<App />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(refresh).not.toHaveBeenCalled();
+    hidden.mockReturnValue("visible");
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    hidden.mockRestore();
     await act(async () => undefined);
   });
 

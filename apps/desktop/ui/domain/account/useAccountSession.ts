@@ -58,6 +58,14 @@ type ExecuteOptions = {
   silent?: boolean;
   /** First inspect after a keyring snapshot: single attempt, no startup retries. */
   startup?: boolean;
+  /** 定时器发起的重试本身就是隔一阵再试，不再叠内部的快速重试。 */
+  noRetry?: boolean;
+};
+
+export type RefreshOptions = {
+  /** 上次读到登录状态不超过这么久，就直接用那一份，不去问站点。 */
+  maxAgeMs?: number;
+  noRetry?: boolean;
 };
 
 export function useAccountSession(
@@ -81,6 +89,13 @@ export function useAccountSession(
   const authorizationLine = useRef(lineId);
   const latest = useRef(0);
   const transientStreak = useRef(0);
+  /** 最近一次读到 signed_in 的时刻。 */
+  const signedInAt = useRef(0);
+  /** 正在进行的账户查看：几处同时要看时只问站点一次。 */
+  const inspecting = useRef<{
+    line: AccountLineId;
+    run: Promise<AccountProjection | null>;
+  } | null>(null);
   projectionRef.current = projection;
 
   const execute = useCallback(
@@ -99,6 +114,7 @@ export function useAccountSession(
         const retryDelays =
           command === "account_inspect" &&
           !options?.startup &&
+          !options?.noRetry &&
           (!previous || isTransientStatus(previous.status))
             ? INITIAL_INSPECTION_RETRY_DELAYS_MS
             : [];
@@ -137,6 +153,7 @@ export function useAccountSession(
           setLastError(transient ? result.reasonCode : null);
           // 本地记账（#23）：signed_in 滚动最近使用时间；会话确认消失则清除。
           if (result.status === "signed_in") {
+            signedInAt.current = Date.now();
             noteSessionActivity();
             writeCachedSignedInProjection(result);
             setStationCheck("ok");
@@ -240,9 +257,25 @@ export function useAccountSession(
     loading,
     stationCheck,
     lastError,
-    refresh: () => {
+    refresh: (options?: RefreshOptions): Promise<AccountProjection | null> => {
+      const current = projectionRef.current;
+      if (
+        options?.maxAgeMs !== undefined &&
+        current?.status === "signed_in" &&
+        Date.now() - signedInAt.current < options.maxAgeMs
+      ) {
+        return Promise.resolve(current);
+      }
+      const running = inspecting.current;
+      if (running && running.line === lineId) return running.run;
       setStationCheck("checking");
-      return execute("account_inspect");
+      const run = execute("account_inspect", { noRetry: options?.noRetry });
+      const entry = { line: lineId, run };
+      inspecting.current = entry;
+      void run.finally(() => {
+        if (inspecting.current === entry) inspecting.current = null;
+      });
+      return run;
     },
     beginAuthorization: () => execute("account_authorization_begin"),
     openAuthorization: () => execute("account_authorization_open"),

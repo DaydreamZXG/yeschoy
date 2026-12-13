@@ -180,6 +180,70 @@ describe("resilient account authorization", () => {
     expect(result.current.lastError).toBe("network_error");
   });
 
+  it("几处同时要看账户时只问站点一次", async () => {
+    command.mockResolvedValueOnce(projection("signed_in"));
+    const { result } = renderHook(() =>
+      useAccountSession("mainland_optimized"),
+    );
+    await flush();
+    let release: (value: AccountProjection) => void = () => undefined;
+    command.mockReturnValueOnce(
+      new Promise<AccountProjection>((resolve) => {
+        release = resolve;
+      }),
+    );
+    let first: Promise<AccountProjection | null> | undefined;
+    let second: Promise<AccountProjection | null> | undefined;
+    act(() => {
+      first = result.current.refresh();
+      second = result.current.refresh();
+    });
+    expect(command).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      release(projection("signed_in"));
+      await first;
+    });
+    expect(second).toBe(first);
+    // 上一次结束了，再要就重新问。
+    command.mockResolvedValueOnce(projection("signed_in"));
+    await act(async () => void (await result.current.refresh()));
+    expect(command).toHaveBeenCalledTimes(3);
+  });
+
+  it("刚读过登录状态，带 maxAgeMs 的刷新直接用那一份", async () => {
+    command.mockResolvedValueOnce(projection("signed_in"));
+    const { result } = renderHook(() =>
+      useAccountSession("mainland_optimized"),
+    );
+    await flush();
+    expect(command).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      const fresh = await result.current.refresh({ maxAgeMs: 60_000 });
+      expect(fresh?.status).toBe("signed_in");
+    });
+    expect(command).toHaveBeenCalledTimes(1);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(61_000)));
+    command.mockResolvedValueOnce(projection("signed_in"));
+    await act(
+      async () => void (await result.current.refresh({ maxAgeMs: 60_000 })),
+    );
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it("noRetry 的刷新只试一次", async () => {
+    command.mockResolvedValueOnce(projection("network_error"));
+    const { result } = renderHook(() =>
+      useAccountSession("mainland_optimized"),
+    );
+    await flush();
+    command.mockResolvedValue(projection("network_error"));
+    await act(async () => {
+      const pending = result.current.refresh({ noRetry: true });
+      await vi.advanceTimersByTimeAsync(2_500);
+      await pending;
+    });
+    expect(command).toHaveBeenCalledTimes(2);
+  });
   it("does not retry cold-start transport exceptions on startup inspect", async () => {
     command.mockRejectedValueOnce(new Error("offline"));
     const { result } = renderHook(() =>

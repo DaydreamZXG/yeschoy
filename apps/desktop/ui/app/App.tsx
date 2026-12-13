@@ -83,13 +83,17 @@ import {
   type LinkEvent,
 } from "../domain/station/useStationLink";
 
-/** 站点连不上时，隔这么久自己再试一次，不等用户来点。 */
+/** 站点连不上时，隔这么久自己再试一次，不等用户来点；一直不通就逐次翻倍。 */
 const RETRY_MS = 20_000;
+/** 自动重试的间隔最长拉到这么久：站点出故障时，所有开着的客户端别一起敲它。 */
+const RETRY_MAX_MS = 5 * 60_000;
 /** 应用的情况没读到时，隔几秒自己再读，最多读这么多次。 */
 const REREAD_MS = 4_000;
 const REREAD_TIMES = 3;
-/** 切回窗口时，离上次看账户至少隔这么久才再看一次。 */
-const REFOCUS_MS = 5_000;
+/** 切回窗口时，离上次看账户至少隔这么久才再看一次。每看一次要向站点发七到十几个请求。 */
+const REFOCUS_MS = 30_000;
+/** 打开账本时，刚看过账户不到这么久就直接用那一份。 */
+const LEDGER_FRESH_MS = 60_000;
 const HOME_APPS = 5;
 
 export function App() {
@@ -103,6 +107,9 @@ export function App() {
   const [line, setLine] = useState<StageLine | null>(null);
   const [picked, setPicked] = useState<RosterId | null>(readPickedCharacter);
   const [retrying, setRetrying] = useState(false);
+  // 每试完一次加一：refresh 立刻返回时 retrying 的开和关会合成一次渲染，
+  // 光靠 retrying 变化排不上下一轮定时器。
+  const [retried, setRetried] = useState(0);
   const [flash, setFlash] = useState(0);
   const [linkEvent, setLinkEvent] = useState<
     (LinkEvent & { at: number }) | null
@@ -111,8 +118,11 @@ export function App() {
   useEffect(() => {
     armSound();
     document.title = t("screens.appName");
-    void refreshModelCatalog().catch(() => undefined);
   }, [t]);
+  // 型号目录和界面语言无关：启动时取一次就够，换语言不重取。
+  useEffect(() => {
+    void refreshModelCatalog().catch(() => undefined);
+  }, []);
 
   // —— 账户和线路：和旧界面走同一套后端，只是换了个壳 ——
   const [lineId, setLineId] = useState<AccountLineId>(initialAccountLineId);
@@ -221,32 +231,50 @@ export function App() {
   }, [phase, state.cond]);
 
   // 站点连不上：自己隔一会儿再试，通了就说一声。
-  const retry = useCallback(async () => {
-    setRetrying(true);
-    const result = await refresh();
-    setRetrying(false);
-    if (result?.status === "signed_in") {
-      sound.ok();
-      setLine({ text: t("screens.home.backOnline"), at: Date.now() });
-    }
-  }, [refresh, t]);
+  const retry = useCallback(
+    async (options?: { noRetry?: boolean }) => {
+      setRetrying(true);
+      const result = await refresh(options);
+      setRetrying(false);
+      setRetried((n) => n + 1);
+      if (result?.status === "signed_in") {
+        sound.ok();
+        setLine({ text: t("screens.home.backOnline"), at: Date.now() });
+      }
+    },
+    [refresh, t],
+  );
+  // 连着自动重试了几轮：间隔按 20 秒、40 秒、80 秒……翻倍，通了就从头算。
+  const retryRound = useRef(0);
+  useEffect(() => {
+    if (state.cond !== "off") retryRound.current = 0;
+  }, [state.cond]);
   useEffect(() => {
     if (state.cond !== "off" || retrying) return;
-    const timer = setTimeout(() => void retry(), RETRY_MS);
+    const delay = Math.min(RETRY_MS * 2 ** retryRound.current, RETRY_MAX_MS);
+    const timer = setTimeout(() => {
+      // 窗口藏起来了没人在看：先不试，回到窗口时下面那个监听会马上试。
+      if (document.visibilityState === "hidden") return;
+      retryRound.current += 1;
+      void retry({ noRetry: true });
+    }, delay);
     return () => clearTimeout(timer);
-  }, [retry, retrying, state.cond]);
-  // 网络一恢复、或者人一回到窗口，马上再试，不干等那二十秒。
+  }, [retry, retried, retrying, state.cond]);
+  // 网络一恢复、或者人一回到窗口，马上再试，不干等定时器。
   const down = useRef({ retry, idle: false });
   down.current = { retry, idle: state.cond === "off" && !retrying };
   useEffect(() => {
     const now = () => {
+      if (document.visibilityState === "hidden") return;
       if (down.current.idle) void down.current.retry();
     };
     window.addEventListener("online", now);
     window.addEventListener("focus", now);
+    document.addEventListener("visibilitychange", now);
     return () => {
       window.removeEventListener("online", now);
       window.removeEventListener("focus", now);
+      document.removeEventListener("visibilitychange", now);
     };
   }, []);
 
@@ -603,11 +631,11 @@ export function App() {
           onLedger={() => {
             sound.whoosh();
             show({ type: "panel", panel: "ledger" });
-            // 打开账本就去读一次最新的，不拿旧数给人看。
+            // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
             if (!signedIn) return;
             const run = ++ledgerRead.current;
             setLedgerReading(true);
-            void Promise.resolve(refresh())
+            void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
               .catch(() => undefined)
               .finally(() => {
                 if (ledgerRead.current === run) setLedgerReading(false);
