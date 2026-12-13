@@ -283,12 +283,15 @@ fn ensure_desktop_conversation_detail_mode(
 
 const OPENAI_FALLBACK_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-fn is_openai_reasoning_family(model: &str) -> bool {
+fn uses_openai_effort_fallback(model: &str) -> bool {
     let bare = model
         .rsplit('/')
         .next()
         .unwrap_or(model)
         .to_ascii_lowercase();
+    if bare.split('-').any(|part| part == "pro") {
+        return false;
+    }
     matches!(bare.as_bytes(), [b'o', b'0'..=b'9', ..])
         || bare
             .strip_prefix("gpt-")
@@ -327,7 +330,7 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
             .iter()
             .map(|effort| effort_entry(effort))
             .collect(),
-        None if is_openai_reasoning_family(model) => OPENAI_FALLBACK_EFFORTS
+        None if uses_openai_effort_fallback(model) => OPENAI_FALLBACK_EFFORTS
             .into_iter()
             .map(effort_entry)
             .collect(),
@@ -894,6 +897,10 @@ mod tests {
                 &["low", "medium", "high", "xhigh", "max"],
             ),
             ("o99-future", &["low", "medium", "high", "xhigh", "max"]),
+            ("gpt-99-preview", &["low", "medium", "high", "xhigh", "max"]),
+            ("gpt-5-pro", &[]),
+            ("openai/GPT-5-PRO-2025-10-06", &[]),
+            ("o3-pro", &[]),
             ("gpt-5.4-mini", &["low", "medium", "high", "xhigh"]),
             ("gpt-image-future", &[]),
             ("gpt-4-future", &[]),
