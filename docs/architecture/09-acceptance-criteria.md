@@ -94,7 +94,7 @@ pnpm build:renderer && sha256sum dist/assets/*.css       # 前缀 da61b109…，
 | M10 | 12 / 8 | 0 / 0：golden 共 46 条，34 条 active，12 条 exempted 且都写了理由；mockIpc 缺 stub 0 | `cargo test --lib ipc_contract`、`pnpm exec vitest run src/dev/ipcContract.test.ts` |
 | M12 | 1 | 0 | D4 修复和 `device_scope_at` 的测试；真实 `~/.yeschoy/device-id` 未被改动 |
 | M13 | D1–D12 | D1–D8、D11、D12 已修（D1 于 P3 之后关闭，见 03 · D1 的处理行）；D9 代码已改、待真机验证（P5 之后）；D10 传输层已修（net_route、拒重定向、主机核对、哈希等值），内容签名待 10 决定 | 07 · 7.1 状态列 |
-| M14 | > 15 | `AGENTS.md` §13「文档与代码不一致」原有 8 条，其中 4 条文档类已修。剩下 4 条是代码或仓库卫生问题（`download/yeschoyDownload.ts`、两个疑似废弃的脚本、`tests/work_packages/`、未使用的依赖），改文档解决不了，仍留在 §13 | 逐条对照 |
+| M14 | > 15 | `AGENTS.md` §13「文档与代码不一致」原有 8 条，其中 4 条文档类已修。剩下 4 条是代码或仓库卫生问题（`download/yeschoyDownload.ts`、两个疑似废弃的脚本、`tests/work_packages/`、未使用的依赖）。P8 删了后两条的对象（`tests/work_packages/` 整个目录、5 个未用的 JS 依赖加 `@tailwindcss/oxide` 构建许可），§13 只剩前两条 | 逐条对照 |
 | M15 | 记录于 P0 | 基线：`cb453d2` 的 CI 运行共 4 分 42 秒，其中 Windows 原生 4 分 32 秒、macOS 原生 3 分 01 秒、前端 51 秒。同一天 main 上另两次运行：Windows 5 分 03 秒～7 分 47 秒，macOS 2 分 06 秒～3 分 02 秒。P0 之后的时长要推送后才能测 | `gh run view <id> --json jobs` |
 
 同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 994 个测试通过、4 个声明过的忽略；`pnpm typecheck` 通过；`pnpm test:unit` 59 个测试文件、682 个测试通过；`scripts/ci` 13 个、`deploy/yeschoy-app` 10 个 Python 单测通过；T8 安全回归脚本通过。

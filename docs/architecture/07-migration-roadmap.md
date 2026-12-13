@@ -135,7 +135,7 @@
 ## 7.9 P8 持续治理（不结束）
 
 - 季度文档巡检（M14 保持 0 已知过期项）；决策变化写 ADR，被取代的 ADR 标状态。
-- S11 清单逐项消化：死代码（`request_diagnostics`；`configuration/preview.ts` 已在 PR-7.2b 删除）、未用依赖（`sonner`、四个 Tauri 插件）、official/partner 代码处置（Q4）。README 应用表已有 ZCode、Cursor++，这一项已清。
+- S11 清单逐项消化：死代码（`request_diagnostics`；`configuration/preview.ts` 已在 PR-7.2b 删除）、~~未用依赖（`sonner`、四个 Tauri JS 插件、`@tailwindcss/oxide` 的构建许可）~~ 已删：`src` 里没有任何 import，Rust 端 dialog/log/process 插件本来就没注册，`plugin-updater` 的 JS 包没人用（更新走自己的 IPC，Rust 侧的 `tauri-plugin-updater` 不动）；`pnpm install --frozen-lockfile`、typecheck、`test:unit` 723 个、`build:renderer` 都过，锁文件只少了这几个包。official/partner 代码处置（Q4）仍待维护者。README 应用表已有 ZCode、Cursor++，这一项已清。
 - 发布门禁补 clippy 与 Rust 测试（`release.yml` gate 步骤，小成本，见 Q9）。
 - Rust 1.94/1.95 双版本统一评估（跟进上游 MSRV 与交叉编译矩阵）。
 - `tools/station-connect-mock` 接进 nightly（Q6）或明确废弃。

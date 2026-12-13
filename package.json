@@ -45,14 +45,9 @@
   "dependencies": {
     "@tanstack/react-query": "^5.90.3",
     "@tauri-apps/api": "2.10.1",
-    "@tauri-apps/plugin-dialog": "^2.4.0",
-    "@tauri-apps/plugin-log": "2.8.0",
-    "@tauri-apps/plugin-process": "^2.0.0",
-    "@tauri-apps/plugin-updater": "^2.0.0",
     "i18next": "^25.5.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "react-i18next": "^16.0.0",
-    "sonner": "^2.0.7"
+    "react-i18next": "^16.0.0"
   }
 }

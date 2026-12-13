@@ -460,7 +460,6 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 - `download/yeschoyDownload.ts`：仍然走 ergou 和 official/partner，不支持 Linux。线上站点不用它，`public/` 直接链接 `/dl/*` 和 `/api/latest`。
 - 疑似已废弃、没有任何地方引用的脚本：`scripts/rewrite-updater-manifest.mjs`、`scripts/generate-download-manifest.mjs`。
-- `pnpm-workspace.yaml` 里的 `@tailwindcss/oxide`、`package.json` 里的 `sonner`，以及 `@tauri-apps/plugin-dialog`/`plugin-log`/`plugin-process`，都没有在 Rust 端注册或在代码中使用。
 
 容易出错的地方：
 

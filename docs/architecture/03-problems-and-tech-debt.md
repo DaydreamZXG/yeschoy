@@ -192,7 +192,7 @@
   - 改品牌名约要动 30 个文件。
   - 社区版仍保留 official/partner 渠道的代码。
   - CODEOWNERS 只有一人；`tools/station-connect-mock` 不在 CI 里。
-  - 有未使用的 JS 依赖：`sonner`、`@tauri-apps/plugin-dialog`、`plugin-log`、`plugin-process`、`plugin-updater`。
+  - ~~有未使用的 JS 依赖~~（P8 已删）：`sonner`、`@tauri-apps/plugin-dialog`、`plugin-log`、`plugin-process`、`plugin-updater`，以及 `pnpm-workspace.yaml` 里 `onlyBuiltDependencies` 的 `@tailwindcss/oxide`（仓库没有 Tailwind）。
   - `tsconfig` 排除了 `connect/` 和 `download/`，这两个目录不做类型检查。
 - **影响。** 新人和 AI 代理只能靠通读代码来建立认识，而且容易被过期文档误导。
 
