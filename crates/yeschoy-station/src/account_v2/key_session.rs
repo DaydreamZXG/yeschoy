@@ -44,7 +44,7 @@ fn line_id_for_origin(origin: &str) -> String {
 }
 
 /// 接入流程问：这条线路该用哪种凭据。
-pub(crate) enum KeyAccess {
+pub enum KeyAccess {
     /// 不是粘贴密钥的线路，走原来的账户路径。
     NotKeyLine,
     /// 是密钥线路，但钥匙串里没有它的密钥（没连过，或已经换了站点）。
@@ -55,7 +55,7 @@ pub(crate) enum KeyAccess {
     },
 }
 
-pub(crate) fn access(line_id: &str) -> Result<KeyAccess, ()> {
+pub fn access(line_id: &str) -> Result<KeyAccess, ()> {
     let Some(origin) = origin_from_line_id(line_id) else {
         return Ok(KeyAccess::NotKeyLine);
     };
@@ -245,7 +245,7 @@ impl std::fmt::Debug for KeyConnectRequest {
 }
 
 /// 用粘贴的站点网址和密钥连接。先真的问站点一次，站点认这把密钥才保存。
-pub(crate) async fn account_key_connect(
+pub async fn account_key_connect(
     state: &AccountV2State,
     request: KeyConnectRequest,
 ) -> Result<AccountProjection, String> {
@@ -326,7 +326,7 @@ mod tests {
 
     fn fixture(name: &str) -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../contracts/fixtures/account")
+            .join("../../contracts/fixtures/account")
             .join(name);
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }

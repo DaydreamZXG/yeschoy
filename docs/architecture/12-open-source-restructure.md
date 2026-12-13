@@ -459,6 +459,22 @@ R2 之后实测（同一台机器，增量）：
 
 R3 之后：`run-rust-tests.py` 1030 个通过（多出的是 `events` 的测试）、4 个按名单跳过；`pnpm test:unit` 731 个用例；模块分层检查 64 个模块、0 违规。
 
+### R4 实施记录
+
+抽出了 `yeschoy-station`（`account_finance`、`account_v2`（含 `app_token`、`neutral`、`key_session`）、`connectivity`、`connectivity_core`、`oauth_pkce`、`probe_marks`、`request_diagnostics`、`station_connect`、`station_connect_exchange`、`station_connect_loopback`、`station_probe`、`station_trust`、`upstream_auth`）和 `yeschoy-credentials`（`tool_credentials`）。`account_key_session.rs` 的 `#[path]` 挂载没了，文件就是 `account_v2/key_session.rs`。分层检查的 `EXCEPTIONS` 清空。
+
+和设计不一样、或者设计没写到的地方：
+
+- **`UpstreamAuth` 的实现在应用壳，不在站点层。** trait 定义在 `local_bridge::upstream`（R5 随桥进 `yeschoy-bridges`）。站点层要实现它就得依赖桥，所以由应用壳的 `station_upstream.rs` 用站点层的 `upstream_auth::{attach, is_reserved}` 实现，`run()` 在建 Tauri 应用之前装进一个 `OnceLock`（`the_device_credential_is_installed_before_any_bridge_can_start` 守着顺序）。没装时请求原样发出、不保留任何头，只有测试会走到。桥的测试改用 `upstream::test_support` 里的假站点；站点那一侧补了 `an_issued_credential_goes_only_to_its_station_and_reserves_its_header`，替代原来桥测试顺带覆盖的真实现。
+- **站点层自带 build.rs。** 站点代码发给站点的 `clientVersion` 和 User-Agent 原来用 `CARGO_PKG_VERSION`，搬进 crate 会变成 `0.0.0`。build.rs 从应用壳的 Cargo.toml 读版本（发布门禁只核对那一处，版本仍只写一次），导出 `YESCHOY_CLIENT_VERSION`；`ipc_contract.rs` 的 `the_station_reports_the_apps_own_version` 核对两边相等。授权页来源 `YESCHOY_AUTHORIZATION_PAGE_ORIGIN` 也由它导出，环境变量、默认值、白名单和应用壳的 build.rs 一样。
+- **站点层也有 `test-support` feature。** `app_token::read_stored` 原来靠 `cfg(test)` 换成不读钥匙串的替身；应用壳的测试编译站点 crate 时 `cfg(test)` 不成立，所以改成 `any(test, feature = "test-support")`，只在应用壳的 `[dev-dependencies]` 打开，发布构建打开会 `compile_error!`。`cargo tree -e normal,features` 确认正常构建不带它。
+- **`ru042_cancelled_setup_restores_real_files_and_secret_before_runtime_shutdown` 不再用 `FileTransaction`。** 凭据 crate 不能依赖适配器层；这个测试要看的是「关闭协调等到文件和密钥都还原完才停转发」，文件那一半改成直接读写一个临时文件。`FileTransaction` 的回滚有它自己的测试。
+- **pub 面按编译器报错放开。** 应用壳用到的条目逐个从 `pub(crate)` 改成 `pub`（用脚本读 `cargo check` 的 JSON 改定义处），没用到的保持原样。站点 crate 加了 `#![allow(clippy::result_unit_err)]`：项目用 `Result<_, ()>` 丢掉错误细节，导出之后 clippy 会要求换错误类型，这一步不改写法。
+- **应用壳只给用得到的模块取别名。** `oauth_pkce`、`account_finance`、`station_connect_exchange`、`origin_rules` 应用壳不用，就不取。分层检查改成从 `crates/*/src/lib.rs` 的 `pub mod` 认模块（`crate_modules`），并核对每个模块所在的 crate 和 `LAYERS` 里的层一致。站点层内的 4 模块环整体进了 crate，不再逐行扫描，从 `INTRA_LAYER_CYCLES` 删掉。
+- **几个依赖提到 workspace。** `axum`、`getrandom`、`semver`、`toml_edit`、`uuid` 改成 `[workspace.dependencies]`，写法和原来完全一样；`Cargo.lock` 只多了两个本地包。
+
+R4 之后：`run-rust-tests.py` 1033 个通过（多的 3 个见上）、4 个按名单跳过，7 个测试二进制（应用壳 810+4、站点 121、catalog 42、platform 35、凭据 13、net 7、registry 5）。
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

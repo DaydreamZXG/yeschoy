@@ -48,7 +48,7 @@ pub struct StationConnectLoopbackBeginResult {
     reason_code: String,
 }
 
-pub(crate) async fn station_loopback_capabilities_read(
+pub async fn station_loopback_capabilities_read(
     line_id: String,
 ) -> Result<StationConnectLoopbackCapabilities, String> {
     let (available, reason) = loopback_capabilities(&line_id).await;
@@ -59,13 +59,13 @@ pub(crate) async fn station_loopback_capabilities_read(
 }
 
 /// 浏览器已经打开、等回调的那一段。调用方把它放进后台任务里跑。
-pub(crate) struct LoopbackFlow {
+pub struct LoopbackFlow {
     line_id: String,
     origin: String,
 }
 
 impl LoopbackFlow {
-    pub(crate) async fn run(
+    pub async fn run(
         self,
         events: &dyn EventSink,
         loopback: &StationConnectLoopbackState,
@@ -76,7 +76,7 @@ impl LoopbackFlow {
 }
 
 /// 准备回调、打开浏览器。开始了就连同要在后台跑的 [`LoopbackFlow`] 一起返回。
-pub(crate) async fn station_loopback_oauth_begin(
+pub async fn station_loopback_oauth_begin(
     loopback_state: &StationConnectLoopbackState,
     line_id: String,
 ) -> Result<(StationConnectLoopbackBeginResult, Option<LoopbackFlow>), String> {
@@ -135,9 +135,7 @@ pub(crate) async fn station_loopback_oauth_begin(
     ))
 }
 
-pub(crate) fn station_loopback_oauth_cancel(
-    state: &StationConnectLoopbackState,
-) -> Result<(), String> {
+pub fn station_loopback_oauth_cancel(state: &StationConnectLoopbackState) -> Result<(), String> {
     cancel_active_loopback(state).map_err(|code| code.to_owned())
 }
 async fn loopback_capabilities(line_id: &str) -> (bool, &'static str) {

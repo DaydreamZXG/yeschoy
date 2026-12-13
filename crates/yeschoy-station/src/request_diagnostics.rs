@@ -26,7 +26,7 @@ pub(crate) enum RequestOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RequestObservation {
+pub struct RequestObservation {
     pub(crate) model_id: String,
     pub(crate) billing_group: String,
     pub(crate) line_id: String,
@@ -40,11 +40,11 @@ fn observations() -> &'static Mutex<HashMap<String, RequestObservation>> {
     OBSERVATIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(crate) fn latest(tool: &str) -> Option<RequestObservation> {
+pub fn latest(tool: &str) -> Option<RequestObservation> {
     observations().lock().ok()?.get(tool).cloned()
 }
 
-pub(crate) fn clear(tool: &str) {
+pub fn clear(tool: &str) {
     if let Ok(mut values) = observations().lock() {
         values.remove(tool);
     }

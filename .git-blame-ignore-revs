@@ -7,3 +7,6 @@
 
 # chore(layout): 搬文件：注册表、平台、网络、型号目录各成一个 crate（R2，纯 git mv）
 9e8210a5b1aec822b642e9665669531c30c590ff
+
+# chore(layout): 搬文件：站点、凭据各成一个 crate（R4，纯 git mv）
+20f31dc4acecf89f7ccf90d8092c014e5f9db432

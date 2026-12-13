@@ -12,12 +12,12 @@ use reqwest::RequestBuilder;
 /// 给发往 `url` 的请求贴上站点签发的设备凭据（`url` 在签发它的站点上才贴）。
 ///
 /// 要在应用自己的头拷完**之后**调：它会顶掉请求里已有的同名头，站点永远只会看到一个值。
-pub(crate) fn attach(request: RequestBuilder, url: &str) -> RequestBuilder {
+pub fn attach(request: RequestBuilder, url: &str) -> RequestBuilder {
     crate::account_v2::app_token::attach(request, url)
 }
 
 /// 只有本客户端能设的头。应用自己带来的同名头一律丢掉，别过桥。
-pub(crate) fn is_reserved(name: &str) -> bool {
+pub fn is_reserved(name: &str) -> bool {
     crate::account_v2::app_token::is_reserved(name)
 }
 

@@ -9,34 +9,34 @@ const SERVICE: &str = "com.yeschoy.desktop.tool-credential.v2";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ToolCredential {
-    pub(crate) api_key: String,
-    pub(crate) origin: String,
-    pub(crate) model_id: String,
+pub struct ToolCredential {
+    pub api_key: String,
+    pub origin: String,
+    pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) local_gateway_token: Option<String>,
+    pub local_gateway_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) codex_transport: Option<String>,
+    pub codex_transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) claude_transport: Option<String>,
+    pub claude_transport: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) models: Vec<ToolModelRoute>,
+    pub models: Vec<ToolModelRoute>,
     /// The key is one the user pasted, not one this app minted on the
     /// station. Disconnecting must leave it alone: it is theirs, other things
     /// may be using it, and there is no account session to revoke it with.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) pasted_key: bool,
+    pub pasted_key: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ToolModelRoute {
-    pub(crate) model_id: String,
-    pub(crate) billing_group: String,
-    pub(crate) api_key: String,
-    pub(crate) origin: String,
-    pub(crate) claude_transport: Option<String>,
-    pub(crate) codex_transport: Option<String>,
+pub struct ToolModelRoute {
+    pub model_id: String,
+    pub billing_group: String,
+    pub api_key: String,
+    pub origin: String,
+    pub claude_transport: Option<String>,
+    pub codex_transport: Option<String>,
 }
 
 /// Codex 这份接入怎么走：直连站点的 Responses 接口，还是过本地桥转成 Chat。
@@ -44,7 +44,7 @@ pub(crate) struct ToolModelRoute {
 /// 读的、校验凭据的都用这个枚举，不各写一份字符串：对不上的症状是「探测明明判了
 /// 走桥，桥却一直直连」，而且是静默的。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CodexTransport {
+pub enum CodexTransport {
     DirectResponses,
     ChatBridge,
 }
@@ -52,7 +52,7 @@ pub(crate) enum CodexTransport {
 impl CodexTransport {
     const ALL: [Self; 2] = [Self::DirectResponses, Self::ChatBridge];
 
-    pub(crate) fn credential_value(self) -> &'static str {
+    pub fn credential_value(self) -> &'static str {
         match self {
             Self::DirectResponses => "direct_responses",
             Self::ChatBridge => "chat_bridge",
@@ -70,17 +70,17 @@ impl std::fmt::Debug for ToolCredential {
 }
 
 impl ToolCredential {
-    pub(crate) fn has_model_set(&self) -> bool {
+    pub fn has_model_set(&self) -> bool {
         !self.models.is_empty()
     }
-    pub(crate) fn model_ids(&self) -> Vec<String> {
+    pub fn model_ids(&self) -> Vec<String> {
         if self.models.is_empty() {
             vec![self.model_id.clone()]
         } else {
             self.models.iter().map(|r| r.model_id.clone()).collect()
         }
     }
-    pub(crate) fn resolve_model(&self, requested: &str) -> Result<Self, CredentialFailure> {
+    pub fn resolve_model(&self, requested: &str) -> Result<Self, CredentialFailure> {
         if self.models.is_empty() {
             return (requested == self.model_id)
                 .then(|| self.clone())
@@ -106,7 +106,7 @@ impl ToolCredential {
     /// Claude Desktop uses a dedicated local capability token; other tools use
     /// their scoped relay key. Claude Code's new gateway helper is separate so
     /// old direct receipts retain this contract.
-    pub(crate) fn client_token(&self, tool: &str) -> &str {
+    pub fn client_token(&self, tool: &str) -> &str {
         if tool == "claude_desktop" {
             self.local_gateway_token.as_deref().unwrap_or("")
         } else {
@@ -115,13 +115,13 @@ impl ToolCredential {
     }
 
     /// The scoped per-tool key issued by the relay.
-    pub(crate) fn upstream_key(&self) -> &str {
+    pub fn upstream_key(&self) -> &str {
         &self.api_key
     }
 }
 
 #[derive(Debug)]
-pub(crate) enum CredentialFailure {
+pub enum CredentialFailure {
     Unavailable,
     Missing,
     Invalid,
@@ -385,7 +385,7 @@ fn publish_payload(
     Ok(())
 }
 
-pub(crate) fn load(tool_id: &str) -> Result<ToolCredential, CredentialFailure> {
+pub fn load(tool_id: &str) -> Result<ToolCredential, CredentialFailure> {
     let payload = logical_payload(&OsSecrets, tool_id)?.ok_or(CredentialFailure::Missing)?;
     let record: ToolCredential =
         serde_json::from_str(&payload).map_err(|_| CredentialFailure::Invalid)?;
@@ -394,11 +394,11 @@ pub(crate) fn load(tool_id: &str) -> Result<ToolCredential, CredentialFailure> {
         .ok_or(CredentialFailure::Invalid)
 }
 
-pub(crate) fn snapshot(tool_id: &str) -> Result<Option<String>, CredentialFailure> {
+pub fn snapshot(tool_id: &str) -> Result<Option<String>, CredentialFailure> {
     logical_payload(&OsSecrets, tool_id)
 }
 
-pub(crate) fn store(tool_id: &str, record: &ToolCredential) -> Result<(), CredentialFailure> {
+pub fn store(tool_id: &str, record: &ToolCredential) -> Result<(), CredentialFailure> {
     if !record_is_valid(tool_id, record) {
         return Err(CredentialFailure::Invalid);
     }
@@ -406,7 +406,7 @@ pub(crate) fn store(tool_id: &str, record: &ToolCredential) -> Result<(), Creden
     publish_payload(&OsSecrets, tool_id, Some(&payload))
 }
 
-pub(crate) fn restore(tool_id: &str, before: Option<&str>) -> Result<(), CredentialFailure> {
+pub fn restore(tool_id: &str, before: Option<&str>) -> Result<(), CredentialFailure> {
     if let Some(value) = before {
         let record: ToolCredential =
             serde_json::from_str(value).map_err(|_| CredentialFailure::Invalid)?;
@@ -417,7 +417,7 @@ pub(crate) fn restore(tool_id: &str, before: Option<&str>) -> Result<(), Credent
     publish_payload(&OsSecrets, tool_id, before)
 }
 
-pub(crate) fn executable_path() -> Result<String, CredentialFailure> {
+pub fn executable_path() -> Result<String, CredentialFailure> {
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|_| CredentialFailure::Unavailable)?;
@@ -431,7 +431,7 @@ pub(crate) fn executable_path() -> Result<String, CredentialFailure> {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn shell_quote(value: &str) -> String {
+pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
@@ -451,7 +451,7 @@ pub(crate) fn shell_quote(value: &str) -> String {
     format!("\"{value}\"")
 }
 
-pub(crate) fn shell_helper_command(tool_id: &str) -> Result<String, CredentialFailure> {
+pub fn shell_helper_command(tool_id: &str) -> Result<String, CredentialFailure> {
     if !helper_serves(tool_id) {
         return Err(CredentialFailure::Invalid);
     }
@@ -462,7 +462,7 @@ pub(crate) fn shell_helper_command(tool_id: &str) -> Result<String, CredentialFa
     Ok(format!("{executable} credential-helper {tool_id}"))
 }
 
-pub(crate) fn shell_gateway_helper_command(tool_id: &str) -> Result<String, CredentialFailure> {
+pub fn shell_gateway_helper_command(tool_id: &str) -> Result<String, CredentialFailure> {
     if tool_id != "claude_code" {
         return Err(CredentialFailure::Invalid);
     }
@@ -720,7 +720,6 @@ mod tests {
     #[tokio::test]
     async fn ru042_cancelled_setup_restores_real_files_and_secret_before_runtime_shutdown() {
         use crate::shutdown_coordinator::{DrainOutcome, ShutdownCoordinator};
-        use crate::tool_adapters::common;
         use std::sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
@@ -734,18 +733,26 @@ mod tests {
                 flag.store(true, Ordering::SeqCst);
             })
             .unwrap();
-        let home = common::temporary_working_directory("ru042-safe-cleanup").unwrap();
+        // 写配置的事务在适配器层（FileTransaction，有自己的回滚测试）；这里只要一份
+        // 「改过、要改回去」的真文件，看关闭协调会不会抢在还原之前停掉转发。
+        let home = std::env::temp_dir().join(format!(
+            "yeschoy-ru042-safe-cleanup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&home).unwrap();
         let path = home.join("settings.json");
-        std::fs::write(&path, b"{\"theme\":\"original\"}").unwrap();
-        let mut files =
-            common::FileTransaction::stage(path.clone(), b"{\"theme\":\"changed\"}".to_vec())
-                .unwrap();
+        let original = b"{\"theme\":\"original\"}";
+        std::fs::write(&path, original).unwrap();
         let secrets = FixtureStore::default();
         let before = serde_json::json!({"fixture":"old".repeat(2000)}).to_string();
         let after = serde_json::json!({"fixture":"new".repeat(2000)}).to_string();
         publish_payload(&secrets, "pi", Some(&before)).unwrap();
         publish_payload(&secrets, "pi", Some(&after)).unwrap();
-        files.commit().unwrap();
+        std::fs::write(&path, b"{\"theme\":\"changed\"}").unwrap();
         coordinator.request_shutdown();
         assert!(permit
             .cancel_safe(std::future::pending::<()>())
@@ -757,7 +764,7 @@ mod tests {
                 .await,
             DrainOutcome::FinishingOperation
         );
-        files.rollback().unwrap();
+        std::fs::write(&path, original).unwrap();
         publish_payload(&secrets, "pi", Some(&before)).unwrap();
         assert!(!stopped.load(Ordering::SeqCst));
         drop(permit);

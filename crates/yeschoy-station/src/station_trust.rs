@@ -45,7 +45,7 @@ fn state() -> &'static Mutex<State> {
 }
 
 /// 启动时载入持久化列表。文件损坏时当作空列表（只会多问一次，不会放宽）。
-pub(crate) fn initialize(data_dir: Option<PathBuf>) {
+pub fn initialize(data_dir: Option<PathBuf>) {
     let Ok(mut guard) = state().lock() else {
         return;
     };

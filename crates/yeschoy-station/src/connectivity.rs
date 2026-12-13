@@ -361,7 +361,7 @@ async fn check_line(line: LineSpec, session: &SessionProbe) -> ConnectivityLineR
     }
 }
 
-pub(crate) async fn diagnostics_connectivity_check(
+pub async fn diagnostics_connectivity_check(
     state: &AccountV2State,
     request: ConnectivityRequest,
 ) -> Result<ConnectivityResponse, String> {
@@ -447,7 +447,7 @@ mod tests {
         // The renderer consumes this same file. The expected wire spelling is
         // never re-created in TypeScript or in a second Rust projection type.
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../contracts/fixtures/connectivity-native.json"
+            "../../../contracts/fixtures/connectivity-native.json"
         ))
         .expect("shared native connectivity fixture is valid JSON");
 

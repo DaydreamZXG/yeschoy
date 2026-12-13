@@ -97,3 +97,10 @@ fn golden_entries_are_sorted_unique_and_explained() {
         }
     }
 }
+
+/// 站点看到的客户端版本（`clientVersion`、User-Agent）由站点层的 build.rs 从本
+/// crate 的 Cargo.toml 读出；两边必须是同一个数。
+#[test]
+fn the_station_reports_the_apps_own_version() {
+    assert_eq!(yeschoy_station::CLIENT_VERSION, env!("CARGO_PKG_VERSION"));
+}

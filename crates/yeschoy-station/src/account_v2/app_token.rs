@@ -68,7 +68,7 @@ fn origin_of(url: &str) -> Option<&str> {
 }
 
 /// `Err` when the credential store could not be read, which may pass.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 fn read_stored(origin: &str) -> Result<Option<Issued>, ()> {
     let payload =
         crate::legacy::read_secret(KEYRING_SERVICE, &keyring_account(origin)).map_err(|_| ())?;
@@ -77,8 +77,9 @@ fn read_stored(origin: &str) -> Result<Option<Issued>, ()> {
         .filter(|issued| issued.origin == origin))
 }
 
-// Tests never touch the OS credential store.
-#[cfg(test)]
+// Tests never touch the OS credential store, including the app shell's tests,
+// which build this crate with `test-support`.
+#[cfg(any(test, feature = "test-support"))]
 fn read_stored(_origin: &str) -> Result<Option<Issued>, ()> {
     Ok(None)
 }
@@ -253,7 +254,7 @@ pub(super) async fn ensure(origin: &str, paths: &NeutralPaths, access_token: &st
     let body = json!({
         "deviceId": device_id,
         "platform": crate::station_connect_exchange::connect_platform(),
-        "clientVersion": env!("CARGO_PKG_VERSION"),
+        "clientVersion": env!("YESCHOY_CLIENT_VERSION"),
     });
     let url = format!("{origin}{}", paths.app_tokens);
     let token = match send_json(Method::POST, &url, Some(access_token), Some(body)).await {

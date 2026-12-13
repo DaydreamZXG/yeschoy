@@ -71,7 +71,7 @@ pub(crate) enum StationConnectParseError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct StationConnectRequest {
+pub struct StationConnectRequest {
     /// Canonical HTTPS origin (`https://host`, lowercase host, no path/query).
     pub(crate) origin: String,
     pub(crate) code: String,
@@ -107,7 +107,7 @@ pub(crate) fn handle_connect_url(raw: &str) -> StationConnectHandleOutcome {
 /// 把收到的 `yeschoy://connect` 网址逐个处理。已信任的站点交给 `exchange` 去兑换
 /// 连接码（应用壳在后台任务里跑 [`run_station_connect_exchange`]）；第一次见到的
 /// 站点先暂存、发事件问用户。
-pub(crate) fn deliver_connect_urls<S: AsRef<str>>(
+pub fn deliver_connect_urls<S: AsRef<str>>(
     events: &dyn EventSink,
     urls: &[S],
     exchange: &dyn Fn(StationConnectRequest),
@@ -192,7 +192,7 @@ fn install_failure_reason_is_recoverable(reason: &str) -> bool {
     reason != "connect_auth_contract"
 }
 
-pub(crate) async fn run_station_connect_exchange(
+pub async fn run_station_connect_exchange(
     events: &dyn EventSink,
     state: &AccountV2State,
     request: StationConnectRequest,
@@ -330,7 +330,7 @@ pub(crate) async fn run_station_connect_exchange(
 }
 
 /// 界面就绪后会要一次：把冷启动时暂存、还没问过用户的站点重发一遍。
-pub(crate) fn resend_pending_confirmations(events: &dyn EventSink) {
+pub fn resend_pending_confirmations(events: &dyn EventSink) {
     for origin in crate::station_trust::pending_origins() {
         emit_station_connect_progress(
             events,
@@ -346,7 +346,7 @@ pub(crate) fn resend_pending_confirmations(events: &dyn EventSink) {
 }
 
 /// 用户在确认框里的选择：`accept=true` 记住该站点并继续兑换连接码。
-pub(crate) async fn station_origin_confirm(
+pub async fn station_origin_confirm(
     events: &dyn EventSink,
     state: &AccountV2State,
     origin: String,
@@ -379,11 +379,11 @@ pub(crate) async fn station_origin_confirm(
 }
 
 /// 记住一个用户亲手输入并确认过的站点（首页「输入站点地址」入口）。
-pub(crate) fn station_origin_trust(origin: String) -> Result<String, String> {
+pub fn station_origin_trust(origin: String) -> Result<String, String> {
     crate::station_trust::trust(&origin).map_err(str::to_owned)
 }
 
-pub(crate) fn station_connect_page_open(origin: String) -> Result<(), String> {
+pub fn station_connect_page_open(origin: String) -> Result<(), String> {
     let canonical = connect_origin_is_acceptable(&origin)
         .ok_or_else(|| "connect_origin_not_acceptable".to_string())?;
     if !crate::station_trust::is_trusted(&canonical) {

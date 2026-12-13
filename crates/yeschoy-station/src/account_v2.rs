@@ -22,7 +22,7 @@ use crate::account_finance::{
 use crate::connectivity_core::{request_id_is_valid, CONNECTIVITY_LINES};
 use crate::platform::open_system_browser;
 
-const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CLIENT_VERSION: &str = env!("YESCHOY_CLIENT_VERSION");
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// 开机检查账户不能拖住界面：整条 inspect（bootstrap→刷新→账户）最多等这么久。
@@ -48,8 +48,7 @@ const COMPILED_AUTHORIZATION_PAGE_ORIGIN: &str = env!("YESCHOY_AUTHORIZATION_PAG
 
 static HTTP_CLIENT: OnceLock<Result<Client, ()>> = OnceLock::new();
 
-#[path = "account_key_session.rs"]
-pub(crate) mod key_session;
+pub mod key_session;
 
 #[derive(Default)]
 pub struct AccountV2State {
@@ -162,9 +161,9 @@ pub struct ModelBilling {
 /// 发来的 JSON 也一样），所以只定义这一处。
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ModelBinding {
-    pub(crate) model_id: String,
-    pub(crate) billing_group: String,
+pub struct ModelBinding {
+    pub model_id: String,
+    pub billing_group: String,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -503,7 +502,7 @@ fn client() -> Result<&'static Client, ()> {
                 .referer(false)
                 .timeout(REQUEST_TIMEOUT)
                 .station_route(CONNECT_TIMEOUT)
-                .user_agent(concat!("YesChoyDesktop/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("YesChoyDesktop/", env!("YESCHOY_CLIENT_VERSION")))
                 .build()
                 .map_err(|_| ())
         })
@@ -972,7 +971,7 @@ fn forget_app_token(line_id: &str) {
 }
 
 /// 「彻底卸载」用：删掉保存的登录（连同这个站的应用令牌）。
-pub(crate) fn forget_stored_session() -> Result<(), ()> {
+pub fn forget_stored_session() -> Result<(), ()> {
     delete_stored_session()
 }
 
@@ -1081,16 +1080,16 @@ pub(crate) fn station_connect_projection_failure_reason(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NativeSessionFailure {
+pub enum NativeSessionFailure {
     SignedOut,
     ServerUnavailable,
     AccountChanged,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct NativeSessionEpoch(u64);
+pub struct NativeSessionEpoch(u64);
 
-pub(crate) fn native_session_epoch(
+pub fn native_session_epoch(
     state: &AccountV2State,
 ) -> Result<NativeSessionEpoch, NativeSessionFailure> {
     state
@@ -1100,7 +1099,7 @@ pub(crate) fn native_session_epoch(
         .map_err(|_| NativeSessionFailure::ServerUnavailable)
 }
 
-pub(crate) fn ensure_session_epoch(
+pub fn ensure_session_epoch(
     state: &AccountV2State,
     expected: NativeSessionEpoch,
 ) -> Result<(), NativeSessionFailure> {
@@ -1132,7 +1131,7 @@ fn session_serves_line(session_line_id: &str, line_id: &str) -> bool {
     session_line_id == line_id || (catalog(session_line_id) && catalog(line_id))
 }
 
-pub(crate) async fn native_session_access(
+pub async fn native_session_access(
     state: &AccountV2State,
     line_id: &str,
     epoch: NativeSessionEpoch,
@@ -1164,7 +1163,7 @@ pub(crate) async fn native_session_access(
     Ok((bootstrap.origin, access_token))
 }
 
-pub(crate) async fn native_account_json(
+pub async fn native_account_json(
     method: Method,
     url: &str,
     access_token: &str,
@@ -1241,7 +1240,7 @@ pub(crate) fn neutral_station_for(url: &str) -> Option<(String, NeutralPaths)> {
 
 /// 诊断层（PRD 6.7，批次 3 #2）复用的只读 HTTPS 客户端：
 /// https-only、无重定向，跟随系统代理，与账户请求同一套约束。
-pub(crate) fn shared_http_client() -> Result<&'static Client, ()> {
+pub fn shared_http_client() -> Result<&'static Client, ()> {
     client()
 }
 
@@ -1257,7 +1256,7 @@ pub struct AccountSessionSnapshot {
     stored_line_id: Option<String>,
 }
 
-pub(crate) fn account_session_read() -> AccountSessionSnapshot {
+pub fn account_session_read() -> AccountSessionSnapshot {
     let stored = load_stored_session().ok().flatten();
     AccountSessionSnapshot {
         has_stored_session: stored.is_some(),
@@ -1272,7 +1271,7 @@ const STATION_CONNECT_LINE_PREFIX: &str = "station_connect:";
 /// Maps a connect deep-link origin to the persisted `line_id`. Known YesChoy lines
 /// reuse the connectivity catalog; other HTTPS stations use a stable synthetic id
 /// until bootstrap-by-origin lands in a later task.
-pub(crate) fn line_id_for_station_connect_origin(origin: &str) -> String {
+pub fn line_id_for_station_connect_origin(origin: &str) -> String {
     crate::request_diagnostics::line_for_origin(origin)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{STATION_CONNECT_LINE_PREFIX}{origin}"))
@@ -1286,7 +1285,7 @@ pub(crate) fn station_connect_origin_from_line_id(line_id: &str) -> Option<&str>
 }
 
 /// 接入和安装都认的线路：官方两条、授权登录的站、粘贴密钥的站。
-pub(crate) fn activation_line_id_is_valid(line_id: &str) -> bool {
+pub fn activation_line_id_is_valid(line_id: &str) -> bool {
     matches!(line_id, "mainland_optimized" | "global_accelerated")
         || station_connect_origin_from_line_id(line_id).is_some_and(|origin| {
             crate::origin_rules::connect_origin_is_acceptable(origin).is_some()
@@ -2277,7 +2276,7 @@ async fn inspect_inner(
     account_data(request.request_id.clone(), &bootstrap, &access_token).await
 }
 
-pub(crate) async fn account_inspect(
+pub async fn account_inspect(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
@@ -2349,7 +2348,7 @@ fn device_name() -> Option<String> {
     sanitize_device_name(&raw)
 }
 
-pub(crate) async fn account_authorization_begin(
+pub async fn account_authorization_begin(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
@@ -2496,7 +2495,7 @@ pub(crate) async fn account_authorization_begin(
     ))
 }
 
-pub(crate) fn account_authorization_open(
+pub fn account_authorization_open(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
@@ -2569,7 +2568,7 @@ fn auth_error(value: &Value) -> (String, u64) {
     (code, retry)
 }
 
-pub(crate) async fn account_authorization_poll(
+pub async fn account_authorization_poll(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
@@ -2732,7 +2731,7 @@ pub(crate) async fn account_authorization_poll(
     }
 }
 
-pub(crate) fn account_authorization_cancel(
+pub fn account_authorization_cancel(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
@@ -2755,7 +2754,7 @@ pub(crate) fn account_authorization_cancel(
     ))
 }
 
-pub(crate) async fn account_logout(
+pub async fn account_logout(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
@@ -3011,7 +3010,7 @@ fn parse_notices(
 /// 服务端没宣告这个字段时返回 `available: false`，界面不显示入口 ——
 /// 客户端和服务端谁先发布都不会出错。读取失败同样只是没有公告，
 /// 绝不影响登录或接入。
-pub(crate) async fn account_announcements_read(
+pub async fn account_announcements_read(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AnnouncementsProjection, String> {
@@ -3101,7 +3100,7 @@ pub struct AnnouncementActionRequest {
 
 /// Follow a notice's button. The renderer names the notice; where it leads
 /// comes from the last read, so a page can never ask to open an arbitrary URL.
-pub(crate) async fn account_announcement_follow(
+pub async fn account_announcement_follow(
     state: &AccountV2State,
     request: AnnouncementActionRequest,
 ) -> Result<(), String> {
@@ -3132,7 +3131,7 @@ pub(crate) async fn account_announcement_follow(
     }
 }
 
-pub(crate) async fn account_wallet_open(
+pub async fn account_wallet_open(
     state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<(), String> {

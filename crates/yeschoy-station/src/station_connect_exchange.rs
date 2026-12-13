@@ -213,7 +213,7 @@ fn connect_exchange_request_body(code: &str) -> Value {
         "code": code,
         "deviceId": uuid::Uuid::new_v4().to_string(),
         "platform": connect_platform(),
-        "clientVersion": env!("CARGO_PKG_VERSION"),
+        "clientVersion": env!("YESCHOY_CLIENT_VERSION"),
     })
 }
 
@@ -303,7 +303,7 @@ fn build_exchange_client(https_only: bool) -> Result<Client, TransportFailure> {
         .referer(false)
         .timeout(REQUEST_TIMEOUT)
         .station_route(Duration::from_secs(6))
-        .user_agent(concat!("YesChoyDesktop/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("YesChoyDesktop/", env!("YESCHOY_CLIENT_VERSION")));
     if https_only {
         builder = builder.https_only(true);
     } else {

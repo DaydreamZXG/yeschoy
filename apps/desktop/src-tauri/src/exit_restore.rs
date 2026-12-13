@@ -258,7 +258,10 @@ mod tests {
                 "connection_recovery/follow.rs",
                 include_str!("connection_recovery/follow.rs"),
             ),
-            ("tool_credentials.rs", include_str!("tool_credentials.rs")),
+            (
+                "../../../../crates/yeschoy-credentials/src/tool_credentials.rs",
+                include_str!("../../../../crates/yeschoy-credentials/src/tool_credentials.rs"),
+            ),
             (
                 "../../../../crates/yeschoy-platform/src/shutdown_coordinator.rs",
                 include_str!("../../../../crates/yeschoy-platform/src/shutdown_coordinator.rs"),

@@ -49,7 +49,7 @@ fn client() -> Result<Client, ()> {
         .redirect(Policy::none())
         .timeout(TIMEOUT)
         .station_route(Duration::from_secs(2))
-        .user_agent(concat!("YesChoy-Desktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("YesChoy-Desktop/", env!("YESCHOY_CLIENT_VERSION")))
         .build()
         .map_err(|_| ())
 }
@@ -123,7 +123,7 @@ pub(crate) fn classify_status(value: &Value) -> Option<(&'static str, String, St
     ))
 }
 
-pub(crate) fn model_ids(value: &Value) -> Vec<String> {
+pub fn model_ids(value: &Value) -> Vec<String> {
     let mut ids: Vec<String> = value
         .get("data")
         .and_then(Value::as_array)
@@ -163,7 +163,7 @@ fn first_look(origin: &str) -> (String, bool) {
     }
 }
 
-pub(crate) async fn station_probe(request: StationProbeRequest) -> StationProbeResult {
+pub async fn station_probe(request: StationProbeRequest) -> StationProbeResult {
     let raw = request.origin.trim();
     // 小白常常直接粘贴带路径的网址（…/console/token）或不带协议，替他收拾好。
     let with_scheme = if raw.contains("://") {

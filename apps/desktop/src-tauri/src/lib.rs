@@ -13,14 +13,17 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 // 已经搬进独立 crate 的模块在这里取个同名的别名，crate 里其余代码照旧写
 // `crate::legacy::…`；后续阶段搬走调用方时再逐个换成直接引用。
 use yeschoy_catalog::{model_catalog, provider_presets, tool_model_profile};
+use yeschoy_credentials::tool_credentials;
 use yeschoy_net as net_route;
 use yeschoy_platform::{
-    events, legacy, logging, origin_rules, platform, shutdown_coordinator, storage, ui_language,
+    events, legacy, logging, platform, shutdown_coordinator, storage, ui_language,
 };
 use yeschoy_registry as tool_registry;
+use yeschoy_station::{
+    account_v2, connectivity, connectivity_core, probe_marks, request_diagnostics, station_connect,
+    station_connect_loopback, station_probe, station_trust, upstream_auth,
+};
 
-mod account_finance;
-mod account_v2;
 mod app_installation;
 mod app_update;
 mod claude_bridge;
@@ -31,13 +34,12 @@ mod codex_history_takeover;
 mod codex_responses_bridge;
 mod commands;
 mod connection_recovery;
-mod connectivity;
-mod connectivity_core;
 mod data_purge;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod deep_link;
 mod desktop_app_discovery;
 mod desktop_app_discovery_core;
+mod exit_restore;
 mod feedback;
 mod hermes_bridge;
 #[cfg(test)]
@@ -50,31 +52,18 @@ mod native_shell;
 mod open_connection;
 mod openclaw_bridge;
 mod opencode_bridge;
-mod probe_marks;
 mod provider;
 mod proxy;
-mod update_channel;
-// Client-first OAuth preparation. Deliberately dormant until the server and
-// local-bridge bearer/billing contract are deployed and integration-tested.
-mod exit_restore;
-mod oauth_pkce;
-mod request_diagnostics;
 mod shell_environment;
-mod station_connect;
-mod station_connect_exchange;
-mod station_connect_loopback;
-mod station_probe;
-mod station_trust;
 mod station_upstream;
 mod tauri_events;
 mod token_estimate;
 mod tool_activation;
 mod tool_adapters;
-mod tool_credentials;
 mod tool_discovery;
 mod tool_discovery_core;
 mod tool_selection_core;
-mod upstream_auth;
+mod update_channel;
 mod window_appearance;
 mod windows_cli_locations;
 

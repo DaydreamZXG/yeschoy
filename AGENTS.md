@@ -115,11 +115,11 @@ apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 
   src/proxy/             从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
   src/*_bridge.rs        本地转发（claude/codex_responses/opencode/cline/hermes/openclaw）；codex_bridge.rs 只剩常数时间比较 secure_equal（和一个旧网关地址常量）；claude_chat_bridge.rs 经 #[path] 挂成 claude_bridge::chat
   src/local_bridge.rs、local_bridge/  转发的共用骨架（监听、优雅停机、换凭据不打断在途请求）；pipeline.rs 是 Claude/Codex/OpenCode 三座桥共用的转发步骤（门禁、读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
-  src/upstream_auth.rs   桥给站点请求贴设备凭据的唯一入口（桥不许直接 import account_v2）
+  src/local_bridge/upstream.rs  桥给站点请求贴设备凭据的 UpstreamAuth trait；应用壳的 station_upstream.rs 用站点层的 upstream_auth 实现它，run() 一开始装上
   src/tool_activation.rs      「接入一个应用」的入口：命令、ACTIVATION_LOCK、start_runtime、handoff（生产代码不到一千行，其余是测试）。事务本体在 tool_activation/configure.rs；connections.rs 是连接列表和还原入口；models.rs 是型号检查与协议探测；tokens.rs 是站点令牌；tool_activation_key.rs 经 #[path] 挂成 pasted_key，是粘贴密钥的接入
   src/connection_recovery.rs  加密的原配置备份和还原记录；connection_recovery/merge.rs 是三方合并，follow.rs 是启动时跟着客户端位置和型号目录改配置。引擎不认识任何应用，应用专属的判断问 tool_adapters/recovery.rs
-  src/account_v2.rs            站点账户登录、会话、公告、钱包；account_v2/neutral.rs 读中立的 desktop-connect 站点，app_token.rs 是站点发给本设备的凭据；account_key_session.rs 经 #[path] 挂成 key_session，是粘贴密钥的会话
-  src/tool_credentials.rs      钥匙串凭据和 credential-helper CLI
+  crates/yeschoy-station/      站点层（R4 搬出）：account_v2.rs 是站点账户登录、会话、公告、钱包；account_v2/neutral.rs 读中立的 desktop-connect 站点，app_token.rs 是站点发给本设备的凭据，key_session.rs 是粘贴密钥的会话；另有 station_*、connectivity*、oauth_pkce、probe_marks、upstream_auth
+  crates/yeschoy-credentials/  tool_credentials.rs：钥匙串凭据和 credential-helper CLI（入口仍在 main.rs）
   src/app_installation/        下载安装 CLI 或桌面应用（SHA-256 校验）：cli、origins、download、catalog、cache、zip_package、platform 各管一块，测试在 tests.rs
   src/*_discovery*.rs          只读的本机应用检测；*_core.rs 是不做 I/O 的纯逻辑
   src/ipc_contract.rs          注册的命令和 contracts/ipc-commands.golden.json 对齐的测试
@@ -215,9 +215,9 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 写代码时记住几条：
 
 - 底层不许回头引用高层：`tool_registry` 谁也不引用；`platform`（日志、数据目录、关闭协调等）只引用注册表；站点层（账户、站点信任、连接）不引用任何接入、转发、还原代码。
-- 本地转发（`*_bridge`、`local_bridge`）不许碰站点层，只有一个例外：`upstream_auth`。凭据层（`tool_credentials`）也只有一个例外：`station_origin::connect_origin_is_acceptable`。
+- 本地转发（`*_bridge`、`local_bridge`）不许碰站点层，没有例外：贴设备凭据走注入的 `local_bridge::upstream::UpstreamAuth`。凭据层（`yeschoy-credentials`）只依赖注册表和平台层（站点地址规则在 `yeschoy_platform::origin_rules`）。`EXCEPTIONS` 是空的。
 - 越界引用、新模块没登记、登记的模块已不存在、出现名单之外的模块环，`check_module_boundaries.py` 都会失败。层内只允许它点名的两个环（tools 层和 station 层各一个），迁移期的 `KNOWN_VIOLATIONS` 现在是空的。
-- 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。三个 `#[path]` 挂载的文件（`account_key_session.rs`、`tool_activation_key.rs`、`claude_chat_bridge.rs`）算进挂载它们的模块。
+- 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。两个 `#[path]` 挂载的文件（`tool_activation_key.rs`、`claude_chat_bridge.rs`）算进挂载它们的模块。已经搬进 `crates/` 的模块不再逐行扫描，crate 之间的依赖读 `cargo metadata` 核对（`crate_problems`）。
 
 ---
 
@@ -318,14 +318,14 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - `only_the_bridges_reach_into_the_vendored_code` 规定只有 `codex_responses_bridge.rs` 和 `claude_chat_bridge.rs` 可以引用 `proxy::`。
   - 需要改行为时，在这两个桥接文件里包一层。`apps/desktop/src-tauri/src/provider.rs` 也必须和上游字段完全一致。
 - **模块分层**（`scripts/ci/check_module_boundaries.py`，见 4.4）：越界引用、新模块没登记、出现名单之外的模块环，都会失败。它由 `run-rust-tests.py` 最先调用，`ci.yml` 里没有单独的步骤；脚本自己的单测是 `scripts/ci/test_check_module_boundaries.py`。
-- **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查 14 个文件的源码：`exit_restore.rs`、`lib.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs` 及 `tool_activation/{configure,connections,models,tokens}.rs`、`connection_recovery.rs` 及 `connection_recovery/{merge,follow}.rs`、`tool_credentials.rs`、`shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 14 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
+- **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查 15 个文件的源码：`exit_restore.rs`、`lib.rs`、`commands/app.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs` 及 `tool_activation/{configure,connections,models,tokens}.rs`、`connection_recovery.rs` 及 `connection_recovery/{merge,follow}.rs`、`crates/yeschoy-credentials/src/tool_credentials.rs`、`crates/yeschoy-platform/src/shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 15 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
 - **`scripts/ci/run-rust-tests.py`**：
   - 一开头先跑 `scripts/ci/check_module_boundaries.py`，分层违规时不用等编译。
   - 要求 7 个点名测试必须存在。名单只写测试函数名，脚本按名字找到唯一的完整路径；名字缺失或重名都会失败，所以挪动测试模块不用改名单。
   - 被 `#[ignore]` 的测试集合必须**正好等于** `ALLOWED_IGNORED` 加 `PLATFORM_IGNORED`。
   - 单线程运行，不允许任何测试被过滤掉。
   - **新增 `#[ignore]` 会让 CI 变红**，除非同时把它加进脚本里的名单。
-- **`src/account/fixtures/`**：被 `account_key_session.rs` 的测试通过 `CARGO_MANIFEST_DIR` 读取。
+- **`contracts/fixtures/account/`**：被 `crates/yeschoy-station/src/account_v2/key_session.rs` 的测试通过 `CARGO_MANIFEST_DIR` 读取。
 - **已提交的构建产物**：
   - 改了 `connect/` 就要 `pnpm build:connect`，并一起提交 `public/connect.js`。它里面不能出现 `ergou`（`scripts/qa/station-connect-t8-security-regression.sh` 会检查）。
   - `download/` 同理，对应 `public/download.js`。

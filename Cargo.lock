@@ -6394,6 +6394,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "yeschoy-credentials"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "toml_edit 0.24.1+spec-1.1.0",
+ "yeschoy-platform",
+ "yeschoy-registry",
+]
+
+[[package]]
 name = "yeschoy-desktop"
 version = "0.5.8"
 dependencies = [
@@ -6441,9 +6455,11 @@ dependencies = [
  "windows-sys 0.61.2",
  "winreg 0.56.0",
  "yeschoy-catalog",
+ "yeschoy-credentials",
  "yeschoy-net",
  "yeschoy-platform",
  "yeschoy-registry",
+ "yeschoy-station",
  "zip 8.6.0",
 ]
 
@@ -6480,6 +6496,27 @@ name = "yeschoy-registry"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "yeschoy-station"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "log",
+ "reqwest 0.13.2",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+ "yeschoy-catalog",
+ "yeschoy-net",
+ "yeschoy-platform",
+ "yeschoy-registry",
 ]
 
 [[package]]

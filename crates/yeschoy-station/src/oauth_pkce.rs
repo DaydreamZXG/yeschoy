@@ -167,7 +167,7 @@ impl DeviceMetadata {
             || device_name
                 .as_deref()
                 .is_some_and(|value| !bounded_unicode_text(value, 80))
-            || !bounded_unicode_text(env!("CARGO_PKG_VERSION"), 64)
+            || !bounded_unicode_text(env!("YESCHOY_CLIENT_VERSION"), 64)
         {
             return Err(PkceFailure::InvalidDeviceMetadata);
         }
@@ -175,7 +175,7 @@ impl DeviceMetadata {
             device_id,
             device_name,
             platform: platform_name(),
-            client_version: env!("CARGO_PKG_VERSION"),
+            client_version: env!("YESCHOY_CLIENT_VERSION"),
         })
     }
 

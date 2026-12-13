@@ -53,7 +53,7 @@ fn state() -> &'static Mutex<State> {
     })
 }
 
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as u64)
@@ -61,7 +61,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 /// 启动时载入。文件坏了就当没有：最多是少标几笔，不影响别的。
-pub(crate) fn initialize(data_dir: Option<PathBuf>) {
+pub fn initialize(data_dir: Option<PathBuf>) {
     let Ok(mut guard) = state().lock() else {
         return;
     };
@@ -77,7 +77,7 @@ pub(crate) fn initialize(data_dir: Option<PathBuf>) {
 }
 
 /// 记下一次接入探了哪些型号。`from_ms`..`to_ms` 是这一批探测的起止。
-pub(crate) fn record(tool_id: &str, models: Vec<String>, from_ms: u64, to_ms: u64) {
+pub fn record(tool_id: &str, models: Vec<String>, from_ms: u64, to_ms: u64) {
     if models.is_empty() {
         return;
     }

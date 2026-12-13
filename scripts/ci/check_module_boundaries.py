@@ -157,6 +157,8 @@ CRATE_LAYERS = {
     "yeschoy-platform": "platform",
     "yeschoy-net": "net",
     "yeschoy-catalog": "catalog",
+    "yeschoy-station": "station",
+    "yeschoy-credentials": "credentials",
 }
 # 领域 crate 一律不许依赖的框架。
 FORBIDDEN_IN_CRATES = ("tauri",)
@@ -170,7 +172,6 @@ KNOWN_VIOLATIONS: frozenset[str] = frozenset()
 # 允许存在的层内模块环（每项是环里全部模块）。
 INTRA_LAYER_CYCLES = frozenset(
     {
-        frozenset({"account_v2", "station_connect", "station_connect_exchange", "station_trust"}),
         frozenset(
             {
                 "desktop_app_discovery",
@@ -361,12 +362,27 @@ def framework_lines(text: str) -> list[int]:
     return sorted({text.count("\n", 0, m.start()) + 1 for m in _FRAMEWORK.finditer(text)})
 
 
+def crate_modules(root: Path = ROOT) -> dict[str, str]:
+    """`crates/*` 的 lib.rs 里 `pub mod` 出来的模块：模块 -> crate 包名。
+
+    应用壳不一定给每个模块都取别名（用不到就不取），所以模块登记以 crate 自己的
+    清单为准。"""
+    found: dict[str, str] = {}
+    for lib in sorted((root / "crates").glob("*/src/lib.rs")):
+        package = lib.parent.parent.name
+        for name in re.findall(r"^\s*pub\s+mod\s+(\w+)\s*;", blank(lib.read_text(encoding="utf-8")), re.M):
+            found[name] = package
+    return found
+
+
 def collect(
     src: Path,
+    extra_modules: "set[str] | frozenset[str]" = frozenset(),
 ) -> tuple[dict[str, list[tuple[str, int, str]]], set[str], dict[str, list[str]]]:
     """每个顶层模块的生产代码引用：模块 -> [(文件, 行, 路径)]；以及每个模块写到
-    Tauri 的位置：模块 -> ["文件:行"]。"""
+    Tauri 的位置：模块 -> ["文件:行"]。`extra_modules` 是已经搬进 crate 的模块。"""
     modules, test_only = top_modules((src / "lib.rs").read_text(encoding="utf-8"))
+    modules |= set(extra_modules)
     files = {
         p.relative_to(src).as_posix(): p.read_text(encoding="utf-8")
         for p in sorted(src.rglob("*.rs"))
@@ -529,6 +545,12 @@ def crate_problems(metadata: dict, lib_rs: str) -> list[str]:
                 f"{module} is aliased from {package} ({CRATE_LAYERS[package]}) "
                 f"but LAYERS puts it in {owners.get(module)}"
             )
+    for module, package in sorted(crate_modules().items()):
+        if package in CRATE_LAYERS and owners.get(module) != CRATE_LAYERS[package]:
+            found.append(
+                f"{module} lives in {package} ({CRATE_LAYERS[package]}) "
+                f"but LAYERS puts it in {owners.get(module)}"
+            )
     members = set(metadata.get("workspace_members", []))
     seen = set()
     for package in metadata.get("packages", []):
@@ -581,7 +603,7 @@ def main(argv: list[str]) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     try:
-        report = analyse(*collect(SRC))
+        report = analyse(*collect(SRC, set(crate_modules())))
         errors = problems(report)
         errors += crate_problems(cargo_metadata(), (SRC / "lib.rs").read_text(encoding="utf-8"))
     except (BoundaryError, OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
