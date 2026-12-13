@@ -9,7 +9,7 @@ import {
 } from "react";
 import i18n from "i18next";
 import { useQuery } from "@tanstack/react-query";
-import { queryClient } from "../lib/query/queryClient";
+import { queryClient } from "../../platform/query/queryClient";
 import {
   ACTIVATION_TOOL_IDS,
   decodeModelBindings,
@@ -18,9 +18,9 @@ import {
 } from "./activation";
 import { isAccountLineId, type AccountLineId } from "../account/lineId";
 import { openConnection, type OpenResult } from "./launchApi";
-import { hasExactKeys, isRecord } from "../ipc/contract";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { hasExactKeys, isRecord } from "../../platform/ipc/contract";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 export const CONNECTION_INSPECTION_DEADLINE_MS = 15_000;
 export const CONNECTION_RESTORE_DEADLINE_MS = 60_000;

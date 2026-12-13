@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { decodeAccountProjection, quotaToUsd } from "./session";
-import keySession from "../../../../contracts/fixtures/account/keySessionProjection.json";
-import keySessionWithBalance from "../../../../contracts/fixtures/account/keySessionProjectionWithBalance.json";
+import keySession from "../../../../../contracts/fixtures/account/keySessionProjection.json";
+import keySessionWithBalance from "../../../../../contracts/fixtures/account/keySessionProjectionWithBalance.json";
 
 function signedIn(requestId = "account-test-1") {
   return {

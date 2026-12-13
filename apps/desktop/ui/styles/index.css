@@ -5,10 +5,10 @@
  * 前面的，不要调换，也不要把后面文件里的规则挪到前面去。
  * 短类名（不超过 3 个字符）是历史遗留，数量由 cssClassNames.test.ts 守着，只减不增。
  */
-@import "./styles/base.css";
-@import "./styles/home.css";
-@import "./styles/connect.css";
-@import "./styles/join.css";
-@import "./styles/ledger.css";
-@import "./styles/settings.css";
-@import "./styles/chrome.css";
+@import "./base.css";
+@import "./home.css";
+@import "./connect.css";
+@import "./join.css";
+@import "./ledger.css";
+@import "./settings.css";
+@import "./chrome.css";

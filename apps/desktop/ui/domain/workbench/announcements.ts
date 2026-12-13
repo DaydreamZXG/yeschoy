@@ -1,6 +1,6 @@
-import { isRecord } from "../ipc/contract";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { isRecord } from "../../platform/ipc/contract";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 /**
  * 公告读取。

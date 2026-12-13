@@ -4,10 +4,15 @@ import type {
   BillingGroup,
   PlanPricing,
 } from "../account/session";
-import { billingTiers } from "../configuration/billing";
-import type { ToolConnection } from "../configuration/connections";
+import { billingTiers } from "./billing";
+import type { ToolConnection } from "./connections";
 import { hasReviewedCapabilities } from "../model-profiles/profile";
-import type { RosterId } from "./roster";
+import type { RosterId } from "../roster/roster";
+import {
+  TOOL_BY_ID,
+  type ActivationToolId,
+  type ToolModelRoom,
+} from "./toolRegistry.generated";
 
 /**
  * 名片上的数：几折、哪个方案最省、每百万 tokens 多少钱。
@@ -69,10 +74,10 @@ export function savingOf(ratio: number | null | undefined): Saving | null {
 export function savingLabel(t: TFunction, saving: Saving | null): string {
   if (!saving) return "";
   if (saving.kind === "save")
-    return t("kaifan.card.save", { n: saving.percent });
+    return t("screens.card.save", { n: saving.percent });
   if (saving.kind === "over")
-    return t("kaifan.card.overPercent", { n: saving.percent });
-  return t(`kaifan.card.${saving.kind}`);
+    return t("screens.card.overPercent", { n: saving.percent });
+  return t(`screens.card.${saving.kind}`);
 }
 
 /** 这个型号在给定方案里最低的倍率；一个都不知道时是 null。 */
@@ -95,8 +100,8 @@ export function bestSavingLabel(
 ): string {
   const saving = savingOf(lowestRatio(groups));
   if (saving?.kind === "save")
-    return t("kaifan.card.saveUpTo", { n: saving.percent });
-  if (saving?.kind === "free") return t("kaifan.card.free");
+    return t("screens.card.saveUpTo", { n: saving.percent });
+  if (saving?.kind === "free") return t("screens.card.free");
   return "";
 }
 
@@ -398,35 +403,27 @@ export function joinModel(
   return pickedModel(who, ids, picks);
 }
 
-/**
- * 这几个应用自己连站点，不经过本机转发，带不上客户端专属价要的设备凭证：
- * 站点会按退路价扣，或者直接拒绝。所以专属价的方案不给它们用。
- */
-const DIRECT_APPS: readonly string[] = [
-  "pi",
-  "workbuddy",
-  "dsh_web",
-  "dsh_desktop",
-  "cursorpp",
-  "zcode",
-];
-
-/** 这个应用接这个型号时能用的方案。 */
-/**
- * 一个应用里能放几个型号：Cline、Hermes 一次只认一个；Pi 自己直连站点，只拿得到
- * 一把密钥，带上的型号只能跟默认那个同一个方案；别的都是每个型号各用各的方案。
- */
-export function modelRoom(app: string): "one" | "sameKey" | "many" {
-  if (app === "cline" || app === "hermes") return "one";
-  return app === "pi" ? "sameKey" : "many";
+function registryEntry(app: string) {
+  return TOOL_BY_ID[app as ActivationToolId];
 }
 
+/**
+ * 一个应用里能放几个型号：规则由注册表的 `modelRoom` 派生。
+ */
+export function modelRoom(app: string): ToolModelRoom {
+  return registryEntry(app)?.modelRoom ?? "many";
+}
+
+/**
+ * 这个应用接这个型号时能用的方案。直连站点、不经过本机转发的应用（`direct: true`）
+ * 带不上客户端专属价要的设备凭证，专属价方案不给它们用。
+ */
 export function plansForApp(
   app: string,
   model: AccountModel | undefined,
 ): BillingGroup[] {
   const groups = model?.billing?.groups ?? [];
-  return DIRECT_APPS.includes(app)
+  return registryEntry(app)?.direct
     ? groups.filter((group) => group.plan?.appOnly !== true)
     : groups;
 }

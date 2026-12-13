@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ROSTER, chibiOf } from "./roster";
-import { hostOf } from "./station";
-import { useTyped } from "./useTyped";
+import { ROSTER, chibiOf } from "../../domain/roster/roster";
+import { hostOf } from "../../domain/station/station";
+import { useTyped } from "../../shared/useTyped";
 
 interface Props {
   /** 等着确认的站点；没有就不显示。 */
@@ -21,7 +21,7 @@ export function TrustAsk({ origin, onAnswer }: Props) {
   const [retry, setRetry] = useState("");
   const decline = useRef<HTMLButtonElement>(null);
   const host = origin ? hostOf(origin) : "";
-  const typed = useTyped(origin ? t("kaifan.trust.ask", { host }) : "");
+  const typed = useTyped(origin ? t("screens.trust.ask", { host }) : "");
 
   useEffect(() => {
     setRetry("");
@@ -49,7 +49,7 @@ export function TrustAsk({ origin, onAnswer }: Props) {
         className="panel glass cnp"
         role="alertdialog"
         aria-modal="true"
-        aria-label={t("kaifan.trust.title")}
+        aria-label={t("screens.trust.title")}
       >
         <header className="dh">
           <img src={chibiOf("gpt", "idle")} alt="" />
@@ -67,9 +67,9 @@ export function TrustAsk({ origin, onAnswer }: Props) {
         <p className="quote">
           <b>{host}</b>
           <br />
-          {t("kaifan.trust.note")}
+          {t("screens.trust.note")}
         </p>
-        <p className="hint">{t("kaifan.trust.warn")}</p>
+        <p className="hint">{t("screens.trust.warn")}</p>
         {retry && (
           <p className="hint" role="alert" data-testid="kaifan-trust-retry">
             {retry}
@@ -84,7 +84,7 @@ export function TrustAsk({ origin, onAnswer }: Props) {
             disabled={busy}
             onClick={() => void answer(false)}
           >
-            {t("kaifan.trust.decline")}
+            {t("screens.trust.decline")}
           </button>
           <button
             type="button"
@@ -92,7 +92,7 @@ export function TrustAsk({ origin, onAnswer }: Props) {
             disabled={busy}
             onClick={() => void answer(true)}
           >
-            {t("kaifan.trust.accept")}
+            {t("screens.trust.accept")}
           </button>
         </div>
       </div>

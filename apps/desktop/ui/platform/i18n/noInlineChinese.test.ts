@@ -28,12 +28,12 @@ export function stripComments(source: string): string {
  * 允许留中文的文件，每条都有理由。**加新条目前先问一遍它是不是界面文案。**
  */
 const ALLOWED: Record<string, string> = {
-  "configuration/billing.ts":
+  "domain/configuration/billing.ts":
     "计费档位名是内部推导值（grep 过：没有任何 .tsx 渲染 BillingTier.name），" +
     "外加一条匹配服务端中文分组名的正则 —— 那条必须含中文才能匹配。",
-  "diagnostics/contract.ts":
+  "domain/diagnostics/contract.ts":
     "同上，而且 displayName 的类型就是那两个中文字面量的联合，用来校验原生侧载荷。",
-  "i18n/language.ts":
+  "platform/i18n/language.ts":
     "语言自称（endonym）。切换器要给看不懂当前语言的人用，所以「中文」在英文界面上 " +
     "也必须是「中文」—— 这不是漏译，是反过来：这两个字符串永远不翻译。",
   "dev/mockIpc.ts": "开发期 IPC 桩的夹具数据，不进生产构建。",

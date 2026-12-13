@@ -1,4 +1,4 @@
-import { isRecord } from "../ipc/contract";
+import { isRecord } from "../../platform/ipc/contract";
 export const UPDATE_PROGRESS_EVENT = "yeschoy://update-progress";
 
 export type NativeUpdatePhase =

@@ -2,8 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { TrustAsk } from "./TrustAsk";
 
-vi.mock("./sound", async (original) => ({
-  ...(await original<typeof import("./sound")>()),
+vi.mock("../../platform/sound/sound", async (original) => ({
+  ...(await original<typeof import("../../platform/sound/sound")>()),
   prefersCalm: () => true,
 }));
 

@@ -1,5 +1,5 @@
-import type { ActivationToolId } from "../configuration/activation";
-import type { Joined } from "./Join";
+import type { ActivationToolId } from "../domain/configuration/activation";
+import type { Joined } from "../domain/configuration/joined";
 
 /** 右边滑出的那一格。 */
 export type Panel = "ledger" | "news" | "settings";

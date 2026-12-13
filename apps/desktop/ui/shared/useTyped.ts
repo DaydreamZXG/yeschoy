@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { prefersCalm, sound } from "./sound";
+import { prefersCalm, sound } from "../platform/sound/sound";
 
 /** 台词一个字一个字打出来。关了动效的人直接看到整句。 */
 export function useTyped(text: string, step = 28): string {

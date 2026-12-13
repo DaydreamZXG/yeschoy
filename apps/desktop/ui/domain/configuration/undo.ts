@@ -1,10 +1,8 @@
 /**
  * 「改回原样」做完之后该说哪一句。设置里和接入里说的是同一件事，用同一套话。
  */
-import type {
-  ConnectionResponse,
-  ToolConnection,
-} from "../configuration/connections";
+import type { ConnectionResponse, ToolConnection } from "./connections";
+import { TOOL_BY_ID, type ActivationToolId } from "./toolRegistry.generated";
 
 export type UndoKey =
   | "restored"
@@ -16,15 +14,14 @@ export type UndoKey =
   | "restoreFailed"
   | "restoreError";
 
-/** 这些应用自己会重读设置文件，改回去马上生效，不用叫人重开。 */
-const LIVE = new Set(["zcode"]);
-
 export function undoKey(
   result: Pick<ConnectionResponse, "status" | "reasonCode">,
   restoreMode: ToolConnection["restoreMode"],
   toolId?: string,
 ): UndoKey {
-  const live = toolId !== undefined && LIVE.has(toolId);
+  const live =
+    toolId !== undefined &&
+    TOOL_BY_ID[toolId as ActivationToolId]?.liveReload === true;
   if (result.status === "recovery_failed") return "restoreFailed";
   if (result.reasonCode === "local_settings_restored_token_cleanup_pending")
     return "restoredKeyPending";

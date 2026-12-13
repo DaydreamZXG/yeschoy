@@ -4,11 +4,11 @@ import {
   followAnnouncement,
   readAnnouncements,
   type Notice,
-} from "../workbench/announcements";
+} from "../../domain/workbench/announcements";
 import { useNotices } from "./useNotices";
 
-vi.mock("../workbench/announcements", async (load) => ({
-  ...(await load<typeof import("../workbench/announcements")>()),
+vi.mock("../../domain/workbench/announcements", async (load) => ({
+  ...(await load<typeof import("../../domain/workbench/announcements")>()),
   readAnnouncements: vi.fn(),
   followAnnouncement: vi.fn(),
 }));

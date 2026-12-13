@@ -1,2 +1,2 @@
-import "./legacyStorage";
-import "./kaifan/entry";
+import "./platform/storage/legacyStorage";
+import "./app/entry";

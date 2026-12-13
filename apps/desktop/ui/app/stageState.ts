@@ -1,16 +1,21 @@
-import type { AccountMoney } from "../account/finance";
-import { balanceAlert, formatMoney } from "../account/finance";
-import type { AccountModel, AccountStatus } from "../account/session";
-import { catalogLineFromSnapshot } from "../account/accountLinePreference";
-import type { ToolConnection } from "../configuration/connections";
-import { isImageGenerationModel } from "../model-profiles/profile";
+import type { AccountMoney } from "../domain/account/finance";
+import { balanceAlert, formatMoney } from "../domain/account/finance";
+import type { AccountModel, AccountStatus } from "../domain/account/session";
 import {
-  characterOfModel,
+  isConnected,
+  onOtherStation,
+  workerOf,
+} from "../domain/configuration/connectionState";
+import type { ToolConnection } from "../domain/configuration/connections";
+import { isImageGenerationModel } from "../domain/model-profiles/profile";
+import {
   chooseCharacter,
   groupModels,
   type Mood,
   type RosterId,
-} from "./roster";
+} from "../domain/roster/roster";
+
+export { isConnected, onOtherStation, workerOf };
 
 /**
  * 首页此刻该演哪一出。全部从真实状态推出来，一次只演最要紧的一件事：
@@ -64,24 +69,6 @@ export interface StageState {
 }
 
 const UNREACHABLE: AccountStatus[] = ["backend_unavailable", "network_error"];
-
-/** 真的接好了、能用的。设置被别的工具改过、或者上次没做完的，不算。 */
-export const isConnected = (state: ToolConnection["state"] | undefined) =>
-  state === "connected" || state === "legacy";
-
-const sameStation = (line: string) => catalogLineFromSnapshot(line) ?? line;
-
-/**
- * 这个应用接的是另一个站：换站以后它还指着原来那个，不能算在现在这个站头上。
- * 旧版本接的没记是哪个站，不猜。
- */
-export const onOtherStation = (
-  connection: Pick<ToolConnection, "lineId"> | undefined,
-  lineId: string | undefined,
-) =>
-  !!connection?.lineId &&
-  !!lineId &&
-  sameStation(connection.lineId) !== sameStation(lineId);
 
 /** 接过、但现在要修一下才能用的。 */
 const needsRepair = (state: ToolConnection["state"]) =>
@@ -177,15 +164,4 @@ export function standIn(
       (id) => id !== current && id !== "new",
     ) ?? null
   );
-}
-
-/** 一个应用现在是谁在干活。没接或者认不出模型时是 null。 */
-export function workerOf(
-  connection: ToolConnection | undefined,
-  lineId?: string,
-): RosterId | null {
-  if (!connection || !isConnected(connection.state) || !connection.modelId)
-    return null;
-  if (onOtherStation(connection, lineId)) return null;
-  return characterOfModel(connection.modelId);
 }

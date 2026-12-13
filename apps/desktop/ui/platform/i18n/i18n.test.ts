@@ -28,6 +28,8 @@ describe("已注册的语言必须是完整的", () => {
     const zhKeys = [...flatten(zh).keys()].sort();
     const enKeys = [...flatten(en).keys()].sort();
     expect(enKeys).toEqual(zhKeys);
+    expect("kaifan" in zh).toBe(false);
+    expect("kaifan" in en).toBe(false);
   });
 
   it("英文里没有漏译的中文", () => {

@@ -6,8 +6,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import "../i18n";
-import type { Notice } from "../workbench/announcements";
+import "../../platform/i18n";
+import type { Notice } from "../../domain/workbench/announcements";
 import { News } from "./News";
 import type { Notices } from "./useNotices";
 

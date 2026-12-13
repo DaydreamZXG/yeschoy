@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { UsageLogReport, UsageRecord } from "../account/usage";
+import type { UsageLogReport, UsageRecord } from "../../domain/account/usage";
 import {
   covers,
   daysOf,

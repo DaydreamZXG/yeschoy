@@ -1,5 +1,5 @@
 import { decodeUpdateProjection, type UpdateProjection } from "./contract";
-import { invoke } from "../ipc/invoke";
+import { invoke } from "../../platform/ipc/invoke";
 
 type UpdateAction = "check" | "install";
 

@@ -23,7 +23,7 @@ backend:
 i18n:
   - changed-files:
       - any-glob-to-any-file:
-          - "apps/desktop/ui/i18n/locales/**"
+          - "apps/desktop/ui/platform/i18n/locales/**"
 
 actions:
   - changed-files:

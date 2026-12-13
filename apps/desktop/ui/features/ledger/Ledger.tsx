@@ -1,9 +1,9 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { formatMoney, type AccountMoney } from "../account/finance";
-import type { UsageLogReport } from "../account/usage";
-import { modelDisplayName } from "../model-profiles/profile";
-import { Drawer } from "./Drawer";
+import { formatMoney, type AccountMoney } from "../../domain/account/finance";
+import type { UsageLogReport } from "../../domain/account/usage";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
+import { Drawer } from "../../shared/Drawer";
 import {
   covers,
   daysOf,
@@ -12,7 +12,12 @@ import {
   spentSince,
   startOfDay,
 } from "./ledgerInfo";
-import { ROSTER, chibiOf, type RosterId } from "./roster";
+import {
+  ROSTER,
+  chibiOf,
+  drawerSpeaker,
+  type RosterId,
+} from "../../domain/roster/roster";
 
 interface Props {
   open: boolean;
@@ -53,7 +58,7 @@ export function Ledger({
 }: Props) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const unknown = t("kaifan.ledger.unknown");
+  const unknown = t("screens.ledger.unknown");
   const cash = (amount: number | string | null | undefined) => {
     if (amount === null || amount === undefined) return null;
     const shown = formatMoney(String(amount), money?.currency, locale);
@@ -81,24 +86,24 @@ export function Ledger({
   const today = view ? cash(view.today) : null;
   const says =
     reach === "out"
-      ? t("kaifan.ledger.saysOut")
+      ? t("screens.ledger.saysOut")
       : reach === "off"
-        ? t("kaifan.ledger.saysOff")
+        ? t("screens.ledger.saysOff")
         : reach === "wait"
-          ? t("kaifan.ledger.saysWait")
+          ? t("screens.ledger.saysWait")
           : reading
-            ? t("kaifan.ledger.saysReading")
+            ? t("screens.ledger.saysReading")
             : nothing
-              ? t("kaifan.ledger.saysNothing")
+              ? t("screens.ledger.saysNothing")
               : [
                   !view || view.today === null || !today
-                    ? t("kaifan.ledger.saysTodayUnknown")
+                    ? t("screens.ledger.saysTodayUnknown")
                     : view.today === 0
-                      ? t("kaifan.ledger.saysTodayNone")
-                      : t("kaifan.ledger.saysToday", { amount: today }),
+                      ? t("screens.ledger.saysTodayNone")
+                      : t("screens.ledger.saysToday", { amount: today }),
                   balance
-                    ? t("kaifan.ledger.saysBalance", { amount: balance })
-                    : t("kaifan.ledger.saysBalanceUnknown"),
+                    ? t("screens.ledger.saysBalance", { amount: balance })
+                    : t("screens.ledger.saysBalanceUnknown"),
                 ].join("");
 
   const top = view
@@ -116,21 +121,22 @@ export function Ledger({
     <Drawer
       open={open}
       testId="kaifan-ledger"
-      label={t("kaifan.nav.ledger")}
-      who={who}
-      mood={
+      label={t("screens.nav.ledger")}
+      {...drawerSpeaker(
+        who,
         reach === "ok" && reading
           ? "idle"
           : reach === "ok" && !nothing
             ? "happy"
-            : "panic"
-      }
+            : "panic",
+        t,
+      )}
       says={says}
       onClose={onClose}
       foot={
         reach === "out" ? (
           <button type="button" className="go" onClick={onConnect}>
-            {t("kaifan.home.outGo")}
+            {t("screens.home.outGo")}
           </button>
         ) : reach === "ok" ? (
           <button
@@ -139,35 +145,35 @@ export function Ledger({
             data-testid="kaifan-ledger-recharge"
             onClick={onRecharge}
           >
-            {t("kaifan.ledger.recharge")}
+            {t("screens.ledger.recharge")}
           </button>
         ) : undefined
       }
     >
       {reach !== "ok" || reading || nothing ? (
-        <p className="quote">{t("kaifan.ledger.wouldShow")}</p>
+        <p className="quote">{t("screens.ledger.wouldShow")}</p>
       ) : (
         <>
           <section>
-            <h4>{t("kaifan.ledger.balance")}</h4>
+            <h4>{t("screens.ledger.balance")}</h4>
             <p className="big" data-testid="kaifan-ledger-balance">
               {balance ?? unknown}
               {used && (
-                <small>{t("kaifan.ledger.used", { amount: used })}</small>
+                <small>{t("screens.ledger.used", { amount: used })}</small>
               )}
             </p>
           </section>
           {!view ? (
             <p className="nt" data-testid="kaifan-ledger-nolog">
-              {t("kaifan.ledger.noLog")}
+              {t("screens.ledger.noLog")}
             </p>
           ) : (
             <>
               <section>
                 <h4>
-                  {t("kaifan.ledger.week")}
+                  {t("screens.ledger.week")}
                   <small data-testid="kaifan-ledger-week">
-                    {cash(view.week) ?? t("kaifan.ledger.partial")}
+                    {cash(view.week) ?? t("screens.ledger.partial")}
                   </small>
                 </h4>
                 <ol className="days">
@@ -202,7 +208,7 @@ export function Ledger({
                           <b className="sr">{amount ?? unknown}</b>
                           <span aria-hidden="true">
                             {last
-                              ? t("kaifan.ledger.today")
+                              ? t("screens.ledger.today")
                               : date(day.start, { day: "numeric" })}
                           </span>
                         </span>
@@ -213,11 +219,11 @@ export function Ledger({
               </section>
               <section>
                 <h4>
-                  {t("kaifan.ledger.eaters")}
+                  {t("screens.ledger.eaters")}
                   <small>
                     {view.whole
-                      ? t("kaifan.ledger.window", { count: log!.windowDays })
-                      : t("kaifan.ledger.since", {
+                      ? t("screens.ledger.window", { count: log!.windowDays })
+                      : t("screens.ledger.since", {
                           date: date(log!.oldestAtEpochMs, {
                             month: "numeric",
                             day: "numeric",
@@ -237,7 +243,7 @@ export function Ledger({
                         <span>
                           {t(`roster.${eater.who}.name`)}
                           <small>
-                            {t("kaifan.ledger.requests", {
+                            {t("screens.ledger.requests", {
                               count: eater.requests,
                             })}
                           </small>
@@ -255,12 +261,12 @@ export function Ledger({
                     ))}
                   </ul>
                 ) : (
-                  <p className="nt">{t("kaifan.ledger.noRecords")}</p>
+                  <p className="nt">{t("screens.ledger.noRecords")}</p>
                 )}
               </section>
               {view.latest.length > 0 && (
                 <section>
-                  <h4>{t("kaifan.ledger.latest")}</h4>
+                  <h4>{t("screens.ledger.latest")}</h4>
                   <ul className="txs" data-testid="kaifan-ledger-latest">
                     {view.latest.map((record, index) => (
                       <li key={`${record.observedAtEpochMs}-${index}`}>
@@ -273,7 +279,7 @@ export function Ledger({
                             minute: "2-digit",
                           })}
                           {record.toolId && ` · ${appName(record.toolId)}`}
-                          {record.probe && ` · ${t("kaifan.ledger.probe")}`}
+                          {record.probe && ` · ${t("screens.ledger.probe")}`}
                         </span>
                         <em>{cash(record.amount) ?? unknown}</em>
                       </li>

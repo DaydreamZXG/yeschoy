@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AccountModel } from "../account/session";
-import type { ToolConnection } from "../configuration/connections";
+import type { AccountModel } from "../domain/account/session";
+import type { ToolConnection } from "../domain/configuration/connections";
 import { deriveStage, standIn, workerOf, type StageInput } from "./stageState";
 
 const model = (id: string) => ({ id }) as AccountModel;

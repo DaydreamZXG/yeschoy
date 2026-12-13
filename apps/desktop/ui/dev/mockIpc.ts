@@ -7,9 +7,9 @@
  * 用途：把渲染层从原生后端上摘下来，好在浏览器里确定性地驱动每一种状态
  * （含真机上难复现的异常态），并配合视口/主题切换做视觉审计。
  */
-import { connectionsFixture } from "../configuration/connection-test-fixtures";
-import { installationInspectionFixture } from "../installation/test-fixtures";
-import { ACTIVATION_TOOL_IDS } from "../configuration/activation";
+import { connectionsFixture } from "../domain/configuration/connection-test-fixtures";
+import { installationInspectionFixture } from "../domain/installation/test-fixtures";
+import { ACTIVATION_TOOL_IDS } from "../domain/configuration/activation";
 
 type Args = Record<string, unknown>;
 let scenario = new URLSearchParams(location.search).get("s") ?? "signed_in";

@@ -1,8 +1,8 @@
 import type { AccountModel, AccountStatus } from "../account/session";
 import type { ToolConnection } from "../configuration/connections";
-import { CONNECTIVITY_LINES } from "../diagnostics/contract";
-import { onOtherStation } from "./stageState";
-import type { ProbeOutcome } from "./station";
+import { CONNECTIVITY_LINES } from "./contract";
+import { onOtherStation } from "../configuration/connectionState";
+import type { ProbeOutcome } from "../station/station";
 
 /**
  * 体检：站点、登录、应用挨个看一遍，说出是哪一环的问题、下一步点哪里。

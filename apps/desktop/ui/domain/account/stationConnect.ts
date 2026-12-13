@@ -1,4 +1,4 @@
-import { isRecord } from "../ipc/contract";
+import { isRecord } from "../../platform/ipc/contract";
 export const STATION_CONNECT_PROGRESS_EVENT =
   "yeschoy://station-connect-progress";
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ROSTER, ROSTER_IDS } from "./roster";
-import { prefersCalm, sound } from "./sound";
+import { ROSTER, ROSTER_IDS } from "../domain/roster/roster";
+import { prefersCalm, sound } from "../platform/sound/sound";
 
 interface Props {
   /** 站点的域名；还没连站点时没有。 */
@@ -51,18 +51,18 @@ export function Boot({ station, castCount, onDone }: Props) {
     at(700, () =>
       setStep({
         index: 1,
-        title: t(host ? "kaifan.boot.connecting" : "kaifan.boot.starting"),
+        title: t(host ? "screens.boot.connecting" : "screens.boot.starting"),
         caption: host
-          ? t("kaifan.boot.capConnecting", { host: host.toUpperCase() })
-          : t("kaifan.boot.capStarting"),
+          ? t("screens.boot.capConnecting", { host: host.toUpperCase() })
+          : t("screens.boot.capStarting"),
       }),
     );
     at(1700, () => {
       sound.ok();
       setStep({
         index: 2,
-        title: t("kaifan.boot.checking"),
-        caption: t("kaifan.boot.capChecking"),
+        title: t("screens.boot.checking"),
+        caption: t("screens.boot.capChecking"),
       });
     });
     at(2700, () => {
@@ -70,11 +70,11 @@ export function Boot({ station, castCount, onDone }: Props) {
       setStep({
         index: 3,
         title: count
-          ? t("kaifan.boot.cast", { count })
-          : t("kaifan.boot.castUnknown"),
+          ? t("screens.boot.cast", { count })
+          : t("screens.boot.castUnknown"),
         caption: count
-          ? t("kaifan.boot.capCast", { count })
-          : t("kaifan.boot.capCastUnknown"),
+          ? t("screens.boot.capCast", { count })
+          : t("screens.boot.capCastUnknown"),
       });
     });
     ROSTER_IDS.forEach((_, i) =>
@@ -87,8 +87,8 @@ export function Boot({ station, castCount, onDone }: Props) {
     at(4000, () => {
       setStep({
         index: 4,
-        title: t("kaifan.boot.welcome"),
-        caption: t("kaifan.boot.capWelcome"),
+        title: t("screens.boot.welcome"),
+        caption: t("screens.boot.capWelcome"),
         big: true,
       });
       sound.impact();
@@ -176,7 +176,7 @@ export function Boot({ station, castCount, onDone }: Props) {
           tabIndex={-1}
           onClick={() => done.current()}
         >
-          {t("kaifan.boot.skip")}
+          {t("screens.boot.skip")}
         </button>
       </div>
     </div>

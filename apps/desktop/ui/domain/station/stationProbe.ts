@@ -1,4 +1,4 @@
-import { invoke } from "../ipc/invoke";
+import { invoke } from "../../platform/ipc/invoke";
 
 export type ProbeStatus =
   | "ok"

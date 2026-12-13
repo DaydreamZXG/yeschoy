@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Notice } from "../workbench/announcements";
-import { Drawer } from "./Drawer";
-import type { RosterId } from "./roster";
+import type { Notice } from "../../domain/workbench/announcements";
+import { Drawer } from "../../shared/Drawer";
+import { drawerSpeaker, type RosterId } from "../../domain/roster/roster";
 import type { Notices } from "./useNotices";
 
 interface Props {
@@ -56,24 +56,24 @@ export function News({ open, who, reach, notices, onConnect, onClose }: Props) {
 
   const says =
     reach === "out"
-      ? t("kaifan.news.saysOut")
+      ? t("screens.news.saysOut")
       : reach === "off"
-        ? t("kaifan.news.saysOff")
+        ? t("screens.news.saysOff")
         : reach === "wait"
-          ? t("kaifan.news.saysWait")
+          ? t("screens.news.saysWait")
           : stuck
-            ? t("kaifan.news.saysStuck")
+            ? t("screens.news.saysStuck")
             : notices.failed
-              ? t("kaifan.news.saysFailed")
+              ? t("screens.news.saysFailed")
               : !notices.available
                 ? notices.loading
-                  ? t("kaifan.news.saysLoading")
-                  : t("kaifan.news.saysNone")
+                  ? t("screens.news.saysLoading")
+                  : t("screens.news.saysNone")
                 : !list.length
-                  ? t("kaifan.news.saysEmpty")
+                  ? t("screens.news.saysEmpty")
                   : fresh.size
-                    ? t("kaifan.news.saysNew", { count: fresh.size })
-                    : t("kaifan.news.saysSeen");
+                    ? t("screens.news.saysNew", { count: fresh.size })
+                    : t("screens.news.saysSeen");
   const day = (at: number) =>
     new Intl.DateTimeFormat(i18n.language, {
       month: "numeric",
@@ -88,21 +88,22 @@ export function News({ open, who, reach, notices, onConnect, onClose }: Props) {
     <Drawer
       open={open}
       testId="kaifan-news"
-      label={t("kaifan.nav.news")}
-      who={who}
-      mood={
+      label={t("screens.nav.news")}
+      {...drawerSpeaker(
+        who,
         reach !== "ok" || stuck || notices.failed
           ? "panic"
           : list.length
             ? "happy"
-            : "idle"
-      }
+            : "idle",
+        t,
+      )}
       says={says}
       onClose={onClose}
       foot={
         reach === "out" ? (
           <button type="button" className="go" onClick={onConnect}>
-            {t("kaifan.home.outGo")}
+            {t("screens.home.outGo")}
           </button>
         ) : reach === "ok" && notices.failed ? (
           <button
@@ -111,7 +112,7 @@ export function News({ open, who, reach, notices, onConnect, onClose }: Props) {
             disabled={notices.loading}
             onClick={notices.reload}
           >
-            {t("kaifan.news.retry")}
+            {t("screens.news.retry")}
           </button>
         ) : undefined
       }
@@ -131,7 +132,7 @@ export function News({ open, who, reach, notices, onConnect, onClose }: Props) {
               data-testid="kaifan-notice"
             >
               <header>
-                {fresh.has(notice.id) && <i>{t("kaifan.news.tagNew")}</i>}
+                {fresh.has(notice.id) && <i>{t("screens.news.tagNew")}</i>}
                 <b>{notice.title}</b>
                 {notice.publishedAtEpochMs > 0 && (
                   <time
@@ -146,7 +147,7 @@ export function News({ open, who, reach, notices, onConnect, onClose }: Props) {
                 <footer>
                   {notice.expiresAtEpochMs > 0 && (
                     <small>
-                      {t("kaifan.news.until", {
+                      {t("screens.news.until", {
                         date: day(notice.expiresAtEpochMs),
                       })}
                     </small>
@@ -166,7 +167,7 @@ export function News({ open, who, reach, notices, onConnect, onClose }: Props) {
           ))}
         </ul>
       ) : (
-        <p className="quote">{t("kaifan.news.wouldShow")}</p>
+        <p className="quote">{t("screens.news.wouldShow")}</p>
       )}
     </Drawer>
   );

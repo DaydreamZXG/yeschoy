@@ -7,13 +7,15 @@ import {
 } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import "../i18n";
-import { idleUpdateProjection } from "../update/contract";
-import { useDesktopUpdate } from "../update/UpdateProvider";
+import "../../platform/i18n";
+import { idleUpdateProjection } from "../../domain/update/contract";
+import { useDesktopUpdate } from "../../domain/update/UpdateProvider";
 import { Settings } from "./Settings";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../update/UpdateProvider", () => ({ useDesktopUpdate: vi.fn() }));
+vi.mock("../../domain/update/UpdateProvider", () => ({
+  useDesktopUpdate: vi.fn(),
+}));
 
 type Props = Parameters<typeof Settings>[0];
 const show = () => {

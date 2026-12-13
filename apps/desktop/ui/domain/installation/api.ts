@@ -5,9 +5,9 @@ import {
   type ModelBinding,
 } from "../configuration/activation";
 import type { AccountLineId } from "../account/lineId";
-import { isReasonCode } from "../ipc/contract";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { isReasonCode } from "../../platform/ipc/contract";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 export interface InstallationIntent {
   lineId: AccountLineId;

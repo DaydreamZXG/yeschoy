@@ -9,12 +9,12 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listen } from "@tauri-apps/api/event";
-import type { ProviderPreset } from "./providers";
+import type { ProviderPreset } from "../../domain/station/providers";
 import {
   clearManualLocation,
   pickManualLocation,
-} from "../installation/manualLocationApi";
-import type { AccountModel } from "../account/session";
+} from "../../domain/installation/manualLocationApi";
+import type { AccountModel } from "../../domain/account/session";
 import {
   ACTIVATION_PROGRESS_EVENT,
   activateDesktopTool,
@@ -23,37 +23,37 @@ import {
   type ActivationTarget,
   type ActivationTargetScan,
   type ToolActivationProjection,
-} from "../configuration/activation";
-import type { ToolConnection } from "../configuration/connections";
+} from "../../domain/configuration/activation";
+import type { ToolConnection } from "../../domain/configuration/connections";
 import {
   installationAction,
   type InstallationProgress,
-} from "../installation/api";
-import type { CardPicks } from "./cardInfo";
+} from "../../domain/installation/api";
+import type { CardPicks } from "../../domain/configuration/cardInfo";
 import { Join } from "./Join";
 import { installOutcome } from "./joinOutcome";
-import { Reveal } from "./Reveal";
+import { Reveal } from "../reveal/Reveal";
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => undefined),
 }));
-vi.mock("../configuration/activation", async (original) => ({
-  ...(await original<typeof import("../configuration/activation")>()),
+vi.mock("../../domain/configuration/activation", async (original) => ({
+  ...(await original<typeof import("../../domain/configuration/activation")>()),
   scanActivationTargets: vi.fn(),
   activateDesktopTool: vi.fn(),
   cancelDesktopToolActivation: vi.fn(),
 }));
-vi.mock("../installation/api", async (original) => ({
-  ...(await original<typeof import("../installation/api")>()),
+vi.mock("../../domain/installation/api", async (original) => ({
+  ...(await original<typeof import("../../domain/installation/api")>()),
   installationAction: vi.fn(),
 }));
 // 关掉打字机和声音：这里只看流程。
-vi.mock("../installation/manualLocationApi", () => ({
+vi.mock("../../domain/installation/manualLocationApi", () => ({
   pickManualLocation: vi.fn(),
   clearManualLocation: vi.fn(),
 }));
-vi.mock("./sound", async (original) => ({
-  ...(await original<typeof import("./sound")>()),
+vi.mock("../../platform/sound/sound", async (original) => ({
+  ...(await original<typeof import("../../platform/sound/sound")>()),
   prefersCalm: () => true,
 }));
 

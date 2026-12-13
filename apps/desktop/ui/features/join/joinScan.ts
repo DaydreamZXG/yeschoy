@@ -3,13 +3,19 @@ import {
   scanActivationTargets,
   type ActivationTarget,
   type ActivationToolId,
-} from "../configuration/activation";
-import type { ToolConnection } from "../configuration/connections";
-import type { AccountLineId } from "../account/lineId";
-import { WORKBENCH_APPS, isRetiredApp } from "../workbench/appCatalog";
+} from "../../domain/configuration/activation";
+import type { ToolConnection } from "../../domain/configuration/connections";
+import type { AccountLineId } from "../../domain/account/lineId";
+import {
+  WORKBENCH_APPS,
+  isRetiredApp,
+} from "../../domain/workbench/appCatalog";
 import { usesTerminal } from "./joinOutcome";
-import type { ProviderPreset } from "./providers";
-import { isConnected, onOtherStation } from "./stageState";
+import type { ProviderPreset } from "../../domain/station/providers";
+import {
+  isConnected,
+  onOtherStation,
+} from "../../domain/configuration/connectionState";
 
 export type ScanStatus = "loading" | "ready" | "failed";
 

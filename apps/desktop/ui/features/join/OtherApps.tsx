@@ -1,9 +1,13 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AccountLineId } from "../account/lineId";
-import { modelDisplayName } from "../model-profiles/profile";
-import { originOfLine } from "./checkup";
-import { addressesOf, vendorName, type ProviderPreset } from "./providers";
+import type { AccountLineId } from "../../domain/account/lineId";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
+import { originOfLine } from "../../domain/diagnostics/checkup";
+import {
+  addressesOf,
+  vendorName,
+  type ProviderPreset,
+} from "../../domain/station/providers";
 
 interface Props {
   lineId: AccountLineId;
@@ -47,14 +51,14 @@ export function OtherApps({ lineId, preset, modelId, viaKey, byHand }: Props) {
     <div className="oth" data-testid="kaifan-join-other">
       <p className="hint">
         {byHand
-          ? t("kaifan.join.other.byHand", { app: byHand })
-          : t("kaifan.join.other.intro")}
+          ? t("screens.join.other.byHand", { app: byHand })
+          : t("screens.join.other.intro")}
       </p>
       {address ? (
         <dl>
           {rows.map((row) => (
             <div key={row.what}>
-              <dt>{t(`kaifan.join.other.${row.what}`)}</dt>
+              <dt>{t(`screens.join.other.${row.what}`)}</dt>
               <dd>
                 <code title={row.value}>{row.value}</code>
                 {row.what === "model" &&
@@ -68,37 +72,37 @@ export function OtherApps({ lineId, preset, modelId, viaKey, byHand }: Props) {
                 >
                   {t(
                     copied?.what === row.what && copied.ok
-                      ? "kaifan.join.other.copied"
-                      : "kaifan.join.other.copy",
+                      ? "screens.join.other.copied"
+                      : "screens.join.other.copy",
                   )}
                 </button>
               </dd>
             </div>
           ))}
           <div>
-            <dt>{t("kaifan.join.other.key")}</dt>
+            <dt>{t("screens.join.other.key")}</dt>
             <dd>
               {t(
                 viaKey
-                  ? "kaifan.join.other.keyYours"
-                  : "kaifan.join.other.keyFromStation",
+                  ? "screens.join.other.keyYours"
+                  : "screens.join.other.keyFromStation",
               )}
             </dd>
           </div>
         </dl>
       ) : (
         <p className="mend" role="note">
-          {t("kaifan.join.other.noAddress")}
+          {t("screens.join.other.noAddress")}
         </p>
       )}
       {address && !modelId && (
         <p className="mend" role="note" data-testid="kaifan-join-other-nomodel">
-          {t("kaifan.join.other.noModel")}
+          {t("screens.join.other.noModel")}
         </p>
       )}
       {address && preset?.sessionHeader && (
         <p className="mend" role="note" data-testid="kaifan-join-other-header">
-          {t("kaifan.join.other.sessionHeader", {
+          {t("screens.join.other.sessionHeader", {
             vendor: vendorName(preset, t),
             header: preset.sessionHeader,
           })}
@@ -106,19 +110,19 @@ export function OtherApps({ lineId, preset, modelId, viaKey, byHand }: Props) {
       )}
       {address?.anthropic && preset?.anthropicBearer && !byHand && (
         <p className="mend" role="note" data-testid="kaifan-join-other-bearer">
-          {t("kaifan.join.other.anthropicBearer", {
+          {t("screens.join.other.anthropicBearer", {
             vendor: vendorName(preset, t),
           })}
         </p>
       )}
       {copied && !copied.ok && (
         <p className="mend" role="alert">
-          {t("kaifan.join.other.copyFailed")}
+          {t("screens.join.other.copyFailed")}
         </p>
       )}
       {preset?.billing === "plan" && (
         <p className="mend" role="note" data-testid="kaifan-join-other-risk">
-          {t("kaifan.join.other.planRisk", { vendor: vendorName(preset, t) })}
+          {t("screens.join.other.planRisk", { vendor: vendorName(preset, t) })}
         </p>
       )}
     </div>

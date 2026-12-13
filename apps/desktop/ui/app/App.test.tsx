@@ -7,26 +7,28 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import "../i18n";
-import type { AccountProjection } from "../account/session";
-import { useAccountSession } from "../account/useAccountSession";
-import { idleUpdateProjection } from "../update/contract";
-import { readAnnouncements } from "../workbench/announcements";
-import { useDesktopUpdate } from "../update/UpdateProvider";
-import { lookAtStation } from "./station";
-import { KaifanApp } from "./KaifanApp";
+import "../platform/i18n";
+import type { AccountProjection } from "../domain/account/session";
+import { useAccountSession } from "../domain/account/useAccountSession";
+import { idleUpdateProjection } from "../domain/update/contract";
+import { readAnnouncements } from "../domain/workbench/announcements";
+import { useDesktopUpdate } from "../domain/update/UpdateProvider";
+import { lookAtStation } from "../domain/station/station";
+import { App } from "./App";
 
-vi.mock("../account/useAccountSession", () => ({
+vi.mock("../domain/account/useAccountSession", () => ({
   useAccountSession: vi.fn(),
 }));
 const tools = vi.hoisted(() => ({
   now: {} as Record<string, unknown>,
 }));
-vi.mock("../configuration/connections", async (load) => ({
-  ...(await load<typeof import("../configuration/connections")>()),
+vi.mock("../domain/configuration/connections", async (load) => ({
+  ...(await load<typeof import("../domain/configuration/connections")>()),
   useToolConnections: () => tools.now,
 }));
-vi.mock("../update/UpdateProvider", () => ({ useDesktopUpdate: vi.fn() }));
+vi.mock("../domain/update/UpdateProvider", () => ({
+  useDesktopUpdate: vi.fn(),
+}));
 // 开机那一幕有自己的测试；这里直接到首页。
 vi.mock("./Boot", async () => {
   const { useEffect } = await import("react");
@@ -37,23 +39,23 @@ vi.mock("./Boot", async () => {
     },
   };
 });
-vi.mock("../model-profiles/remoteCatalog", () => ({
+vi.mock("../domain/model-profiles/remoteCatalog", () => ({
   refreshModelCatalog: () => Promise.resolve(),
 }));
-vi.mock("./Shutdown", () => ({
+vi.mock("../features/shutdown/Shutdown", () => ({
   ShutdownHost: () => null,
   askToQuit: vi.fn(),
 }));
-vi.mock("./useStationLink", () => ({
+vi.mock("../domain/station/useStationLink", () => ({
   useStationLink: () => ({ trustOrigin: null, answerTrust: vi.fn() }),
 }));
-vi.mock("../workbench/announcements", async (load) => ({
-  ...(await load<typeof import("../workbench/announcements")>()),
+vi.mock("../domain/workbench/announcements", async (load) => ({
+  ...(await load<typeof import("../domain/workbench/announcements")>()),
   readAnnouncements: vi.fn(),
   followAnnouncement: vi.fn(),
 }));
-vi.mock("./station", async (load) => ({
-  ...(await load<typeof import("./station")>()),
+vi.mock("../domain/station/station", async (load) => ({
+  ...(await load<typeof import("../domain/station/station")>()),
   lookAtStation: vi.fn(),
 }));
 vi.mock("./Fx", async () => {
@@ -104,7 +106,7 @@ beforeEach(() => {
 describe("开饭首页自己会做的事", () => {
   it("从别的窗口回来：自己再看一眼账户，但不连着看", () => {
     vi.useFakeTimers();
-    render(<KaifanApp />);
+    render(<App />);
     act(() => void window.dispatchEvent(new Event("focus")));
     expect(refresh).not.toHaveBeenCalled();
 
@@ -125,7 +127,7 @@ describe("开饭首页自己会做的事", () => {
       lastError: null,
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>);
-    render(<KaifanApp />);
+    render(<App />);
     act(() => void vi.advanceTimersByTime(6_000));
     act(() => void window.dispatchEvent(new Event("focus")));
     expect(refresh).not.toHaveBeenCalled();
@@ -141,7 +143,7 @@ describe("开饭首页自己会做的事", () => {
         availableVersion: "9.9.9",
       },
     });
-    render(<KaifanApp />);
+    render(<App />);
     await waitFor(() =>
       expect(screen.getByTestId("kaifan-says").textContent).toContain("9.9.9"),
     );
@@ -149,7 +151,7 @@ describe("开饭首页自己会做的事", () => {
   });
 
   it("打开接入：焦点进面板，下面的首页不再接键盘；按 Esc 关掉后焦点回到原来的按钮", async () => {
-    const { container } = render(<KaifanApp />);
+    const { container } = render(<App />);
     const home = container.querySelector(".ui")!;
     await waitFor(() => expect(home).not.toHaveAttribute("inert"));
     const opener = screen.getByRole("button", { name: /接入新应用/ });
@@ -178,7 +180,7 @@ describe("开饭首页自己会做的事", () => {
       lastError: null,
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>);
-    const { container } = render(<KaifanApp />);
+    const { container } = render(<App />);
     const home = container.querySelector(".ui")!;
     await waitFor(() => expect(home).not.toHaveAttribute("inert"));
     const card = screen.getByTestId("kaifan-card");
@@ -223,7 +225,7 @@ describe("开饭首页自己会做的事", () => {
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>;
     session.mockReturnValue(online);
-    const { container, rerender } = render(<KaifanApp />);
+    const { container, rerender } = render(<App />);
     const home = container.querySelector(".ui")!;
     await waitFor(() => expect(home).not.toHaveAttribute("inert"));
     fireEvent.click(screen.getByTestId("kaifan-model"));
@@ -237,13 +239,13 @@ describe("开饭首页自己会做的事", () => {
       lastError: "account_http_failed",
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>);
-    rerender(<KaifanApp />);
+    rerender(<App />);
     await waitFor(() => expect(card).toHaveAttribute("inert"));
     expect(home).not.toHaveAttribute("inert");
 
     // 站点回来了：名片不会自己又弹出来。
     session.mockReturnValue(online);
-    rerender(<KaifanApp />);
+    rerender(<App />);
     await waitFor(() =>
       expect(screen.getByTestId("kaifan-model")).toBeInTheDocument(),
     );
@@ -252,7 +254,7 @@ describe("开饭首页自己会做的事", () => {
   });
 
   it("点「账本」：在新界面里滑出来，读一次最新的数，不去旧页面", async () => {
-    const { container } = render(<KaifanApp />);
+    const { container } = render(<App />);
     const home = container.querySelector(".ui")!;
     await waitFor(() => expect(home).not.toHaveAttribute("inert"));
     const ledger = screen.getByTestId("kaifan-ledger");
@@ -293,7 +295,7 @@ describe("开饭首页自己会做的事", () => {
   });
 
   it("账本开着时点左边栏的另一项：一下就换过去；点「首页」收起来", async () => {
-    render(<KaifanApp />);
+    render(<App />);
     const ledger = screen.getByTestId("kaifan-ledger");
     const news = screen.getByTestId("kaifan-news");
     const settings = screen.getByTestId("kaifan-settings");
@@ -321,7 +323,7 @@ describe("开饭首页自己会做的事", () => {
   });
 
   it("账本开着、焦点在左边栏上：按 Esc 照样收起来；面板不自称 modal", async () => {
-    render(<KaifanApp />);
+    render(<App />);
     const ledger = screen.getByTestId("kaifan-ledger");
     fireEvent.click(screen.getByTestId("kaifan-nav-ledger"));
     await waitFor(() => expect(ledger).not.toHaveAttribute("inert"));
@@ -343,7 +345,7 @@ describe("开饭首页自己会做的事", () => {
 
   it("点「设置」：在新界面里滑出来，不去旧页面；体检当场去探站点", async () => {
     look.mockResolvedValue({ ok: false, reason: "timeout" });
-    render(<KaifanApp />);
+    render(<App />);
     const settings = screen.getByTestId("kaifan-settings");
     expect(settings).toHaveAttribute("inert");
     fireEvent.click(screen.getByTestId("kaifan-nav-settings"));
@@ -367,7 +369,7 @@ describe("开饭首页自己会做的事", () => {
       refresh,
       openWallet: vi.fn(async () => false),
     } as unknown as ReturnType<typeof useAccountSession>);
-    const { container } = render(<KaifanApp />);
+    const { container } = render(<App />);
     const home = container.querySelector(".ui")!;
     await waitFor(() => expect(home).not.toHaveAttribute("inert"));
     fireEvent.click(screen.getByTestId("kaifan-nav-ledger"));
@@ -407,7 +409,7 @@ describe("开饭首页自己会做的事", () => {
         },
       ],
     });
-    render(<KaifanApp />);
+    render(<App />);
     const nav = screen.getByTestId("kaifan-nav-news");
     await waitFor(() => expect(nav).toHaveTextContent("2 条没看"));
     await waitFor(() =>
@@ -431,7 +433,7 @@ describe("开饭首页自己会做的事", () => {
       lastError: null,
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>);
-    render(<KaifanApp />);
+    render(<App />);
     expect(screen.queryByTestId("kaifan-model")).toBeNull();
     expect(screen.getByTestId("kaifan-card")).toHaveAttribute("inert");
   });
@@ -444,7 +446,7 @@ describe("开饭首页自己会做的事", () => {
       lastError: null,
       refresh,
     } as unknown as ReturnType<typeof useAccountSession>);
-    render(<KaifanApp />);
+    render(<App />);
     expect(refresh).not.toHaveBeenCalled();
     act(() => void window.dispatchEvent(new Event("online")));
     expect(refresh).toHaveBeenCalledTimes(1);
@@ -455,7 +457,7 @@ describe("开饭首页自己会做的事", () => {
   });
 
   it("站点好好的时候，网络事件不去打扰它", () => {
-    render(<KaifanApp />);
+    render(<App />);
     act(() => void window.dispatchEvent(new Event("online")));
     expect(refresh).not.toHaveBeenCalled();
   });
@@ -464,7 +466,7 @@ describe("开饭首页自己会做的事", () => {
     vi.useFakeTimers();
     const again = vi.fn();
     tools.now = { connections: [], error: true, refresh: again };
-    render(<KaifanApp />);
+    render(<App />);
     expect(again).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(4_000));
     expect(again).toHaveBeenCalledTimes(1);
@@ -477,7 +479,7 @@ describe("开饭首页自己会做的事", () => {
     const again = vi.fn();
     const failed = { connections: [], error: true, refresh: again };
     tools.now = failed;
-    const { rerender } = render(<KaifanApp />);
+    const { rerender } = render(<App />);
     for (const _ of [1, 2, 3, 4, 5]) {
       act(() => void vi.advanceTimersByTime(20_000));
       tools.now = {
@@ -486,9 +488,9 @@ describe("开饭首页自己会做的事", () => {
         refreshing: true,
         refresh: again,
       };
-      rerender(<KaifanApp />);
+      rerender(<App />);
       tools.now = { ...failed };
-      rerender(<KaifanApp />);
+      rerender(<App />);
     }
     act(() => void vi.advanceTimersByTime(60_000));
     expect(again).toHaveBeenCalledTimes(3);
@@ -515,13 +517,13 @@ describe("开饭首页自己会做的事", () => {
       refresh,
       logout,
     } as unknown as ReturnType<typeof useAccountSession>);
-    const { rerender } = render(<KaifanApp />);
+    const { rerender } = render(<App />);
     fireEvent.click(screen.getByTestId("kaifan-nav-settings"));
     fireEvent.click(screen.getByTestId("kaifan-settings-logout"));
     await act(async () => {
       fireEvent.click(screen.getByTestId("kaifan-settings-logout-yes"));
     });
-    rerender(<KaifanApp />);
+    rerender(<App />);
     expect(logout).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("kaifan-connect")).toHaveAttribute(
       "aria-hidden",
@@ -552,7 +554,7 @@ describe("开饭首页自己会做的事", () => {
       refresh,
       logout,
     } as unknown as ReturnType<typeof useAccountSession>);
-    const { rerender } = render(<KaifanApp />);
+    const { rerender } = render(<App />);
     fireEvent.click(screen.getByTestId("kaifan-nav-settings"));
     fireEvent.click(screen.getByTestId("kaifan-settings-check"));
     await screen.findByTestId("kaifan-settings-report");
@@ -560,7 +562,7 @@ describe("开饭首页自己会做的事", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("kaifan-settings-logout-yes"));
     });
-    rerender(<KaifanApp />);
+    rerender(<App />);
     expect(logout).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("kaifan-settings-report")).toBeNull();
   });
@@ -584,7 +586,7 @@ describe("开饭首页自己会做的事", () => {
       refresh: vi.fn(),
       restore: vi.fn(),
     };
-    render(<KaifanApp />);
+    render(<App />);
     fireEvent.click(await screen.findByTestId("kaifan-go"));
     const join = screen.getByTestId("kaifan-join");
     await waitFor(() => expect(join).not.toHaveAttribute("inert"));
@@ -594,7 +596,7 @@ describe("开饭首页自己会做的事", () => {
   });
 
   it("没有新版本：不提这件事", () => {
-    render(<KaifanApp />);
+    render(<App />);
     expect(screen.queryByTitle("有新版本")).toBeNull();
   });
 });

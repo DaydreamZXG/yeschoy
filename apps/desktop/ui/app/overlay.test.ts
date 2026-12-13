@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Joined } from "./Join";
+import type { Joined } from "../features/join/Join";
 import { CLOSED, coverage, reduce, type Overlay } from "./overlay";
 
 const joined = { toolId: "workbuddy", who: "gpt" } as unknown as Joined;

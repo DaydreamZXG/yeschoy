@@ -1,29 +1,14 @@
 import { listen } from "@tauri-apps/api/event";
 import type { AccountLineId } from "../account/lineId";
-import { hasExactKeys, isRecord } from "../ipc/contract";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { hasExactKeys, isRecord } from "../../platform/ipc/contract";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
+import {
+  ACTIVATION_TOOL_IDS,
+  type ActivationToolId,
+} from "./toolRegistry.generated";
 
-// 和原生注册表（crates/yeschoy-registry/src/lib.rs 的 TOOLS）同一批应用、同一个顺序，
-// 由 toolRegistry.test.ts 对照 contracts/tool-registry.golden.json 检查。
-// 增删工具：先改注册表并重写快照，再同步这里和 appCatalog。
-export const ACTIVATION_TOOL_IDS = [
-  "claude_code",
-  "claude_desktop",
-  "codex_desktop",
-  "pi",
-  "opencode",
-  "dsh_web",
-  "workbuddy",
-  "dsh_desktop",
-  "cline",
-  "hermes",
-  "openclaw",
-  "cursorpp",
-  "zcode",
-] as const;
-
-export type ActivationToolId = (typeof ACTIVATION_TOOL_IDS)[number];
+export { ACTIVATION_TOOL_IDS, type ActivationToolId };
 
 export interface ModelBinding {
   modelId: string;

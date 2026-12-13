@@ -9,6 +9,6 @@ cargo test --manifest-path "$ROOT/Cargo.toml" --workspace station_connect_line_i
 
 echo "== Frontend: station connect event decoder =="
 cd "$ROOT"
-pnpm test:unit -- apps/desktop/ui/account/stationConnect.test.ts
+pnpm test:unit -- apps/desktop/ui/domain/account/stationConnect.test.ts
 
 echo "T5 acceptance checks passed."

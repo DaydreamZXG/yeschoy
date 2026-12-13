@@ -3,27 +3,32 @@ import { dirname, join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * 前端目录之间的依赖方向，靠扫描守着（做法同 ipc/boundary.test.ts）：
+ * 前端分层之间的依赖方向（docs/architecture/12-open-source-restructure.md §12.6），
+ * 靠扫描守着（做法同 platform/ipc/boundary.test.ts）：
  *
- * - 领域文件夹不 import 界面（kaifan/）。界面可以随便换，领域逻辑不该跟着动。
- * - account/ 不 import configuration/。接入协议（configuration/）要消费会话
- *   （account/），反过来会绕成环；两边共用的线路 ID 放在 account/lineId.ts。
+ * - 层级：`app → features → domain → platform`；`shared` 谁都能用但只依赖 `platform`。
+ * - `features/<f>` 之间不许互相 import，要共用就上移到 `shared` 或 `domain`。
+ * - `domain/account/` 不 import `domain/configuration/`（反过来可以）。
  */
 const SRC = resolve(process.cwd(), "apps/desktop/ui");
 
-const DOMAINS = [
-  "account",
-  "configuration",
-  "installation",
-  "update",
-  "workbench",
-  "station",
-  "model-profiles",
-  "diagnostics",
-  "distribution",
-  "lib",
-  "ipc",
-];
+type Layer = "app" | "features" | "domain" | "shared" | "platform";
+
+const ALLOWED: Record<Layer, ReadonlySet<string>> = {
+  app: new Set([
+    "app",
+    "features",
+    "domain",
+    "shared",
+    "platform",
+    "styles",
+    "assets",
+  ]),
+  features: new Set(["features", "domain", "shared", "platform", "assets"]),
+  domain: new Set(["domain", "platform", "assets"]),
+  shared: new Set(["shared", "platform", "assets"]),
+  platform: new Set(["platform", "assets"]),
+};
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -39,48 +44,92 @@ function strip(source: string): string {
     .replace(/(?<!:)\/\/[^\n]*/g, "");
 }
 
-/** 一个文件 import 的相对路径，各落在 src/ 下哪个顶层目录（根目录下的文件按它自己的名字算）。 */
-function importedFolders(file: string, code: string): string[] {
+/** 一个文件 import 的相对路径，解析到相对 `apps/desktop/ui` 的路径段（跳出 ui 根的如 `contracts/` 忽略）。 */
+function importedSegments(file: string, code: string): string[][] {
   const specifiers = [
     ...code.matchAll(/(?:from|import)\s*\(?\s*["'](\.[^"']*)["']/g),
   ].map((match) => match[1]);
-  return specifiers.map((specifier) => {
-    const target = relative(SRC, resolve(dirname(file), specifier));
-    const [top] = target.split("\\").join("/").split("/");
-    return top;
-  });
+  return specifiers
+    .map((specifier) =>
+      relative(SRC, resolve(dirname(file), specifier))
+        .split("\\")
+        .join("/"),
+    )
+    .filter((target) => !target.startsWith(".."))
+    .map((target) => target.split("/"));
 }
 
-/** `from` 目录下的非测试文件里，import 了 `to` 目录的那些（相对 src/）。 */
-function importing(from: string, to: string): string[] {
-  return sources(join(SRC, from))
-    .filter((file) =>
-      importedFolders(file, strip(readFileSync(file, "utf8"))).includes(to),
-    )
-    .map((file) => relative(SRC, file).split("\\").join("/"));
+function rel(file: string): string {
+  return relative(SRC, file).split("\\").join("/");
 }
 
 describe("前端目录之间的依赖方向", () => {
-  it("领域文件夹不 import 界面（kaifan/）", () => {
-    for (const domain of DOMAINS)
-      expect(importing(domain, "kaifan"), domain).toEqual([]);
+  for (const layer of Object.keys(ALLOWED) as Layer[]) {
+    it(`${layer}/ 只依赖允许的下层目录`, () => {
+      const violations: string[] = [];
+      for (const file of sources(join(SRC, layer))) {
+        const targets = importedSegments(
+          file,
+          strip(readFileSync(file, "utf8")),
+        );
+        for (const [top] of targets) {
+          if (!ALLOWED[layer].has(top)) {
+            violations.push(`${rel(file)} -> ${top}`);
+          }
+        }
+      }
+      expect(violations).toEqual([]);
+    });
+  }
+
+  it("features/ 下的各屏之间不许互相 import", () => {
+    const violations: string[] = [];
+    for (const file of sources(join(SRC, "features"))) {
+      const own = rel(file).split("/")[1];
+      const targets = importedSegments(file, strip(readFileSync(file, "utf8")));
+      for (const [top, sub] of targets) {
+        if (top === "features" && sub && sub !== own) {
+          violations.push(`${rel(file)} -> features/${sub}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
   });
 
-  it("account/ 不 import configuration/（反过来可以）", () => {
-    expect(importing("account", "configuration")).toEqual([]);
+  it("domain/account/ 不 import domain/configuration/（反过来可以）", () => {
+    const violations = sources(join(SRC, "domain", "account"))
+      .filter((file) =>
+        importedSegments(file, strip(readFileSync(file, "utf8"))).some(
+          ([top, sub]) => top === "domain" && sub === "configuration",
+        ),
+      )
+      .map(rel);
+    expect(violations).toEqual([]);
   });
 
   it("这个扫描自己抓得到该抓的东西", () => {
-    const file = join(SRC, "account", "a.ts");
+    const file = join(SRC, "domain", "account", "a.ts");
     expect(
-      importedFolders(file, 'import { x } from "../configuration/preview";'),
-    ).toEqual(["configuration"]);
-    expect(importedFolders(file, 'import type { y } from "./lineId";')).toEqual(
-      ["account"],
-    );
+      importedSegments(
+        file,
+        'import { x } from "../configuration/activation";',
+      ),
+    ).toEqual([["domain", "configuration", "activation"]]);
     expect(
-      importedFolders(file, 'const m = await import("../kaifan/Join");'),
-    ).toEqual(["kaifan"]);
-    expect(importedFolders(file, 'import { z } from "react";')).toEqual([]);
+      importedSegments(file, 'import type { y } from "./lineId";'),
+    ).toEqual([["domain", "account", "lineId"]]);
+    expect(
+      importedSegments(
+        file,
+        'const m = await import("../../features/join/Join");',
+      ),
+    ).toEqual([["features", "join", "Join"]]);
+    expect(importedSegments(file, 'import { z } from "react";')).toEqual([]);
+    expect(
+      importedSegments(
+        file,
+        'import catalog from "../../../../../contracts/model-catalog.json";',
+      ),
+    ).toEqual([]);
   });
 });

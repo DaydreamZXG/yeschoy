@@ -15,9 +15,12 @@ import path from "node:path";
 
 const script = path.resolve(
   __dirname,
-  "../../../../scripts/ops/publish-model-catalog.mjs",
+  "../../../../../scripts/ops/publish-model-catalog.mjs",
 );
-const catalogSource = path.resolve(__dirname, "catalog.json");
+const catalogSource = path.resolve(
+  __dirname,
+  "../../../../../contracts/model-catalog.json",
+);
 const PUBKEY = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
 
 // A stand-in for the minisign binary. It cannot prove the signature format

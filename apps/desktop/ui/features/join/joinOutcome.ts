@@ -7,9 +7,10 @@
 import type {
   ActivationToolId,
   ToolActivationProjection,
-} from "../configuration/activation";
-import type { InstallationProgress } from "../installation/api";
-import type { Mood } from "./roster";
+} from "../../domain/configuration/activation";
+import { TOOL_BY_ID } from "../../domain/configuration/toolRegistry.generated";
+import type { InstallationProgress } from "../../domain/installation/api";
+import type { Mood } from "../../domain/roster/roster";
 
 export type JoinKind =
   | "done"
@@ -60,7 +61,7 @@ export interface JoinOutcome {
 }
 
 /**
- * 有自己一句话的原因（文案在 `kaifan.why.<原因>`）。笼统的「这次没接成，再试
+ * 有自己一句话的原因（文案在 `screens.why.<原因>`）。笼统的「这次没接成，再试
  * 一次」既没说原因也没给出路，杀毒软件占着文件的人再试多少次都一样。
  */
 const WHY = new Set([
@@ -297,11 +298,6 @@ export function joinStep(stage: string | undefined): 0 | 1 | 2 | 3 {
   }
 }
 
-/** 这些是终端里用的，打开的是一个新终端窗口，不是应用窗口。 */
+/** 这些是终端里用的，打开的是一个新终端窗口，不是应用窗口（由注册表派生）。 */
 export const usesTerminal = (toolId: ActivationToolId) =>
-  toolId === "claude_code" ||
-  toolId === "pi" ||
-  toolId === "opencode" ||
-  toolId === "cline" ||
-  toolId === "hermes" ||
-  toolId === "openclaw";
+  TOOL_BY_ID[toolId].terminal;

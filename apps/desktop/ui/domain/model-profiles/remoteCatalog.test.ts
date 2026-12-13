@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import catalog from "./catalog.json";
+import catalog from "../../../../../contracts/model-catalog.json";
 import { applyModelCatalogOverride } from "./profile";
 import { invoke } from "@tauri-apps/api/core";
 import {

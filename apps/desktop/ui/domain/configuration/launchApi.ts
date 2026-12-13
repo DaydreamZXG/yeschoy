@@ -1,7 +1,7 @@
 import { ACTIVATION_TOOL_IDS, type ActivationToolId } from "./activation";
-import { isReasonCode } from "../ipc/contract";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { isReasonCode } from "../../platform/ipc/contract";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 export const OPENABLE_TOOLS = ACTIVATION_TOOL_IDS;
 export const OPEN_STATUSES = [

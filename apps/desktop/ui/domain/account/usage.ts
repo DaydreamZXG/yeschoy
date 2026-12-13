@@ -1,4 +1,4 @@
-import { isRecord } from "../ipc/contract";
+import { isRecord } from "../../platform/ipc/contract";
 // PRD 6.6 用量账单：/api/log/self 分页明细（30 天窗口）的前端类型、
 // 解码守卫与工具×模型聚合。金额换算由原生侧完成（价格以 NewAPI 为准），
 // 前端只聚合展示，不猜任何能力。

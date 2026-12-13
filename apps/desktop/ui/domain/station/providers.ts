@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { TFunction } from "i18next";
-import { readProviderPresets } from "../ipc/desktop";
+import { readProviderPresets } from "../../platform/ipc/desktop";
 import { hostOf } from "./station";
 
 /** 内置的一家云厂商。表在原生侧（provider_presets.rs），这里只是照着画。 */
@@ -154,7 +154,7 @@ export function presetOfLine(
 }
 
 export function vendorName(preset: ProviderPreset, t: TFunction): string {
-  return t(`kaifan.vendor.${preset.family}`, { defaultValue: preset.name });
+  return t(`screens.vendor.${preset.family}`, { defaultValue: preset.name });
 }
 
 /** 界面上怎么称呼现在连着的站点：云厂商叫名字，其余叫域名。 */

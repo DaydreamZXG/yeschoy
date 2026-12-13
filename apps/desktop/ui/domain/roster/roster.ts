@@ -119,23 +119,40 @@ export function chooseCharacter(input: {
   );
 }
 
-const portraits = import.meta.glob<string>("../assets/roster/portrait/*.webp", {
-  eager: true,
-  query: "?url",
-  import: "default",
-});
-const chibis = import.meta.glob<string>("../assets/roster/chibi/*.webp", {
+const portraits = import.meta.glob<string>(
+  "../../assets/roster/portrait/*.webp",
+  {
+    eager: true,
+    query: "?url",
+    import: "default",
+  },
+);
+const chibis = import.meta.glob<string>("../../assets/roster/chibi/*.webp", {
   eager: true,
   query: "?url",
   import: "default",
 });
 
 export function portraitOf(id: RosterId): string {
-  return portraits[`../assets/roster/portrait/${id}.webp`] ?? "";
+  return portraits[`../../assets/roster/portrait/${id}.webp`] ?? "";
 }
 
 export function chibiOf(id: RosterId, mood: Mood): string {
   // 转校生只有一张剪影，没有表情。
   const name = id === "new" ? "new" : `${id}-${mood}`;
-  return chibis[`../assets/roster/chibi/${name}.webp`] ?? "";
+  return chibis[`../../assets/roster/chibi/${name}.webp`] ?? "";
+}
+
+/** 抽屉头部展示字段，供各 feature 传给领域无关的 `shared/Drawer`。 */
+export function drawerSpeaker(
+  who: RosterId,
+  mood: Mood,
+  t: (key: string) => string,
+) {
+  return {
+    accent: ROSTER[who].color,
+    avatar: chibiOf(who, mood),
+    speaker: t(`roster.${who}.name`),
+    brand: who !== "new" ? ROSTER[who].brand : undefined,
+  };
 }

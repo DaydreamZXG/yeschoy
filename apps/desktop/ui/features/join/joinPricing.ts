@@ -1,20 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AccountModel } from "../account/session";
+import type { AccountModel } from "../../domain/account/session";
 import type {
   ActivationToolId,
   ModelBinding,
-} from "../configuration/activation";
+} from "../../domain/configuration/activation";
 import {
   DEFAULT_BILLING_GROUP,
   chooseBillingGroup,
-} from "../configuration/billing";
-import type { ToolConnection } from "../configuration/connections";
-import type { AccountLineId } from "../account/lineId";
+} from "../../domain/configuration/billing";
+import type { ToolConnection } from "../../domain/configuration/connections";
+import type { AccountLineId } from "../../domain/account/lineId";
 import {
   isImageGenerationModel,
   modelDisplayName,
-} from "../model-profiles/profile";
+} from "../../domain/model-profiles/profile";
 import {
   bestSavingLabel,
   joinModel,
@@ -25,10 +25,15 @@ import {
   savingLabel,
   savingOf,
   type CardPicks,
-} from "./cardInfo";
+} from "../../domain/configuration/cardInfo";
 import { brokenOf } from "./joinScan";
-import { ROSTER_IDS, characterOfModel, type RosterId } from "./roster";
-import { workerOf } from "./stageState";
+import {
+  ROSTER_IDS,
+  characterOfModel,
+  type RosterId,
+} from "../../domain/roster/roster";
+import { workerOf } from "../../domain/configuration/connectionState";
+import { joinToolExtras } from "./tools";
 
 interface Input {
   open: boolean;
@@ -174,9 +179,11 @@ export function useJoinPricing({
                 : plansOf(id).length > 0)),
         );
   const companions = companionsFor(billingGroup);
-  // WorkBuddy 的型号目录只加不删：已经接进去的型号不给去掉，免得留下一个用不了的型号。
+  // 只加不删的应用（如 WorkBuddy）：已经接进去的型号不给去掉，免得留下一个用不了的型号。
+  const extrasSpec = joinToolExtras(app);
   const frozen = (id: string) =>
-    app === "workbuddy" && remembered.some((item) => item.modelId === id);
+    !!extrasSpec.appendOnlyCatalog &&
+    remembered.some((item) => item.modelId === id);
   const along = (id: string) =>
     frozen(id) ||
     (extras[id]?.on ?? remembered.some((item) => item.modelId === id));

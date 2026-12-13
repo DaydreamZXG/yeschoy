@@ -1,73 +1,80 @@
-import claudeIcon from "../assets/icons/official-claude.png";
-import clineIcon from "../assets/icons/official-cline.png";
-import hermesIcon from "../assets/icons/official-hermes.png";
-import openclawIcon from "../assets/icons/official-openclaw.png";
-import codexIcon from "../assets/icons/official-codex.png";
-import piIcon from "../assets/icons/official-pi.svg";
-import dshIcon from "../assets/icons/official-dsh.svg";
-import opencodeIcon from "../assets/icons/official-opencode.svg";
-import workbuddyIcon from "../assets/icons/official-workbuddy.svg";
-import cursorppIcon from "../assets/icons/cursorpp.svg";
-import zcodeIcon from "../assets/icons/official-zcode.png";
+import claudeIcon from "../../assets/icons/official-claude.png";
+import clineIcon from "../../assets/icons/official-cline.png";
+import hermesIcon from "../../assets/icons/official-hermes.png";
+import openclawIcon from "../../assets/icons/official-openclaw.png";
+import codexIcon from "../../assets/icons/official-codex.png";
+import piIcon from "../../assets/icons/official-pi.svg";
+import dshIcon from "../../assets/icons/official-dsh.svg";
+import opencodeIcon from "../../assets/icons/official-opencode.svg";
+import workbuddyIcon from "../../assets/icons/official-workbuddy.svg";
+import cursorppIcon from "../../assets/icons/cursorpp.svg";
+import zcodeIcon from "../../assets/icons/official-zcode.png";
 import type { ActivationToolId } from "../configuration/activation";
+import { TOOL_REGISTRY } from "../configuration/toolRegistry.generated";
 
-/**
- * 工具清单唯一展示源（PRD §3.2 定案）。
- *
- * - `WORKBENCH_APPS`：已支持接入的应用。Claude Code / Claude Desktop / Codex / WorkBuddy / DeepSeek Harness / Pi / OpenCode / Cline / Hermes Agent / OpenClaw / Cursor++ / ZCode。
- * - `COMING_SOON_APPS`：标注「即将支持」的应用，只展示、不提供接入入口。
- *
- * 这份清单加上 `RETIRED_APPS`，和 `ACTIVATION_TOOL_IDS`（activation.ts）以及
- * 原生注册表的快照（contracts/tool-registry.golden.json）必须是同一批应用，名字
- * 也要一致，由 appCatalog.test.ts 和 configuration/toolRegistry.test.ts 检查。
- * 增删工具先改原生注册表，再同步这里。
- */
-export const WORKBENCH_APPS: {
+export interface WorkbenchApp {
   id: ActivationToolId;
   name: string;
   icon?: string;
   mark?: string;
   /** 常用的默认露在外面；不常用的收在「还有几个」里。 */
   common: boolean;
-}[] = [
-  {
-    id: "claude_desktop",
-    name: "Claude Desktop",
-    icon: claudeIcon,
-    common: true,
-  },
-  {
-    id: "codex_desktop",
-    name: "Codex",
-    icon: codexIcon,
-    common: true,
-  },
-  { id: "opencode", name: "OpenCode", icon: opencodeIcon, common: true },
-  {
-    id: "claude_code",
-    name: "Claude Code",
-    icon: claudeIcon,
-    common: true,
-  },
-  {
-    id: "workbuddy",
-    name: "WorkBuddy",
-    icon: workbuddyIcon,
-    common: true,
-  },
-  { id: "pi", name: "Pi", icon: piIcon, common: true },
-  {
-    id: "dsh_desktop",
-    name: "DeepSeek Harness",
-    icon: dshIcon,
-    common: false,
-  },
-  { id: "cline", name: "Cline", icon: clineIcon, common: false },
-  { id: "hermes", name: "Hermes Agent", icon: hermesIcon, common: false },
-  { id: "openclaw", name: "OpenClaw", icon: openclawIcon, common: false },
-  { id: "cursorpp", name: "Cursor++", icon: cursorppIcon, common: false },
-  { id: "zcode", name: "ZCode", icon: zcodeIcon, common: false },
+}
+
+/** 图标与工具 ID 穷尽映射：新增应用时 TypeScript 会要求补齐这里。 */
+const TOOL_ICONS: Record<ActivationToolId, string> = {
+  claude_code: claudeIcon,
+  claude_desktop: claudeIcon,
+  codex_desktop: codexIcon,
+  pi: piIcon,
+  opencode: opencodeIcon,
+  dsh_web: dshIcon,
+  workbuddy: workbuddyIcon,
+  dsh_desktop: dshIcon,
+  cline: clineIcon,
+  hermes: hermesIcon,
+  openclaw: openclawIcon,
+  cursorpp: cursorppIcon,
+  zcode: zcodeIcon,
+};
+
+/** 常用应用的界面展示顺序；其余应用按注册表顺序排在后面并收进「还有几个」。 */
+const COMMON_ORDER: readonly ActivationToolId[] = [
+  "claude_desktop",
+  "codex_desktop",
+  "opencode",
+  "claude_code",
+  "workbuddy",
+  "pi",
 ];
+
+function entryToApp(
+  entry: (typeof TOOL_REGISTRY)[number],
+): WorkbenchApp & { icon: string } {
+  return {
+    id: entry.id,
+    name: entry.displayName,
+    icon: TOOL_ICONS[entry.id],
+    common: COMMON_ORDER.includes(entry.id),
+  };
+}
+
+/**
+ * 工具清单唯一展示源（PRD §3.2 定案），ID、展示名与退役状态全部派生自
+ * `TOOL_REGISTRY`（`pnpm gen:registry`）。
+ */
+export const WORKBENCH_APPS: WorkbenchApp[] = TOOL_REGISTRY.filter(
+  (entry) => entry.acceptsNew,
+)
+  .map(entryToApp)
+  .sort((a, b) => {
+    const ai = COMMON_ORDER.indexOf(a.id);
+    const bi = COMMON_ORDER.indexOf(b.id);
+    if (ai >= 0 && bi >= 0) return ai - bi;
+    if (ai >= 0) return -1;
+    if (bi >= 0) return 1;
+    return 0;
+  });
 
 /** 「即将支持」的应用：仅展示，无适配器、无接入入口（PRD §3.2）。 */
 export const COMING_SOON_APPS: {
@@ -88,22 +95,11 @@ export function appDisplayName(
 }
 
 /**
- * 不再让人新接的应用。DSH 改成桌面应用（`dsh_desktop`）以后网页版退役了：
+ * 不再让人新接的应用（由注册表的 `acceptsNew: false` 派生）：
  * 名单里不列它，也不能新接；以前接过的照样露在首页，能「放回去」。
  */
-export const RETIRED_APPS = [
-  {
-    id: "dsh_web",
-    name: "DSH web",
-    icon: dshIcon,
-    common: false,
-  },
-] as const satisfies readonly {
-  id: ActivationToolId;
-  name: string;
-  icon: string;
-  common: boolean;
-}[];
+export const RETIRED_APPS: readonly (WorkbenchApp & { icon: string })[] =
+  TOOL_REGISTRY.filter((entry) => !entry.acceptsNew).map(entryToApp);
 
 export function isRetiredApp(appId: string): boolean {
   return RETIRED_APPS.some((app) => app.id === appId);

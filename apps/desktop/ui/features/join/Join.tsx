@@ -1,22 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { AccountModel } from "../account/session";
-import type { ActivationToolId } from "../configuration/activation";
+import type { AccountModel } from "../../domain/account/session";
+import type { ActivationToolId } from "../../domain/configuration/activation";
 import type {
   ConnectionResponse,
   ToolConnection,
-} from "../configuration/connections";
-import type { OpenResult } from "../configuration/launchApi";
-import type { AccountLineId } from "../account/lineId";
-import { appDisplayName, findApp } from "../workbench/appCatalog";
-import type { CardPicks } from "./cardInfo";
+} from "../../domain/configuration/connections";
+import type { OpenResult } from "../../domain/configuration/launchApi";
+import type { AccountLineId } from "../../domain/account/lineId";
+import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
+import type { CardPicks } from "../../domain/configuration/cardInfo";
 import { JoinPick } from "./JoinPick";
 import { JoinWork } from "./JoinWork";
 import { useJoinActivate, type Joined } from "./joinActivate";
 import { useJoinPricing } from "./joinPricing";
 import { useJoinScan } from "./joinScan";
-import type { ProviderPreset } from "./providers";
-import { ROSTER, type RosterId } from "./roster";
+import type { ProviderPreset } from "../../domain/station/providers";
+import { ROSTER, type RosterId } from "../../domain/roster/roster";
 
 export type { Joined };
 
@@ -154,7 +154,7 @@ export function Join({
         className="panel glass jn"
         role="dialog"
         aria-modal="true"
-        aria-label={t("kaifan.join.title")}
+        aria-label={t("screens.join.title")}
         style={{ ["--c" as string]: ROSTER[pricing.who].color }}
         ref={panel}
         tabIndex={-1}
@@ -166,7 +166,7 @@ export function Join({
           <button
             type="button"
             className="x"
-            aria-label={t("kaifan.close")}
+            aria-label={t("screens.close")}
             onClick={onClose}
           >
             ×

@@ -522,6 +522,23 @@ R5 之后：`run-rust-tests.py` 1033 个通过、4 个按名单跳过，8 个测
 
 R7 之后实测（同一台机器，增量）：`run-rust-tests.py` 1035 个通过、4 个按名单跳过，12 个测试二进制，墙钟 34.7 秒（R0 基线 33.6 秒，+3.3%）；全部 11 个领域 crate 对 `tauri` 的正常依赖为 0；`scripts/ci` Python 单测 37/37 通过。
 
+### R8 实施记录
+
+分三步提交：第一步在 `yeschoy-registry` 新增 `direct`、`terminal`、`live_reload`、`model_room` 四个前端派生字段并刷新 `contracts/tool-registry.golden.json`；第二步纯 `git mv` 将前端重组为 `app/features/domain/platform/shared/styles` 六层并将 `catalog.json` 移入 `contracts/model-catalog.json`（登记进 `.git-blame-ignore-revs`）；第三步落地生成脚本、派生改造、组件/文案改名与分层守卫。
+
+和设计不一样、或者设计没写到的地方：
+
+- **`Drawer` 放进 `shared/` 并脱敏领域依赖。** `Drawer` 原先直接读 `ROSTER`/`chibiOf`；抽成纯展示属性（`accent`/`avatar`/`speaker`/`brand`），由 `domain/roster/roster.ts` 提供 `drawerSpeaker()` 拼装，满足「`shared` 谁都能用但只依赖 `platform`」。
+- **跨屏/跨层共用的三处小概念上移。** 退出对话框触发信号抽到 `shared/quitSignal.ts`（`WindowBar` 与 `Settings` 不再 import `features/shutdown/Shutdown`）；`isConnected`/`onOtherStation`/`workerOf` 抽到 `domain/configuration/connectionState.ts`（`checkup` 与各 feature 不再反向 import `app/stageState`）；`Joined` 类型抽到 `domain/configuration/joined.ts`（`Reveal` 和 `overlay` 不再依赖 `features/join/Join`）。
+- **`OtherApps.tsx` 留在 `features/join/` 内。** 它只被 `JoinApps.tsx` 使用，留在 `features/join/` 内避免制造 feature 间相互 import。
+- **6 处按应用手写列表全部改由生成物派生。** 新增 `scripts/gen-registry.mjs`（`pnpm gen:registry`，支持 `--check`）生成 `domain/configuration/toolRegistry.generated.ts`；`ACTIVATION_TOOL_IDS`、`WORKBENCH_APPS`/`RETIRED_APPS`（保留 `TOOL_ICONS` 穷尽映射和 `COMMON_ORDER` 界面排序）、`cardInfo` 的 `DIRECT_APPS`/`modelRoom`、`joinOutcome` 的 `usesTerminal`、`undo` 的 `LIVE` 全部从 `TOOL_REGISTRY`/`TOOL_BY_ID` 派生；`toolRegistry.test.ts` 新增 `--check` 守卫防止生成物过期。
+- **`features/join/tools/` 收拢接入屏的按应用分支。** `cursorpp.tsx`（同意勾选、禁止手选路径/引导下载）与 `workbuddy.ts`（目录只加不删）通过 `tools/index.ts` 注册，`JoinNotes`/`JoinFooter`/`joinPricing` 不再手写 `app === "cursorpp"` / `app === "workbuddy"`。
+- **`kaifan` 从目录、根组件名与 i18n 命名空间退出。** `KaifanApp` 改名 `App`；`zh.json`/`en.json` 顶层 `kaifan` 改名 `screens`，27 个文件共 482 处文案键同步切换，`i18n.test.ts` 守住不再出现顶层 `kaifan` 键。用户数据兼容键（`localStorage` 的 `kaifan.*`、`kaifan-card-picks`）、CSS 类名和 `data-testid` 保持不动。
+- **内置型号目录移入 `contracts/model-catalog.json`。** `yeschoy-catalog` 不再跨目录 `include_str!` 前端源码目录；`verify-model-catalog.mjs`、`publish-model-catalog.mjs` 及对应测试同步指向 `contracts/model-catalog.json`。
+- **守卫更新。** `importDirection.test.ts` 扩为检查 `app → features → domain → platform`、`shared → platform`、feature 间禁止互引，以及 `domain/account` 不引 `domain/configuration`；`platform/ipc/boundary.test.ts`、`noInlineChinese.test.ts`、`styles/cssClassNames.test.ts`、`dev/ipcContract.test.ts`、`.github/labeler.yml`、`scripts/qa/station-connect-t5-acceptance.sh` 同步更新路径。
+
+R8 之后实测：`pnpm typecheck` 通过、`pnpm test:unit` 67 个文件 738 个用例全绿（基线 731）、`pnpm format:check` 通过、`pnpm build:renderer` 通过、`pnpm verify:catalog` 通过；`run-rust-tests.py` 1035 个原生测试全绿、`cargo clippy --locked --workspace --all-targets -- -D warnings` 与 `cargo build -p yeschoy-desktop` 全绿。
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

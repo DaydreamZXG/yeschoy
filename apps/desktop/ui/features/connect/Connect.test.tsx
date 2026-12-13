@@ -7,27 +7,27 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { openStationConnectPage } from "../account/openStationConnectPage";
-import { connectWithKey } from "../account/session";
+import { openStationConnectPage } from "../../domain/account/openStationConnectPage";
+import { connectWithKey } from "../../domain/account/session";
 import { Connect } from "./Connect";
-import { resetProviderPresetsForTest } from "./providers";
-import { lookAtStation } from "./station";
+import { resetProviderPresetsForTest } from "../../domain/station/providers";
+import { lookAtStation } from "../../domain/station/station";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../account/openStationConnectPage", () => ({
+vi.mock("../../domain/account/openStationConnectPage", () => ({
   openStationConnectPage: vi.fn(),
 }));
-vi.mock("../account/session", async (original) => ({
-  ...(await original<typeof import("../account/session")>()),
+vi.mock("../../domain/account/session", async (original) => ({
+  ...(await original<typeof import("../../domain/account/session")>()),
   connectWithKey: vi.fn(),
 }));
-vi.mock("./station", async (original) => ({
-  ...(await original<typeof import("./station")>()),
+vi.mock("../../domain/station/station", async (original) => ({
+  ...(await original<typeof import("../../domain/station/station")>()),
   lookAtStation: vi.fn(),
 }));
 // 关掉打字机和声音：这里只看流程。
-vi.mock("./sound", async (original) => ({
-  ...(await original<typeof import("./sound")>()),
+vi.mock("../../platform/sound/sound", async (original) => ({
+  ...(await original<typeof import("../../platform/sound/sound")>()),
   prefersCalm: () => true,
 }));
 

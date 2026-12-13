@@ -1,11 +1,12 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
-import type { ActivationToolId } from "../configuration/activation";
-import type { OpenResult } from "../configuration/launchApi";
-import { modelDisplayName } from "../model-profiles/profile";
+import type { ActivationToolId } from "../../domain/configuration/activation";
+import type { OpenResult } from "../../domain/configuration/launchApi";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
 import type { JoinActivate } from "./joinActivate";
 import type { JoinPricing } from "./joinPricing";
 import type { JoinScan } from "./joinScan";
+import { joinToolExtras } from "./tools";
 
 interface Props {
   scan: JoinScan;
@@ -56,39 +57,34 @@ export function JoinFooter({
   } = pricing;
   const { selfInstall, reopening, reopen, undo, fetchAndJoin, fetcher, run } =
     activate;
+  const extras = joinToolExtras(app);
+  const Consent = extras.Consent;
   return (
     <div className="pf">
       <p data-testid="kaifan-join-summary">
         {!modelId
-          ? t("kaifan.join.nobody")
+          ? t("screens.join.nobody")
           : change && !broken
-            ? t(`kaifan.join.already.${change}`, {
+            ? t(`screens.join.already.${change}`, {
                 name,
                 app: appName,
                 was: worker ? t(`roster.${worker}.name`) : "",
               })
-            : t("kaifan.join.summary", { name, app: appName })}
+            : t("screens.join.summary", { name, app: appName })}
         {modelId && <em>{modelDisplayName(modelId)}</em>}
         {modelId && offered.length > 1 && !gone && (
           <em data-testid="kaifan-join-plan">{planName(billingGroup)}</em>
         )}
         {modelId && brought.length > 0 && (
           <em data-testid="kaifan-join-along-count">
-            {t("kaifan.join.alongSummary", {
+            {t("screens.join.alongSummary", {
               count: brought.length,
             })}
           </em>
         )}
       </p>
-      {app === "cursorpp" && !missing && (
-        <label className="cl-note" data-testid="kaifan-join-cursorpp-consent">
-          <input
-            type="checkbox"
-            checked={cursorppAllowed}
-            onChange={(event) => setCursorppAllowed(event.target.checked)}
-          />{" "}
-          {t("kaifan.join.cursorppConsent")}
-        </label>
+      {Consent && !missing && (
+        <Consent checked={cursorppAllowed} onChange={setCursorppAllowed} />
       )}
       <i />
       {retired && onOpen && kept && !broken && (
@@ -99,7 +95,7 @@ export function JoinFooter({
           disabled={reopening}
           onClick={() => void reopen()}
         >
-          {t("kaifan.join.openRetired", { app: appName })}
+          {t("screens.join.openRetired", { app: appName })}
         </button>
       )}
       {(broken || (retired && kept)) &&
@@ -113,8 +109,8 @@ export function JoinFooter({
           >
             {t(
               saved.restoreMode === "original"
-                ? "kaifan.settings.restoreAction"
-                : "kaifan.settings.removeAction",
+                ? "screens.settings.restoreAction"
+                : "screens.settings.removeAction",
             )}
           </button>
         )}
@@ -125,11 +121,11 @@ export function JoinFooter({
           disabled={!modelId || barred || retired || unpriced}
           onClick={() => void fetchAndJoin()}
         >
-          {t("kaifan.join.installGo", { app: appName })}
+          {t("screens.join.installGo", { app: appName })}
         </button>
-      ) : missing && app === "cursorpp" ? null : missing ? (
+      ) : missing && extras.noInstallGuide ? null : missing ? (
         <button type="button" className="go" onClick={() => fetcher.guide(app)}>
-          {t(absent ? "kaifan.join.install" : "kaifan.join.reinstall", {
+          {t(absent ? "screens.join.install" : "screens.join.reinstall", {
             app: appName,
           })}
         </button>
@@ -146,16 +142,16 @@ export function JoinFooter({
             barred ||
             retired ||
             unpriced ||
-            (app === "cursorpp" && !cursorppAllowed)
+            (!!extras.requiresConsent && !cursorppAllowed)
           }
           onClick={() => void run()}
         >
           {t(
             broken
-              ? `kaifan.join.mendGo.${broken}`
+              ? `screens.join.mendGo.${broken}`
               : change
-                ? `kaifan.join.alreadyGo.${change}`
-                : "kaifan.join.go",
+                ? `screens.join.alreadyGo.${change}`
+                : "screens.join.go",
             {
               name,
             },

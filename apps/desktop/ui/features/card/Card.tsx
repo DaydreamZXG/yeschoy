@@ -1,19 +1,19 @@
 import { Fragment, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import type { AccountModel } from "../account/session";
-import type { ActivationToolId } from "../configuration/activation";
+import type { AccountModel } from "../../domain/account/session";
+import type { ActivationToolId } from "../../domain/configuration/activation";
 import {
   DEFAULT_BILLING_GROUP,
   chooseBillingGroup,
-} from "../configuration/billing";
-import type { ToolConnection } from "../configuration/connections";
-import { modelDisplayName } from "../model-profiles/profile";
+} from "../../domain/configuration/billing";
+import type { ToolConnection } from "../../domain/configuration/connections";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
 import {
   RETIRED_APPS,
   WORKBENCH_APPS,
   appDisplayName,
   isRetiredApp,
-} from "../workbench/appCatalog";
+} from "../../domain/workbench/appCatalog";
 import {
   joinModel,
   pickedPlan,
@@ -27,11 +27,11 @@ import {
   savingLabel,
   savingOf,
   type CardPicks,
-} from "./cardInfo";
-import { Drawer } from "./Drawer";
-import type { RosterId } from "./roster";
-import { sound } from "./sound";
-import { workerOf } from "./stageState";
+} from "../../domain/configuration/cardInfo";
+import { Drawer } from "../../shared/Drawer";
+import { drawerSpeaker, type RosterId } from "../../domain/roster/roster";
+import { sound } from "../../platform/sound/sound";
+import { workerOf } from "../../domain/configuration/connectionState";
 
 interface Props {
   open: boolean;
@@ -115,7 +115,7 @@ export function Card({
   const currency = currencyOf(model);
   const money = (value: number) => yuan(value, currency);
   const amount = (value: number | null) =>
-    value === null ? t("kaifan.card.unknown") : money(value);
+    value === null ? t("screens.card.unknown") : money(value);
 
   const planName = (id: string) =>
     planLabelOf(models, id) ??
@@ -129,16 +129,16 @@ export function Card({
     bestSavingLabel(t, models.find((item) => item.id === id)?.billing?.groups);
   const says =
     who === "new"
-      ? t("kaifan.card.say.new")
+      ? t("screens.card.say.new")
       : !model
-        ? t("kaifan.card.say.none")
+        ? t("screens.card.say.none")
         : !plans.length
-          ? t("kaifan.card.say.noPlans")
+          ? t("screens.card.say.noPlans")
           : !now
-            ? t("kaifan.card.say.noPrice", { plan: planName(planId) })
+            ? t("screens.card.say.noPrice", { plan: planName(planId) })
             : plans.length === 1
-              ? t("kaifan.card.say.one", { discount: now })
-              : t("kaifan.card.say.many", {
+              ? t("screens.card.say.one", { discount: now })
+              : t("screens.card.say.many", {
                   plan: planName(planId),
                   discount: now,
                 });
@@ -159,8 +159,8 @@ export function Card({
     <Drawer
       open={open}
       testId="kaifan-card"
-      label={t("kaifan.card.title", { name })}
-      who={who}
+      label={t("screens.card.title", { name })}
+      {...drawerSpeaker(who, "happy", t)}
       says={says}
       onClose={onClose}
       foot={
@@ -171,14 +171,14 @@ export function Card({
             data-testid="kaifan-card-join"
             onClick={() => onJoin(first?.id)}
           >
-            {t("kaifan.card.join", { name })}
+            {t("screens.card.join", { name })}
           </button>
         )
       }
     >
       {who !== "new" && (
         <section>
-          <h4>{t("kaifan.card.good")}</h4>
+          <h4>{t("screens.card.good")}</h4>
           <div className="opts">
             {[1, 2, 3].map((index) => (
               <span className="chip" key={index}>
@@ -190,7 +190,7 @@ export function Card({
       )}
       {ids.length > 0 && (
         <section>
-          <h4>{t("kaifan.card.model")}</h4>
+          <h4>{t("screens.card.model")}</h4>
           <div className="opts">
             {ids.map((id) => {
               const note = models.find((item) => item.id === id)?.description;
@@ -217,8 +217,8 @@ export function Card({
       {plans.length > 0 && (
         <section>
           <h4>
-            {t("kaifan.card.plan")}
-            {plans.length > 1 && <small>{t("kaifan.card.planHint")}</small>}
+            {t("screens.card.plan")}
+            {plans.length > 1 && <small>{t("screens.card.planHint")}</small>}
           </h4>
           <div className="opts">
             {plans.map((item) => (
@@ -233,31 +233,31 @@ export function Card({
                   onPlan(modelId, item.id);
                 }}
               >
-                {item.cheapest && <em>{t("kaifan.card.cheapest")}</em>}
+                {item.cheapest && <em>{t("screens.card.cheapest")}</em>}
                 <b>{planName(item.id)}</b>
-                {item.subscription && <i>{t("kaifan.card.subscription")}</i>}
-                {item.appOnly && <i>{t("kaifan.card.appOnly")}</i>}
-                <small>{saving(item.ratio) || t("kaifan.card.noRatio")}</small>
+                {item.subscription && <i>{t("screens.card.subscription")}</i>}
+                {item.appOnly && <i>{t("screens.card.appOnly")}</i>}
+                <small>{saving(item.ratio) || t("screens.card.noRatio")}</small>
               </button>
             ))}
           </div>
           {plans.some(
             (item) =>
               item.discount?.kind === "off" || item.discount?.kind === "over",
-          ) && <p className="nt">{t("kaifan.card.planNote")}</p>}
+          ) && <p className="nt">{t("screens.card.planNote")}</p>}
         </section>
       )}
       {model && prices && (
         <details>
-          <summary className="lnk">{t("kaifan.card.prices")}</summary>
+          <summary className="lnk">{t("screens.card.prices")}</summary>
           <div className="kv" data-testid="kaifan-card-prices">
-            <span>{t("kaifan.card.perMillion")}</span>
-            <b>{t("kaifan.card.input")}</b>
-            <b>{t("kaifan.card.output")}</b>
-            <span>{t("kaifan.card.official")}</span>
+            <span>{t("screens.card.perMillion")}</span>
+            <b>{t("screens.card.input")}</b>
+            <b>{t("screens.card.output")}</b>
+            <span>{t("screens.card.official")}</span>
             <b>{amount(prices.officialInput)}</b>
             <b>{amount(prices.officialOutput)}</b>
-            <span>{t("kaifan.card.thisPlan")}</span>
+            <span>{t("screens.card.thisPlan")}</span>
             <b>{amount(prices.planInput)}</b>
             <b>{amount(prices.planOutput)}</b>
           </div>
@@ -265,19 +265,19 @@ export function Card({
       )}
       {model && tiered && (
         <details>
-          <summary className="lnk">{t("kaifan.card.prices")}</summary>
+          <summary className="lnk">{t("screens.card.prices")}</summary>
           {tiered.unit === "tokens" ? (
             <div className="kv" data-testid="kaifan-card-prices">
-              <span>{t("kaifan.card.perMillion")}</span>
-              <b>{t("kaifan.card.input")}</b>
-              <b>{t("kaifan.card.output")}</b>
+              <span>{t("screens.card.perMillion")}</span>
+              <b>{t("screens.card.input")}</b>
+              <b>{t("screens.card.output")}</b>
               {tiered.tiers.map((tier, index) => (
                 <Fragment key={index}>
                   {tier.name && <i>{tier.name}</i>}
-                  <span>{t("kaifan.card.official")}</span>
+                  <span>{t("screens.card.official")}</span>
                   <b>{money(tier.officialInput)}</b>
                   <b>{money(tier.officialOutput)}</b>
-                  <span>{t("kaifan.card.thisPlan")}</span>
+                  <span>{t("screens.card.thisPlan")}</span>
                   <b>{amount(tier.planInput)}</b>
                   <b>{amount(tier.planOutput)}</b>
                 </Fragment>
@@ -285,31 +285,31 @@ export function Card({
             </div>
           ) : (
             <div className="kv kv1" data-testid="kaifan-card-prices">
-              <span>{t("kaifan.card.perRequest")}</span>
+              <span>{t("screens.card.perRequest")}</span>
               <b />
               {tiered.tiers.map((tier, index) => (
                 <Fragment key={index}>
                   {tier.name && <i>{tier.name}</i>}
-                  <span>{t("kaifan.card.official")}</span>
+                  <span>{t("screens.card.official")}</span>
                   <b>{money(tier.official)}</b>
-                  <span>{t("kaifan.card.thisPlan")}</span>
+                  <span>{t("screens.card.thisPlan")}</span>
                   <b>{amount(tier.plan)}</b>
                 </Fragment>
               ))}
             </div>
           )}
           {tiered.tiers.length > 1 && (
-            <p className="nt">{t("kaifan.card.tierNote")}</p>
+            <p className="nt">{t("screens.card.tierNote")}</p>
           )}
         </details>
       )}
       {model && !priced && (
         <p className="nt" data-testid="kaifan-card-prices">
-          {t("kaifan.card.noPrices")}
+          {t("screens.card.noPrices")}
         </p>
       )}
       <section>
-        <h4>{t("kaifan.card.jobs")}</h4>
+        <h4>{t("screens.card.jobs")}</h4>
         {jobs.length ? (
           <ul className="jobs">
             {jobs.map((job) => (
@@ -323,9 +323,9 @@ export function Card({
             ))}
           </ul>
         ) : (
-          <p className="nt">{t("kaifan.card.noJobs")}</p>
+          <p className="nt">{t("screens.card.noJobs")}</p>
         )}
-        {stale && <p className="nt warn">{t("kaifan.card.stale")}</p>}
+        {stale && <p className="nt warn">{t("screens.card.stale")}</p>}
       </section>
     </Drawer>
   );

@@ -1,4 +1,4 @@
-import { whyOf } from "./joinOutcome";
+import { whyOf } from "../features/join/joinOutcome";
 import {
   useCallback,
   useEffect,
@@ -13,39 +13,43 @@ import {
   initialAccountLineId,
   readAccountLinePreference,
   writeAccountLinePreference,
-} from "../account/accountLinePreference";
-import { useAccountSession } from "../account/useAccountSession";
-import type { ActivationToolId } from "../configuration/activation";
+} from "../domain/account/accountLinePreference";
+import { useAccountSession } from "../domain/account/useAccountSession";
+import type { ActivationToolId } from "../domain/configuration/activation";
 import {
   ConnectionProvider,
   useToolConnections,
-} from "../configuration/connections";
+} from "../domain/configuration/connections";
 import {
   isAccountLineId,
   isStationKeyLineId,
   type AccountLineId,
-} from "../account/lineId";
-import { isImageGenerationModel } from "../model-profiles/profile";
-import { refreshModelCatalog } from "../model-profiles/remoteCatalog";
-import { ShutdownHost } from "./Shutdown";
-import { useDesktopUpdate } from "../update/UpdateProvider";
-import { appDisplayName, appsForHome, findApp } from "../workbench/appCatalog";
+} from "../domain/account/lineId";
+import { isImageGenerationModel } from "../domain/model-profiles/profile";
+import { refreshModelCatalog } from "../domain/model-profiles/remoteCatalog";
+import { ShutdownHost } from "../features/shutdown/Shutdown";
+import { useDesktopUpdate } from "../domain/update/UpdateProvider";
+import {
+  appDisplayName,
+  appsForHome,
+  findApp,
+} from "../domain/workbench/appCatalog";
 import { Boot } from "./Boot";
-import { Card } from "./Card";
+import { Card } from "../features/card/Card";
 import {
   pickedModel,
   readCardPicks,
   storeCardPicks,
   type CardPicks,
-} from "./cardInfo";
-import { Connect } from "./Connect";
+} from "../domain/configuration/cardInfo";
+import { Connect } from "../features/connect/Connect";
 import { Fx, type FxHandle } from "./Fx";
-import { Ledger } from "./Ledger";
-import { News } from "./News";
-import { useNotices } from "./useNotices";
-import { Join, type Joined } from "./Join";
+import { Ledger } from "../features/ledger/Ledger";
+import { News } from "../features/news/News";
+import { useNotices } from "../features/news/useNotices";
+import { Join, type Joined } from "../features/join/Join";
 import { CLOSED, coverage, reduce } from "./overlay";
-import { Reveal } from "./Reveal";
+import { Reveal } from "../features/reveal/Reveal";
 import {
   ROSTER,
   ROSTER_IDS,
@@ -54,22 +58,30 @@ import {
   storePickedCharacter,
   type Mood,
   type RosterId,
-} from "./roster";
-import { armSound, sound } from "./sound";
+} from "../domain/roster/roster";
+import { armSound, sound } from "../platform/sound/sound";
 import { Stage, type StageLine } from "./Stage";
 import { deriveStage, onOtherStation, workerOf } from "./stageState";
-import { originOfLine, reportOf, type CheckReport } from "./checkup";
-import type { AccountStatus } from "../account/session";
-import { Settings } from "./Settings";
-import { presetOfLine, stationLabel, useProviderPresets } from "./providers";
-import { hostOfLine, lookAtStation } from "./station";
-import { TrustAsk } from "./TrustAsk";
+import {
+  originOfLine,
+  reportOf,
+  type CheckReport,
+} from "../domain/diagnostics/checkup";
+import type { AccountStatus } from "../domain/account/session";
+import { Settings } from "../features/settings/Settings";
+import {
+  presetOfLine,
+  stationLabel,
+  useProviderPresets,
+} from "../domain/station/providers";
+import { hostOfLine, lookAtStation } from "../domain/station/station";
+import { TrustAsk } from "../features/trust/TrustAsk";
 import { WindowBar, windowFrame } from "./WindowBar";
 import {
   trustAnswerPending,
   useStationLink,
   type LinkEvent,
-} from "./useStationLink";
+} from "../domain/station/useStationLink";
 
 /** 站点连不上时，隔这么久自己再试一次，不等用户来点。 */
 const RETRY_MS = 20_000;
@@ -80,7 +92,7 @@ const REREAD_TIMES = 3;
 const REFOCUS_MS = 5_000;
 const HOME_APPS = 5;
 
-export function KaifanApp() {
+export function App() {
   const { t } = useTranslation();
   const stage = useRef<HTMLDivElement>(null);
   const [frame] = useState(windowFrame);
@@ -98,7 +110,7 @@ export function KaifanApp() {
 
   useEffect(() => {
     armSound();
-    document.title = t("kaifan.appName");
+    document.title = t("screens.appName");
     void refreshModelCatalog().catch(() => undefined);
   }, [t]);
 
@@ -215,7 +227,7 @@ export function KaifanApp() {
     setRetrying(false);
     if (result?.status === "signed_in") {
       sound.ok();
-      setLine({ text: t("kaifan.home.backOnline"), at: Date.now() });
+      setLine({ text: t("screens.home.backOnline"), at: Date.now() });
     }
   }, [refresh, t]);
   useEffect(() => {
@@ -293,7 +305,7 @@ export function KaifanApp() {
     if (!updateReady || phase !== "home" || told.current === newVersion) return;
     told.current = newVersion;
     setLine({
-      text: t("kaifan.home.updateReady", { version: newVersion }),
+      text: t("screens.home.updateReady", { version: newVersion }),
       at: Date.now(),
     });
   }, [newVersion, phase, t, updateReady]);
@@ -305,8 +317,8 @@ export function KaifanApp() {
     setLine({
       text: t(
         station
-          ? "kaifan.home.rechargeManualHost"
-          : "kaifan.home.rechargeManual",
+          ? "screens.home.rechargeManualHost"
+          : "screens.home.rechargeManual",
         { station },
       ),
       mood: "panic",
@@ -339,16 +351,16 @@ export function KaifanApp() {
     );
     const parts = [
       justConnected.host
-        ? t("kaifan.home.connected", { host: justConnected.host })
-        : t("kaifan.home.connectedNoHost"),
+        ? t("screens.home.connected", { host: justConnected.host })
+        : t("screens.home.connectedNoHost"),
       gone.length
-        ? t("kaifan.home.connectedSome", {
+        ? t("screens.home.connectedSome", {
             count: ROSTER_IDS.length - gone.length,
-            gone: gone.join(t("kaifan.listSeparator")),
+            gone: gone.join(t("screens.listSeparator")),
           })
-        : t("kaifan.home.connectedAll"),
-      cast.new ? t("kaifan.home.connectedNew") : "",
-      state.balance ? "" : t("kaifan.home.connectedNoBalance"),
+        : t("screens.home.connectedAll"),
+      cast.new ? t("screens.home.connectedNew") : "",
+      state.balance ? "" : t("screens.home.connectedNoBalance"),
     ];
     setJustConnected(null);
     setLine({ text: parts.join(""), at: Date.now() });
@@ -385,7 +397,7 @@ export function KaifanApp() {
   const answerTrust = async (accept: boolean) => {
     const failure = await link.answerTrust(accept);
     // 问话还留着的：就在那一屏里说，首页被它盖着看不到。
-    if (trustAnswerPending(failure)) return t("kaifan.trust.retry");
+    if (trustAnswerPending(failure)) return t("screens.trust.retry");
     if (failure)
       setLine({
         text: t(`stationTrust.reason.${failure}`, {
@@ -542,7 +554,7 @@ export function KaifanApp() {
     if (!herald || phase !== "home" || heralded.current === herald.id) return;
     heralded.current = herald.id;
     setLine({
-      text: t("kaifan.news.banner", { title: herald.title }),
+      text: t("screens.news.banner", { title: herald.title }),
       at: Date.now(),
     });
   }, [herald, phase, t]);

@@ -19,3 +19,6 @@
 
 # chore(layout): 搬文件：还原、安装、接入各成一个 crate（R7，纯 git mv）
 6373a191764df01a676c1632d34e19b8c32ab745
+
+# chore(layout): 搬文件：前端按 app/features/domain/platform/shared/styles 分层，catalog.json 移入 contracts（R8，纯 git mv）
+6fe3644f18c8100837c61aed682c0cf7c1ff8468

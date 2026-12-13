@@ -1,6 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ROSTER, chibiOf, type Mood, type RosterId } from "./roster";
 import { useTyped } from "./useTyped";
 
 interface Props {
@@ -9,9 +8,14 @@ interface Props {
   testId: string;
   /** 读屏软件念的面板名。 */
   label: string;
-  /** 这块面板由谁来说。 */
-  who: RosterId;
-  mood?: Mood;
+  /** 抽屉强调色。 */
+  accent: string;
+  /** 头部角色头像地址。 */
+  avatar: string;
+  /** 头部说话人姓名。 */
+  speaker: string;
+  /** 头部说话人牌子名（转校生为空）。 */
+  brand?: string;
   /** 她说的那一句；面板关着时不说。 */
   says: string;
   children: ReactNode;
@@ -30,8 +34,10 @@ export function Drawer({
   open,
   testId,
   label,
-  who,
-  mood = "happy",
+  accent,
+  avatar,
+  speaker,
+  brand,
   says,
   children,
   foot,
@@ -86,22 +92,22 @@ export function Drawer({
         aria-label={label}
         tabIndex={-1}
         ref={panel}
-        style={{ ["--hc" as string]: ROSTER[who].color }}
+        style={{ ["--hc" as string]: accent }}
       >
         <button
           type="button"
           className="x"
-          aria-label={t("kaifan.drawer.close")}
+          aria-label={t("screens.drawer.close")}
           onClick={onClose}
         >
           ×
         </button>
         <header className="dh">
-          <img src={chibiOf(who, mood)} alt="" />
+          <img src={avatar} alt="" />
           <div>
             <small className="who">
-              {t(`roster.${who}.name`)}
-              {who !== "new" && <small>{ROSTER[who].brand}</small>}
+              {speaker}
+              {brand && <small>{brand}</small>}
             </small>
             <p aria-live="polite" data-testid={`${testId}-says`}>
               {typed}

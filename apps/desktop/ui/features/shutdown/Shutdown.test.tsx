@@ -1,4 +1,4 @@
-import { ACTIVATION_TOOL_IDS } from "../configuration/activation";
+import { ACTIVATION_TOOL_IDS } from "../../domain/configuration/activation";
 import { StrictMode } from "react";
 import {
   act,
@@ -11,12 +11,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useConnections } from "../configuration/connections";
+import { useConnections } from "../../domain/configuration/connections";
 import { ShutdownHost, askToQuit } from "./Shutdown";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("../configuration/connections", () => ({
+vi.mock("../../domain/configuration/connections", () => ({
   useConnections: vi.fn(() => null),
 }));
 

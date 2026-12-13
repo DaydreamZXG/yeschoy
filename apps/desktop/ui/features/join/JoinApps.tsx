@@ -1,12 +1,15 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
-import type { ToolConnection } from "../configuration/connections";
-import type { AccountLineId } from "../account/lineId";
-import { RETIRED_APPS, WORKBENCH_APPS } from "../workbench/appCatalog";
+import type { ToolConnection } from "../../domain/configuration/connections";
+import type { AccountLineId } from "../../domain/account/lineId";
+import {
+  RETIRED_APPS,
+  WORKBENCH_APPS,
+} from "../../domain/workbench/appCatalog";
 import type { JoinPricing } from "./joinPricing";
 import type { JoinScan } from "./joinScan";
-import { sound } from "./sound";
-import { workerOf } from "./stageState";
+import { sound } from "../../platform/sound/sound";
+import { workerOf } from "../../domain/configuration/connectionState";
 
 interface Props {
   lineId: AccountLineId;
@@ -81,8 +84,8 @@ export function JoinApps({
           >
             {item.icon && <img src={item.icon} alt="" />}
             {item.name}
-            {absent && <small>{t("kaifan.join.absent")}</small>}
-            {partial && <small>{t("kaifan.join.incomplete")}</small>}
+            {absent && <small>{t("screens.join.absent")}</small>}
+            {partial && <small>{t("screens.join.incomplete")}</small>}
             {there && !absent && !partial && (
               <small>{t(`roster.${there}.name`)}</small>
             )}
@@ -97,8 +100,8 @@ export function JoinApps({
           onClick={() => setMoreApps((shown) => !shown)}
         >
           {moreApps
-            ? t("kaifan.join.lessApps")
-            : t("kaifan.join.moreApps", { count: rare.length })}
+            ? t("screens.join.lessApps")
+            : t("screens.join.moreApps", { count: rare.length })}
         </button>
       )}
       <button
@@ -112,7 +115,7 @@ export function JoinApps({
           sound.pop(520);
         }}
       >
-        {t("kaifan.join.otherApps")}
+        {t("screens.join.otherApps")}
       </button>
     </div>
   );

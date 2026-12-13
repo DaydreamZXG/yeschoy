@@ -38,41 +38,43 @@ function filesMatching(pattern: RegExp, except: string[] = []): string[] {
 }
 
 describe("前端到原生命令的边界", () => {
-  it("只有 ipc/invoke.ts 认得 @tauri-apps/api/core", () => {
-    // i18n/language.ts 也是经 `import("../ipc/invoke")` 懒加载，不直接碰原生包。
-    expect(filesMatching(/@tauri-apps\/api\/core/, ["ipc/invoke.ts"])).toEqual(
-      [],
-    );
+  it("只有 platform/ipc/invoke.ts 认得 @tauri-apps/api/core", () => {
+    // platform/i18n/language.ts 也是经 `import("../ipc/invoke")` 懒加载，不直接碰原生包。
+    expect(
+      filesMatching(/@tauri-apps\/api\/core/, ["platform/ipc/invoke.ts"]),
+    ).toEqual([]);
   });
 
-  it("界面组件（kaifan/）不直接 import 原生 core，也不写命令名", () => {
-    const direct = filesMatching(/@tauri-apps\/api\/core/).filter((name) =>
-      name.startsWith("kaifan/"),
-    );
+  it("界面组件（app/、features/、shared/）不直接 import 原生 core，也不写命令名", () => {
+    const isUi = (name: string) =>
+      name.startsWith("app/") ||
+      name.startsWith("features/") ||
+      name.startsWith("shared/");
+    const direct = filesMatching(/@tauri-apps\/api\/core/).filter(isUi);
     expect(direct).toEqual([]);
-    // 命令名只在 ipc/desktop.ts 和领域模块的 api 文件里；组件里出现 `invoke(`
+    // 命令名只在 platform/ipc/desktop.ts 和领域模块的 api 文件里；组件里出现 `invoke(`
     // 说明有人绕过了具名函数。
+    expect(filesMatching(/\binvoke\s*[<(]/).filter(isUi)).toEqual([]);
+  });
+
+  it("requestId 只由 platform/ipc/requestId.ts 生成", () => {
     expect(
-      filesMatching(/\binvoke\s*[<(]/).filter((name) =>
-        name.startsWith("kaifan/"),
-      ),
+      filesMatching(/Date\.now\(\)\.toString\(36\)/, [
+        "platform/ipc/requestId.ts",
+      ]),
     ).toEqual([]);
   });
 
-  it("requestId 只由 ipc/requestId.ts 生成", () => {
+  it("reasonCode 的格式只在 platform/ipc/contract.ts 里写一遍", () => {
     expect(
-      filesMatching(/Date\.now\(\)\.toString\(36\)/, ["ipc/requestId.ts"]),
+      filesMatching(/a-z0-9_\]\{1,80\}/, ["platform/ipc/contract.ts"]),
     ).toEqual([]);
   });
 
-  it("reasonCode 的格式只在 ipc/contract.ts 里写一遍", () => {
-    expect(filesMatching(/a-z0-9_\]\{1,80\}/, ["ipc/contract.ts"])).toEqual([]);
-  });
-
-  it("「是不是对象」的谓词只在 ipc/contract.ts 里声明", () => {
+  it("「是不是对象」的谓词只在 platform/ipc/contract.ts 里声明", () => {
     const declared =
       /(?:function\s+\w+\s*\([^)]*\)|const\s+\w+\s*=\s*\([^)]*\))\s*:\s*\w+\s+is\s+Record<string,\s*unknown>/;
-    expect(filesMatching(declared, ["ipc/contract.ts"])).toEqual([]);
+    expect(filesMatching(declared, ["platform/ipc/contract.ts"])).toEqual([]);
   });
 
   it("这些扫描自己抓得到该抓的东西", () => {

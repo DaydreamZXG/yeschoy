@@ -1,36 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import type { ActivationToolId } from "../configuration/activation";
-import type { ConnectionResponse } from "../configuration/connections";
-import type { OpenResult } from "../configuration/launchApi";
-import type { AccountLineId } from "../account/lineId";
-import { useActivationTask } from "../configuration/useActivationTask";
-import type { InstallationProgress } from "../installation/api";
+import type { ActivationToolId } from "../../domain/configuration/activation";
+import type { ConnectionResponse } from "../../domain/configuration/connections";
+import type { Joined } from "../../domain/configuration/joined";
+import type { OpenResult } from "../../domain/configuration/launchApi";
+import type { AccountLineId } from "../../domain/account/lineId";
+import { useActivationTask } from "../../domain/configuration/useActivationTask";
+import type { InstallationProgress } from "../../domain/installation/api";
 import {
   clearManualLocation,
   pickManualLocation,
   type ManualLocationOutcome,
-} from "../installation/manualLocationApi";
+} from "../../domain/installation/manualLocationApi";
 import { installOutcome, joinOutcome, type JoinOutcome } from "./joinOutcome";
 import type { JoinPricing } from "./joinPricing";
 import type { JoinScan } from "./joinScan";
-import type { RosterId } from "./roster";
-import { sound } from "./sound";
-import { undoFailed, undoKey, type UndoKey } from "./undo";
-import { useInstall } from "./useInstall";
+import { sound } from "../../platform/sound/sound";
+import {
+  undoFailed,
+  undoKey,
+  type UndoKey,
+} from "../../domain/configuration/undo";
+import { useInstall } from "../../domain/installation/useInstall";
 
-export interface Joined {
-  toolId: ActivationToolId;
-  who: RosterId;
-  modelId: string;
-  /** 应用有没有替用户打开。没打开时照实说，不说成「已经在用了」。 */
-  opened: boolean;
-  /** 打开的是终端窗口，不是应用窗口。 */
-  terminal: boolean;
-  /** 没能替用户打开时，后端说得出的具体原因。 */
-  why?: string;
-  /** 名单里这次没接上的型号（站点没让用）。有就要告诉用户，不能当作全成了。 */
-  skipped: string[];
-}
+export type { Joined };
 
 interface Input {
   open: boolean;

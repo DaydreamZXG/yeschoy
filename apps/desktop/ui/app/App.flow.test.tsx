@@ -6,24 +6,26 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccountProjection } from "../account/session";
-import { useAccountSession } from "../account/useAccountSession";
-import { idleUpdateProjection } from "../update/contract";
-import { useDesktopUpdate } from "../update/UpdateProvider";
-import { KaifanApp } from "./KaifanApp";
+import type { AccountProjection } from "../domain/account/session";
+import { useAccountSession } from "../domain/account/useAccountSession";
+import { idleUpdateProjection } from "../domain/update/contract";
+import { useDesktopUpdate } from "../domain/update/UpdateProvider";
+import { App } from "./App";
 
 // 连接、接入、登场这三屏各有自己的测试；这里只看它们和首页之间怎么交接。
-vi.mock("../account/useAccountSession", () => ({
+vi.mock("../domain/account/useAccountSession", () => ({
   useAccountSession: vi.fn(),
 }));
 const tools = vi.hoisted(() => ({
   now: {} as Record<string, unknown>,
 }));
-vi.mock("../configuration/connections", async (load) => ({
-  ...(await load<typeof import("../configuration/connections")>()),
+vi.mock("../domain/configuration/connections", async (load) => ({
+  ...(await load<typeof import("../domain/configuration/connections")>()),
   useToolConnections: () => tools.now,
 }));
-vi.mock("../update/UpdateProvider", () => ({ useDesktopUpdate: vi.fn() }));
+vi.mock("../domain/update/UpdateProvider", () => ({
+  useDesktopUpdate: vi.fn(),
+}));
 vi.mock("./Boot", async () => {
   const { useEffect } = await import("react");
   return {
@@ -33,27 +35,30 @@ vi.mock("./Boot", async () => {
     },
   };
 });
-vi.mock("../model-profiles/remoteCatalog", () => ({
+vi.mock("../domain/model-profiles/remoteCatalog", () => ({
   refreshModelCatalog: () => Promise.resolve(),
 }));
-vi.mock("./Shutdown", () => ({ ShutdownHost: () => null, askToQuit: vi.fn() }));
-vi.mock("./useStationLink", () => ({
+vi.mock("../features/shutdown/Shutdown", () => ({
+  ShutdownHost: () => null,
+  askToQuit: vi.fn(),
+}));
+vi.mock("../domain/station/useStationLink", () => ({
   trustAnswerPending: () => false,
   useStationLink: () => ({ trustOrigin: null, answerTrust: vi.fn() }),
 }));
-vi.mock("../workbench/announcements", async (load) => ({
-  ...(await load<typeof import("../workbench/announcements")>()),
+vi.mock("../domain/workbench/announcements", async (load) => ({
+  ...(await load<typeof import("../domain/workbench/announcements")>()),
   readAnnouncements: () => Promise.resolve({ available: false, notices: [] }),
 }));
 vi.mock("./Fx", async () => {
   const { forwardRef } = await import("react");
   return { Fx: forwardRef(() => null) };
 });
-vi.mock("./sound", async (original) => ({
-  ...(await original<typeof import("./sound")>()),
+vi.mock("../platform/sound/sound", async (original) => ({
+  ...(await original<typeof import("../platform/sound/sound")>()),
   prefersCalm: () => true,
 }));
-vi.mock("./Connect", () => ({
+vi.mock("../features/connect/Connect", () => ({
   Connect: (props: {
     onLineChange: (lineId: string) => void;
     onConnected: (result: { host: string; viaKey: boolean }) => void;
@@ -69,7 +74,7 @@ vi.mock("./Connect", () => ({
     </button>
   ),
 }));
-vi.mock("./Join", () => ({
+vi.mock("../features/join/Join", () => ({
   Join: (props: { onJoined: (result: unknown) => void }) => (
     <button
       type="button"
@@ -87,7 +92,7 @@ vi.mock("./Join", () => ({
     </button>
   ),
 }));
-vi.mock("./Reveal", () => ({
+vi.mock("../features/reveal/Reveal", () => ({
   Reveal: (props: {
     joined: unknown;
     onOpen: () => void;
@@ -147,14 +152,14 @@ describe("首页和别的几屏怎么交接", () => {
       use(["gpt-5", "claude-sonnet-4-5"], "checking");
       return Promise.resolve(null);
     });
-    const view = render(<KaifanApp />);
+    const view = render(<App />);
     fireEvent.click(screen.getByText("test-connect"));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
-    view.rerender(<KaifanApp />);
+    view.rerender(<App />);
     expect(screen.getByTestId("kaifan-says")).not.toHaveTextContent("连上");
 
     use(["gpt-5"], "ok");
-    view.rerender(<KaifanApp />);
+    view.rerender(<App />);
     await waitFor(() =>
       expect(screen.getByTestId("kaifan-says")).toHaveTextContent(
         "连上 other.example.com 啦。这个站有 1 位同学在岗",
@@ -164,7 +169,7 @@ describe("首页和别的几屏怎么交接", () => {
 
   it("派出去的是转校生：回首页陪着的就是她", async () => {
     use(["gpt-5", "mystery-1"], "ok");
-    render(<KaifanApp />);
+    render(<App />);
     expect(screen.getByTestId("kaifan-strip-gpt")).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -187,7 +192,7 @@ describe("首页和别的几屏怎么交接", () => {
       refresh: vi.fn(),
       open: () => new Promise((resolve) => (opened = resolve)),
     };
-    render(<KaifanApp />);
+    render(<App />);
     fireEvent.click(screen.getByText("test-join"));
     await waitFor(() =>
       expect(screen.getByTestId("reveal")).toHaveAttribute("data-on", "yes"),

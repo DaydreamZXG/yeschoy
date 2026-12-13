@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { openFeedback } from "../ipc/desktop";
+import { openFeedback } from "../../platform/ipc/desktop";
 
 const KINDS = ["bug", "experience"] as const;
 type FeedbackKind = (typeof KINDS)[number];
@@ -53,13 +53,13 @@ export function Feedback() {
         <svg viewBox="0 0 24 24">
           <path d="M4 5h16v11H9l-5 4z" />
         </svg>
-        {t("kaifan.feedback.nav")}
+        {t("screens.feedback.nav")}
       </a>
       {open && (
         <div
           className="fb-pop"
           role="dialog"
-          aria-label={t("kaifan.feedback.nav")}
+          aria-label={t("screens.feedback.nav")}
         >
           {KINDS.map((kind) => (
             <button
@@ -68,12 +68,12 @@ export function Feedback() {
               data-testid={`kaifan-feedback-${kind}`}
               onClick={() => void send(kind)}
             >
-              <b>{t(`kaifan.feedback.${kind}`)}</b>
-              <small>{t(`kaifan.feedback.${kind}Hint`)}</small>
+              <b>{t(`screens.feedback.${kind}`)}</b>
+              <small>{t(`screens.feedback.${kind}Hint`)}</small>
             </button>
           ))}
           <p className={failed ? "bad" : undefined}>
-            {t(failed ? "kaifan.feedback.failed" : "kaifan.feedback.note")}
+            {t(failed ? "screens.feedback.failed" : "screens.feedback.note")}
           </p>
         </div>
       )}

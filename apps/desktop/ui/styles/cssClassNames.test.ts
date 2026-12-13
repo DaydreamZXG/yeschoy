@@ -9,10 +9,10 @@ import { describe, expect, it } from "vitest";
  * 1. 全局类名不超过 3 个字符的，是历史遗留（`.go`、`.pa`、`.cd`……）：搜不到、
  *    容易撞名。类名又是测试的查询依据，改名就是改行为，所以不去动已有的，
  *    只拦新增。清单只减不增：删掉一个类名，就把它从清单里划掉。
- * 2. `kaifan.css` 只放 `@import`，顺序就是层叠顺序；`styles/` 下的文件一份都不能
+ * 2. `styles/index.css` 只放 `@import`，顺序就是层叠顺序；`styles/` 下的文件一份都不能
  *    漏掉（漏了的那份不会报错，只是样式悄悄没了）。
  */
-const KAIFAN = resolve(process.cwd(), "apps/desktop/ui/kaifan");
+const STYLES = resolve(process.cwd(), "apps/desktop/ui/styles");
 
 const SHORT_CLASSES =
   `a alt app ask b b2 bad bar bc big bk bp br bx c cd chk cl cn cnp cta d
@@ -22,8 +22,8 @@ row rw sb seg set sl sm sp sr sv tag tg tl top txs ui vd vds vh wc web
 who x`.split(/\s+/);
 
 const imported = [
-  ...readFileSync(join(KAIFAN, "kaifan.css"), "utf8").matchAll(
-    /@import\s+"\.\/styles\/([\w.-]+\.css)"\s*;/g,
+  ...readFileSync(join(STYLES, "index.css"), "utf8").matchAll(
+    /@import\s+"\.\/([\w.-]+\.css)"\s*;/g,
   ),
 ].map((match) => match[1]);
 
@@ -47,9 +47,7 @@ function shortClasses(sheets: string[]): string[] {
 describe("样式表", () => {
   it("短类名（不超过 3 个字符）只减不增", () => {
     const found = shortClasses(
-      imported.map((name) =>
-        readFileSync(join(KAIFAN, "styles", name), "utf8"),
-      ),
+      imported.map((name) => readFileSync(join(STYLES, name), "utf8")),
     );
     const added = found.filter((name) => !SHORT_CLASSES.includes(name));
     const gone = SHORT_CLASSES.filter((name) => !found.includes(name));
@@ -59,9 +57,9 @@ describe("样式表", () => {
     );
   });
 
-  it("kaifan.css 把 styles/ 下的文件全部、各一次地 import 进来", () => {
-    const files = readdirSync(join(KAIFAN, "styles")).filter((name) =>
-      name.endsWith(".css"),
+  it("styles/index.css 把 styles/ 下的文件全部、各一次地 import 进来", () => {
+    const files = readdirSync(STYLES).filter(
+      (name) => name.endsWith(".css") && name !== "index.css",
     );
     expect([...imported].sort()).toEqual(files.sort());
   });

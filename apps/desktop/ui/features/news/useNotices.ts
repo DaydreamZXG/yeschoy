@@ -5,7 +5,7 @@ import {
   readSeenAnnouncements,
   rememberSeenAnnouncements,
   type Notice,
-} from "../workbench/announcements";
+} from "../../domain/workbench/announcements";
 
 const REFRESH_MS = 30 * 60 * 1000;
 const FOCUS_REFRESH_MS = 5 * 60 * 1000;

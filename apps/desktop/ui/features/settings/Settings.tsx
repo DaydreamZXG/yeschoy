@@ -3,10 +3,10 @@ import { useTranslation } from "react-i18next";
 import type {
   ConnectionResponse,
   ToolConnection,
-} from "../configuration/connections";
-import { DESKTOP_DOWNLOAD_PAGE_URL } from "../distribution/desktopDownload";
-import { isReasonCode } from "../ipc/contract";
-import { purgeAllData } from "../ipc/desktop";
+} from "../../domain/configuration/connections";
+import { DESKTOP_DOWNLOAD_PAGE_URL } from "../../domain/distribution/desktopDownload";
+import { isReasonCode } from "../../platform/ipc/contract";
+import { purgeAllData } from "../../platform/ipc/desktop";
 import {
   LANGUAGE_NAME,
   SUPPORTED_LANGUAGES,
@@ -14,15 +14,19 @@ import {
   applyHtmlLang,
   storeLanguage,
   type Language,
-} from "../i18n/language";
-import { useDesktopUpdate } from "../update/UpdateProvider";
-import { reportText, type CheckReport } from "./checkup";
-import { Drawer } from "./Drawer";
-import type { Mood, RosterId } from "./roster";
-import { isStationKeyLineId } from "../account/lineId";
-import { askToQuit } from "./Shutdown";
-import { isMuted, setMuted, sound } from "./sound";
-import { undoKey } from "./undo";
+} from "../../platform/i18n/language";
+import { useDesktopUpdate } from "../../domain/update/UpdateProvider";
+import { reportText, type CheckReport } from "../../domain/diagnostics/checkup";
+import { Drawer } from "../../shared/Drawer";
+import {
+  drawerSpeaker,
+  type Mood,
+  type RosterId,
+} from "../../domain/roster/roster";
+import { isStationKeyLineId } from "../../domain/account/lineId";
+import { askToQuit } from "../../shared/quitSignal";
+import { isMuted, setMuted, sound } from "../../platform/sound/sound";
+import { undoKey } from "../../domain/configuration/undo";
 
 type ToolId = ToolConnection["toolId"];
 
@@ -31,7 +35,7 @@ type ToolId = ToolConnection["toolId"];
  * 客户端不会、也不该替他去站点作废，所以不说「停用密钥」。
  */
 const askKey = (connection: ToolConnection | undefined) =>
-  `kaifan.settings.ask${
+  `screens.settings.ask${
     connection?.restoreMode === "original" ? "Restore" : "Remove"
   }${connection && isStationKeyLineId(connection.lineId) ? "OwnKey" : ""}`;
 
@@ -125,15 +129,15 @@ export function Settings({
   const purge = async () => {
     setAsking(null);
     setPurging(true);
-    setSaid({ text: t("kaifan.settings.purge.working"), mood: "idle" });
+    setSaid({ text: t("screens.settings.purge.working"), mood: "idle" });
     try {
       await purgeAllData();
-      setSaid({ text: t("kaifan.settings.purge.leaving"), mood: "idle" });
+      setSaid({ text: t("screens.settings.purge.leaving"), mood: "idle" });
     } catch (error) {
       const code = isReasonCode(error) ? error : "generic";
       setSaid({
-        text: t(`kaifan.settings.purge.fail.${code}`, {
-          defaultValue: t("kaifan.settings.purge.fail.generic"),
+        text: t(`screens.settings.purge.fail.${code}`, {
+          defaultValue: t("screens.settings.purge.fail.generic"),
         }),
         mood: "panic",
       });
@@ -148,8 +152,8 @@ export function Settings({
     setAsking(null);
     setSaid(
       done
-        ? { text: t("kaifan.settings.loggedOut"), mood: "idle" }
-        : { text: t("kaifan.settings.logoutFailed"), mood: "panic" },
+        ? { text: t("screens.settings.loggedOut"), mood: "idle" }
+        : { text: t("screens.settings.logoutFailed"), mood: "panic" },
     );
   };
 
@@ -160,12 +164,12 @@ export function Settings({
       const result = await onRestore(connection.toolId);
       const key = undoKey(result, connection.restoreMode, connection.toolId);
       setSaid({
-        text: t(`kaifan.settings.${key}`, { app }),
+        text: t(`screens.settings.${key}`, { app }),
         mood: key === "restoreFailed" ? "panic" : "happy",
       });
     } catch {
       setSaid({
-        text: t("kaifan.settings.restoreError", { app }),
+        text: t("screens.settings.restoreError", { app }),
         mood: "panic",
       });
     }
@@ -183,23 +187,23 @@ export function Settings({
   const report = checkup.report;
   const checkSays = (): Said | null => {
     if (checkup.running)
-      return { text: t("kaifan.settings.check.running"), mood: "idle" };
+      return { text: t("screens.settings.check.running"), mood: "idle" };
     if (!report) return null;
     if (report.verdict === "fine")
       return {
         text: t(
           report.apps === "unknown" || report.apps === "partial"
-            ? "kaifan.settings.check.fineBlind"
-            : "kaifan.settings.check.fine",
+            ? "screens.settings.check.fineBlind"
+            : "screens.settings.check.fine",
         ),
         mood: "happy",
       };
     return {
-      text: t(`kaifan.settings.check.${report.verdict}`, {
-        host: host ?? t("kaifan.settings.theStation"),
+      text: t(`screens.settings.check.${report.verdict}`, {
+        host: host ?? t("screens.settings.theStation"),
         apps: (report.verdict === "model" ? report.gone : report.repair)
           .map(appName)
-          .join(t("kaifan.listSeparator")),
+          .join(t("screens.listSeparator")),
       }),
       mood: "panic",
     };
@@ -219,25 +223,25 @@ export function Settings({
     !report || checkup.running
       ? null
       : report.action === "connect"
-        ? { label: t("kaifan.settings.reconnect"), run: onConnect }
+        ? { label: t("screens.settings.reconnect"), run: onConnect }
         : report.action === "again"
-          ? { label: t("kaifan.settings.check.again"), run: checkup.run }
+          ? { label: t("screens.settings.check.again"), run: checkup.run }
           : report.action === "repair" && report.repair[0]
             ? {
-                label: t("kaifan.settings.check.repairGo", {
+                label: t("screens.settings.check.repairGo", {
                   app: appName(report.repair[0]),
                 }),
                 run: () => onRepair(report.repair[0]!),
               }
             : report.action === "swap" && report.gone[0]
               ? {
-                  label: t("kaifan.settings.check.swapGo", {
+                  label: t("screens.settings.check.swapGo", {
                     app: appName(report.gone[0]),
                   }),
                   run: () => onRepair(report.gone[0]!),
                 }
               : report.action === "join"
-                ? { label: t("kaifan.settings.check.join"), run: onJoin }
+                ? { label: t("screens.settings.check.join"), run: onJoin }
                 : null;
   const mark = (state: "ok" | "bad" | "skip") => (
     <i className={`mk ${state}`} aria-hidden="true">
@@ -255,24 +259,24 @@ export function Settings({
   const unconfigured =
     p.phase === "unavailable" && p.reasonCode === "updater_not_configured";
   const updateNote = unconfigured
-    ? t("kaifan.settings.update.notConfigured")
+    ? t("screens.settings.update.notConfigured")
     : p.phase === "available"
-      ? t("kaifan.settings.update.available", { version: p.availableVersion })
+      ? t("screens.settings.update.available", { version: p.availableVersion })
       : p.phase === "downloading"
         ? percent === null
-          ? t("kaifan.settings.update.downloading")
-          : t("kaifan.settings.update.downloadingPercent", { percent })
+          ? t("screens.settings.update.downloading")
+          : t("screens.settings.update.downloadingPercent", { percent })
         : t(
-            `kaifan.settings.update.${p.phase === "idle" ? "checking" : p.phase}`,
+            `screens.settings.update.${p.phase === "idle" ? "checking" : p.phase}`,
           );
   const stuck = p.phase === "unavailable" || p.phase === "failed";
 
   // 最近发生的事优先说：刚做完的操作，其次是体检，最后才是开场白。
   const current =
     asking === "logout"
-      ? { text: t("kaifan.settings.askLogout"), mood: "idle" as Mood }
+      ? { text: t("screens.settings.askLogout"), mood: "idle" as Mood }
       : asking === "purge"
-        ? { text: t("kaifan.settings.purge.ask"), mood: "idle" as Mood }
+        ? { text: t("screens.settings.purge.ask"), mood: "idle" as Mood }
         : asking
           ? {
               text: t(askKey(joined.find((c) => c.toolId === asking)), {
@@ -282,7 +286,7 @@ export function Settings({
             }
           : (said ??
             checkSays() ?? {
-              text: t("kaifan.settings.says"),
+              text: t("screens.settings.says"),
               mood: "happy" as Mood,
             });
 
@@ -290,29 +294,28 @@ export function Settings({
     <Drawer
       open={open}
       testId="kaifan-settings"
-      label={t("kaifan.nav.settings")}
-      who={who}
-      mood={current.mood}
+      label={t("screens.nav.settings")}
+      {...drawerSpeaker(who, current.mood, t)}
       says={current.text}
       onClose={onClose}
     >
       <section>
-        <h4>{t("kaifan.settings.station")}</h4>
+        <h4>{t("screens.settings.station")}</h4>
         <div className="set" data-testid="kaifan-settings-station">
           <span>
             {reach === "out"
-              ? t("kaifan.nav.stationOut")
-              : (host ?? t("kaifan.settings.builtin"))}
+              ? t("screens.nav.stationOut")
+              : (host ?? t("screens.settings.builtin"))}
             {reach !== "out" && (
               <small>
                 {reach === "off"
-                  ? t("kaifan.nav.stationOff")
+                  ? t("screens.nav.stationOff")
                   : reach === "wait"
-                    ? t("kaifan.nav.stationChecking")
+                    ? t("screens.nav.stationChecking")
                     : t(
                         viaKey
-                          ? "kaifan.settings.viaKey"
-                          : "kaifan.settings.viaLogin",
+                          ? "screens.settings.viaKey"
+                          : "screens.settings.viaLogin",
                       )}
               </small>
             )}
@@ -320,16 +323,16 @@ export function Settings({
           <button type="button" className="sb" onClick={onConnect}>
             {t(
               reach === "out"
-                ? "kaifan.home.outGo"
-                : "kaifan.settings.switchStation",
+                ? "screens.home.outGo"
+                : "screens.settings.switchStation",
             )}
           </button>
         </div>
         {reach === "ok" && (
           <div className="set">
             <span>
-              {t("kaifan.settings.logout")}
-              <small>{t("kaifan.settings.logoutNote")}</small>
+              {t("screens.settings.logout")}
+              <small>{t("screens.settings.logoutNote")}</small>
             </span>
             {asking === "logout" ? (
               <span className="ask">
@@ -340,7 +343,7 @@ export function Settings({
                   data-testid="kaifan-settings-logout-yes"
                   onClick={() => void logout()}
                 >
-                  {t("kaifan.settings.logoutYes")}
+                  {t("screens.settings.logoutYes")}
                 </button>
                 <button
                   type="button"
@@ -348,7 +351,7 @@ export function Settings({
                   disabled={leaving}
                   onClick={() => setAsking(null)}
                 >
-                  {t("kaifan.settings.never")}
+                  {t("screens.settings.never")}
                 </button>
               </span>
             ) : (
@@ -361,7 +364,7 @@ export function Settings({
                   setAsking("logout");
                 }}
               >
-                {t("kaifan.settings.logoutAction")}
+                {t("screens.settings.logoutAction")}
               </button>
             )}
           </div>
@@ -371,11 +374,11 @@ export function Settings({
       {/* 体检查出登录失效时首页会变成「没连站点」，结果和「重新连接」仍然要留着。 */}
       {(reach !== "out" || report || checkup.running) && (
         <section>
-          <h4>{t("kaifan.settings.check.title")}</h4>
+          <h4>{t("screens.settings.check.title")}</h4>
           <div className="set">
             <span>
-              {t("kaifan.settings.check.name")}
-              <small>{t("kaifan.settings.check.note")}</small>
+              {t("screens.settings.check.name")}
+              <small>{t("screens.settings.check.note")}</small>
             </span>
             <button
               type="button"
@@ -390,10 +393,10 @@ export function Settings({
             >
               {t(
                 checkup.running
-                  ? "kaifan.settings.check.busy"
+                  ? "screens.settings.check.busy"
                   : report
-                    ? "kaifan.settings.check.rerun"
-                    : "kaifan.settings.check.start",
+                    ? "screens.settings.check.rerun"
+                    : "screens.settings.check.start",
               )}
             </button>
           </div>
@@ -402,7 +405,7 @@ export function Settings({
               <ul className="chk" data-testid="kaifan-settings-report">
                 <li>
                   {mark(report.station === "ok" ? "ok" : "bad")}
-                  {t(`kaifan.settings.check.station.${report.station}`)}
+                  {t(`screens.settings.check.station.${report.station}`)}
                 </li>
                 <li>
                   {mark(
@@ -412,7 +415,7 @@ export function Settings({
                         ? "skip"
                         : "bad",
                   )}
-                  {t(`kaifan.settings.check.login.${report.login}`)}
+                  {t(`screens.settings.check.login.${report.login}`)}
                 </li>
                 <li>
                   {mark(
@@ -422,7 +425,7 @@ export function Settings({
                         ? "bad"
                         : "skip",
                   )}
-                  {t(`kaifan.settings.check.apps.${report.apps}`, {
+                  {t(`screens.settings.check.apps.${report.apps}`, {
                     count:
                       report.apps === "repair"
                         ? report.repair.length
@@ -444,9 +447,9 @@ export function Settings({
               )}
               <div className="set">
                 <span>
-                  {t("kaifan.settings.check.copyNote")}
+                  {t("screens.settings.check.copyNote")}
                   <small role="status">
-                    {copied && t(`kaifan.settings.check.copied.${copied}`)}
+                    {copied && t(`screens.settings.check.copied.${copied}`)}
                   </small>
                 </span>
                 <button
@@ -455,7 +458,7 @@ export function Settings({
                   data-testid="kaifan-settings-check-copy"
                   onClick={() => void copy()}
                 >
-                  {t("kaifan.settings.check.copy")}
+                  {t("screens.settings.check.copy")}
                 </button>
               </div>
             </>
@@ -464,15 +467,15 @@ export function Settings({
       )}
 
       <section>
-        <h4>{t("kaifan.settings.look")}</h4>
+        <h4>{t("screens.settings.look")}</h4>
         <div className="set">
-          <span>{t("kaifan.settings.sound")}</span>
+          <span>{t("screens.settings.sound")}</span>
           <button
             type="button"
             className="tg"
             role="switch"
             aria-checked={!muted}
-            aria-label={t("kaifan.settings.sound")}
+            aria-label={t("screens.settings.sound")}
             data-testid="kaifan-settings-sound"
             onClick={() => {
               setMuted(!muted);
@@ -482,7 +485,7 @@ export function Settings({
           />
         </div>
         <div className="set">
-          <span>{t("kaifan.settings.language")}</span>
+          <span>{t("screens.settings.language")}</span>
           <span className="ask">
             {SUPPORTED_LANGUAGES.map((id) => (
               <button
@@ -502,8 +505,8 @@ export function Settings({
 
       {joined.length > 0 && (
         <section>
-          <h4>{t("kaifan.settings.apps")}</h4>
-          <p className="nt">{t("kaifan.settings.appsNote")}</p>
+          <h4>{t("screens.settings.apps")}</h4>
+          <p className="nt">{t("screens.settings.appsNote")}</p>
           {joined.map((connection) => {
             const original = connection.restoreMode === "original";
             const busy = restoring === connection.toolId;
@@ -523,8 +526,8 @@ export function Settings({
                     >
                       {t(
                         original
-                          ? "kaifan.settings.restoreYes"
-                          : "kaifan.settings.removeYes",
+                          ? "screens.settings.restoreYes"
+                          : "screens.settings.removeYes",
                       )}
                     </button>
                     <button
@@ -532,7 +535,7 @@ export function Settings({
                       className="sb"
                       onClick={() => setAsking(null)}
                     >
-                      {t("kaifan.settings.never")}
+                      {t("screens.settings.never")}
                     </button>
                   </span>
                 ) : (
@@ -547,10 +550,10 @@ export function Settings({
                   >
                     {t(
                       busy
-                        ? "kaifan.settings.restoring"
+                        ? "screens.settings.restoring"
                         : original
-                          ? "kaifan.settings.restoreAction"
-                          : "kaifan.settings.removeAction",
+                          ? "screens.settings.restoreAction"
+                          : "screens.settings.removeAction",
                     )}
                   </button>
                 )}
@@ -561,28 +564,28 @@ export function Settings({
       )}
 
       <section>
-        <h4>{t("kaifan.settings.privacy")}</h4>
+        <h4>{t("screens.settings.privacy")}</h4>
         <ul className="chk" data-testid="kaifan-settings-privacy">
           {(["keys", "apps", "reports"] as const).map((item) => (
-            <li key={item}>{t(`kaifan.settings.privacyNote.${item}`)}</li>
+            <li key={item}>{t(`screens.settings.privacyNote.${item}`)}</li>
           ))}
         </ul>
       </section>
 
       <section>
-        <h4>{t("kaifan.settings.about")}</h4>
+        <h4>{t("screens.settings.about")}</h4>
         <div className="set" data-testid="kaifan-settings-update">
           <span>
             {p.currentVersion
-              ? t("kaifan.settings.update.version", {
+              ? t("screens.settings.update.version", {
                   version: p.currentVersion,
                 })
-              : t("kaifan.settings.update.versionUnknown")}
+              : t("screens.settings.update.versionUnknown")}
             <small role="status">{updateNote}</small>
           </span>
           {p.phase === "available" ? (
             <button type="button" className="sb hot" onClick={update.install}>
-              {t("kaifan.settings.update.install")}
+              {t("screens.settings.update.install")}
             </button>
           ) : (
             <button
@@ -593,8 +596,8 @@ export function Settings({
             >
               {t(
                 stuck && !unconfigured
-                  ? "kaifan.settings.update.retry"
-                  : "kaifan.settings.update.check",
+                  ? "screens.settings.update.retry"
+                  : "screens.settings.update.check",
               )}
             </button>
           )}
@@ -604,23 +607,23 @@ export function Settings({
         )}
         {stuck && (
           <p className="nt">
-            {unconfigured ? "" : `${t("kaifan.settings.update.manual")} `}
+            {unconfigured ? "" : `${t("screens.settings.update.manual")} `}
             <a
               className="lnk"
               href={DESKTOP_DOWNLOAD_PAGE_URL}
               target="_blank"
               rel="noreferrer"
             >
-              {t("kaifan.settings.update.manualLink")}
+              {t("screens.settings.update.manualLink")}
             </a>
           </p>
         )}
       </section>
       <section>
-        <h4>{t("kaifan.settings.purge.title")}</h4>
-        <p className="nt">{t("kaifan.settings.purge.note")}</p>
+        <h4>{t("screens.settings.purge.title")}</h4>
+        <p className="nt">{t("screens.settings.purge.note")}</p>
         <div className="set" data-testid="kaifan-settings-purge">
-          <span>{t("kaifan.settings.purge.label")}</span>
+          <span>{t("screens.settings.purge.label")}</span>
           {asking === "purge" ? (
             <span className="ask">
               <button
@@ -629,14 +632,14 @@ export function Settings({
                 data-testid="kaifan-settings-purge-yes"
                 onClick={() => void purge()}
               >
-                {t("kaifan.settings.purge.yes")}
+                {t("screens.settings.purge.yes")}
               </button>
               <button
                 type="button"
                 className="sb"
                 onClick={() => setAsking(null)}
               >
-                {t("kaifan.settings.never")}
+                {t("screens.settings.never")}
               </button>
             </span>
           ) : (
@@ -652,8 +655,8 @@ export function Settings({
             >
               {t(
                 purging
-                  ? "kaifan.settings.purge.busy"
-                  : "kaifan.settings.purge.action",
+                  ? "screens.settings.purge.busy"
+                  : "screens.settings.purge.action",
               )}
             </button>
           )}
@@ -662,11 +665,11 @@ export function Settings({
       <section>
         <div className="set" data-testid="kaifan-settings-quit">
           <span>
-            {t("kaifan.settings.quit")}
-            <small>{t("kaifan.settings.quitNote")}</small>
+            {t("screens.settings.quit")}
+            <small>{t("screens.settings.quitNote")}</small>
           </span>
           <button type="button" className="sb" onClick={askToQuit}>
-            {t("kaifan.settings.quitAction")}
+            {t("screens.settings.quitAction")}
           </button>
         </div>
       </section>

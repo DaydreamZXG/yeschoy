@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ActivationToolId } from "../configuration/activation";
-import { modelDisplayName } from "../model-profiles/profile";
-import { Feedback } from "./Feedback";
+import type { ActivationToolId } from "../domain/configuration/activation";
+import { modelDisplayName } from "../domain/model-profiles/profile";
+import { Feedback } from "../features/feedback/Feedback";
 import type { FxHandle } from "./Fx";
 import {
   ROSTER,
@@ -12,10 +12,10 @@ import {
   portraitOf,
   type Mood,
   type RosterId,
-} from "./roster";
-import { prefersCalm, sound } from "./sound";
+} from "../domain/roster/roster";
+import { prefersCalm, sound } from "../platform/sound/sound";
 import type { StageState } from "./stageState";
-import { useTyped } from "./useTyped";
+import { useTyped } from "../shared/useTyped";
 
 export interface StageApp {
   id: ActivationToolId;
@@ -141,105 +141,105 @@ export function Stage({
   const copy = useMemo(() => {
     const money = state.balance
       ? t(`roster.${current}.ready`, { balance: state.balance })
-      : t("kaifan.home.balanceUnknown");
+      : t("screens.home.balanceUnknown");
     const count = state.connectedCount;
     switch (cond) {
       case "out":
         return {
-          hero: t("kaifan.home.outHero"),
-          sub: t("kaifan.home.outSub"),
-          says: t("kaifan.home.outSays"),
-          go: t("kaifan.home.outGo"),
+          hero: t("screens.home.outHero"),
+          sub: t("screens.home.outSub"),
+          says: t("screens.home.outSays"),
+          go: t("screens.home.outGo"),
         };
       case "checking":
         return {
-          hero: t("kaifan.home.checkingHero"),
+          hero: t("screens.home.checkingHero"),
           sub: station ?? "",
-          says: t("kaifan.home.checkingSays"),
+          says: t("screens.home.checkingSays"),
           go: null,
         };
       case "off":
         return {
-          hero: t("kaifan.home.offHero"),
-          sub: t("kaifan.home.offSub"),
+          hero: t("screens.home.offHero"),
+          sub: t("screens.home.offSub"),
           says: t(
-            `kaifan.home.${retrying ? "offRetrying" : "offSays"}${station ? "Host" : ""}`,
+            `screens.home.${retrying ? "offRetrying" : "offSays"}${station ? "Host" : ""}`,
             { station },
           ),
-          go: t("kaifan.home.offGo"),
-          go2: t("kaifan.home.changeStation"),
+          go: t("screens.home.offGo"),
+          go2: t("screens.home.changeStation"),
         };
       case "low":
         return {
-          hero: t("kaifan.home.lowHero"),
-          sub: t("kaifan.home.lowSub"),
+          hero: t("screens.home.lowHero"),
+          sub: t("screens.home.lowSub"),
           says: t(`roster.${current}.low`, {
-            defaultValue: t("kaifan.home.lowSays", {
+            defaultValue: t("screens.home.lowSays", {
               amount: state.lowAmount ?? "",
             }),
           }),
-          go: t("kaifan.home.lowGo"),
+          go: t("screens.home.lowGo"),
         };
       case "fix": {
         const app = apps.find((item) => item.id === broken?.toolId);
         return {
-          hero: t("kaifan.home.fixHero"),
-          sub: t("kaifan.home.fixSub"),
+          hero: t("screens.home.fixHero"),
+          sub: t("screens.home.fixSub"),
           says: t(
             broken?.unfinished
-              ? "kaifan.home.fixSaysUnfinished"
-              : "kaifan.home.fixSaysChanged",
+              ? "screens.home.fixSaysUnfinished"
+              : "screens.home.fixSaysChanged",
             { app: app?.fullName ?? broken?.toolId ?? "" },
           ),
-          go: t("kaifan.home.fixGo"),
+          go: t("screens.home.fixGo"),
         };
       }
       case "busy": {
         const app = apps.find((item) => item.id === offline?.toolId);
         return {
-          hero: t("kaifan.home.busyHero", {
+          hero: t("screens.home.busyHero", {
             name: t(`roster.${offlineWho ?? current}.name`),
           }),
-          sub: t("kaifan.home.busySub"),
-          says: t("kaifan.home.busySays", {
+          sub: t("screens.home.busySub"),
+          says: t("screens.home.busySays", {
             app: app?.fullName ?? offline?.toolId ?? "",
             model: offline?.modelId ?? "",
           }),
-          go: t("kaifan.home.busyGo"),
+          go: t("screens.home.busyGo"),
         };
       }
       default:
         if (count === null)
           return {
-            hero: t("kaifan.home.okHero"),
-            sub: t("kaifan.home.unknownSub"),
-            says: `${money}${t("kaifan.home.unknownSays")}`,
-            go: t("kaifan.home.startGo"),
+            hero: t("screens.home.okHero"),
+            sub: t("screens.home.unknownSub"),
+            says: `${money}${t("screens.home.unknownSays")}`,
+            go: t("screens.home.startGo"),
           };
         if (count > 0)
           return {
-            hero: t("kaifan.home.okHero"),
+            hero: t("screens.home.okHero"),
             sub: t(
               state.connectedPartial
-                ? "kaifan.home.okSubPartial"
-                : "kaifan.home.okSub",
+                ? "screens.home.okSubPartial"
+                : "screens.home.okSub",
               { count },
             ),
             says: `${money}${t(
               state.connectedStale
-                ? "kaifan.home.okSaysStale"
+                ? "screens.home.okSaysStale"
                 : state.connectedPartial
-                  ? "kaifan.home.okSaysPartial"
-                  : "kaifan.home.okSays",
+                  ? "screens.home.okSaysPartial"
+                  : "screens.home.okSays",
               { count },
             )}`,
-            go: t("kaifan.home.moreGo"),
+            go: t("screens.home.moreGo"),
           };
         return {
-          hero: t("kaifan.home.startHero"),
-          sub: t("kaifan.home.startSub"),
-          says: `${money}${t("kaifan.home.startSays")}`,
-          go: t("kaifan.home.startGo"),
+          hero: t("screens.home.startHero"),
+          sub: t("screens.home.startSub"),
+          says: `${money}${t("screens.home.startSays")}`,
+          go: t("screens.home.startGo"),
         };
     }
   }, [
@@ -335,7 +335,7 @@ export function Stage({
   }, [cond, current, here, ids, quiet, speak, t]);
 
   const pick = (id: RosterId) => {
-    if (!here(id)) return speak(id, t("kaifan.home.notHere"), 2800);
+    if (!here(id)) return speak(id, t("screens.home.notHere"), 2800);
     // 再点一下当前这位：看她的名片。还没连上站点时没有可看的，照旧逗她一下。
     if (id === current) return model ? onCard() : poke();
     asideTimer.current.forEach(clearTimeout);
@@ -347,7 +347,7 @@ export function Stage({
     setHop((n) => n + 1);
     if (cond === "ok")
       setSaid({
-        text: t("kaifan.home.nowWithYou", { quote: t(`roster.${id}.quote`) }),
+        text: t("screens.home.nowWithYou", { quote: t(`roster.${id}.quote`) }),
         at: Date.now(),
       });
   };
@@ -393,13 +393,13 @@ export function Stage({
       />
 
       <div className="ui" {...whole}>
-        <nav className="side in" aria-label={t("kaifan.nav.label")}>
+        <nav className="side in" aria-label={t("screens.nav.label")}>
           <button
             type="button"
             className="brand"
             data-testid="kaifan-station"
             onClick={onConnect}
-            title={t("kaifan.home.changeStation")}
+            title={t("screens.home.changeStation")}
           >
             <i aria-hidden="true">
               <svg viewBox="0 0 1024 1024">
@@ -407,16 +407,16 @@ export function Stage({
               </svg>
             </i>
             <div>
-              <b>{station ?? t("kaifan.appName")}</b>
+              <b>{station ?? t("screens.appName")}</b>
               <small>
                 {t(
                   cond === "out"
-                    ? "kaifan.nav.stationOut"
+                    ? "screens.nav.stationOut"
                     : cond === "off"
-                      ? "kaifan.nav.stationOff"
+                      ? "screens.nav.stationOff"
                       : cond === "checking"
-                        ? "kaifan.nav.stationChecking"
-                        : "kaifan.nav.stationOk",
+                        ? "screens.nav.stationChecking"
+                        : "screens.nav.stationOk",
                 )}
               </small>
             </div>
@@ -426,7 +426,7 @@ export function Stage({
             className="cta glass"
             onClick={() => (connected ? onSetup() : onConnect())}
           >
-            {t(connected ? "kaifan.nav.add" : "kaifan.home.outGo")}
+            {t(connected ? "screens.nav.add" : "screens.home.outGo")}
           </button>
           <a
             href="#home"
@@ -441,7 +441,7 @@ export function Stage({
             <svg viewBox="0 0 24 24">
               <path d={ICONS.home} />
             </svg>
-            {t("kaifan.nav.home")}
+            {t("screens.nav.home")}
           </a>
           <a
             href="#ledger"
@@ -455,7 +455,7 @@ export function Stage({
             <svg viewBox="0 0 24 24">
               <path d={ICONS.ledger} />
             </svg>
-            {t("kaifan.nav.ledger")}
+            {t("screens.nav.ledger")}
           </a>
           <a
             href="#news"
@@ -469,15 +469,15 @@ export function Stage({
             <svg viewBox="0 0 24 24">
               <path d={ICONS.news} />
             </svg>
-            {t("kaifan.nav.news")}
+            {t("screens.nav.news")}
             {unread > 0 && (
               <span
                 className="n"
-                title={t("kaifan.news.unread", { count: unread })}
+                title={t("screens.news.unread", { count: unread })}
               >
                 <span aria-hidden="true">{unread > 9 ? "9+" : unread}</span>
                 <span className="sr">
-                  {t("kaifan.news.unread", { count: unread })}
+                  {t("screens.news.unread", { count: unread })}
                 </span>
               </span>
             )}
@@ -485,16 +485,16 @@ export function Stage({
           <span className="sp" />
           {connected && (
             <div className="money">
-              <span>{t("kaifan.nav.balance")}</span>
-              <b>{state.balance ?? t("kaifan.nav.unseen")}</b>
-              <span>{t("kaifan.nav.apps")}</span>
+              <span>{t("screens.nav.balance")}</span>
+              <b>{state.balance ?? t("screens.nav.unseen")}</b>
+              <span>{t("screens.nav.apps")}</span>
               <b>
                 {state.connectedCount === null
-                  ? t("kaifan.nav.unseen")
+                  ? t("screens.nav.unseen")
                   : t(
                       state.connectedPartial
-                        ? "kaifan.nav.appsCountPartial"
-                        : "kaifan.nav.appsCount",
+                        ? "screens.nav.appsCountPartial"
+                        : "screens.nav.appsCount",
                       { count: state.connectedCount },
                     )}
               </b>
@@ -514,9 +514,9 @@ export function Stage({
               <circle cx="12" cy="12" r="3" />
               <path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" />
             </svg>
-            {t("kaifan.nav.settings")}
+            {t("screens.nav.settings")}
             {updateReady && (
-              <i className="dot" title={t("kaifan.nav.updateReady")} />
+              <i className="dot" title={t("screens.nav.updateReady")} />
             )}
           </a>
         </nav>
@@ -536,8 +536,8 @@ export function Stage({
               <span className="chip bad">
                 <i />
                 {state.balance
-                  ? t("kaifan.home.chipBalance", { balance: state.balance })
-                  : t("kaifan.home.chipBalanceUnknown")}
+                  ? t("screens.home.chipBalance", { balance: state.balance })
+                  : t("screens.home.chipBalanceUnknown")}
               </span>
             )}
           </div>
@@ -551,7 +551,7 @@ export function Stage({
               key={hop}
               ref={pet}
               data-testid="kaifan-pet"
-              aria-label={t("kaifan.home.poke", { name })}
+              aria-label={t("screens.home.poke", { name })}
               onClick={poke}
             >
               <img src={chibiOf(current, mood)} alt="" draggable={false} />
@@ -567,12 +567,12 @@ export function Stage({
                   type="button"
                   className="mdl"
                   data-testid="kaifan-model"
-                  aria-label={t("kaifan.card.open", { name })}
+                  aria-label={t("screens.card.open", { name })}
                   title={model}
                   onClick={onCard}
                 >
                   {models.length > 1
-                    ? t("kaifan.home.modelsMore", {
+                    ? t("screens.home.modelsMore", {
                         model: modelDisplayName(model),
                         count: models.length,
                       })
@@ -608,7 +608,7 @@ export function Stage({
                 className={app.worker ? "app ok" : "app"}
                 data-testid={`kaifan-app-${app.id}`}
                 title={t(
-                  app.worker ? "kaifan.home.appOk" : "kaifan.home.appPending",
+                  app.worker ? "screens.home.appOk" : "screens.home.appPending",
                   { app: app.fullName },
                 )}
                 onClick={() => (connected ? onSetup(app.id) : onConnect())}
@@ -619,7 +619,7 @@ export function Stage({
                   <i>
                     {app.worker
                       ? t(`roster.${app.worker}.name`)
-                      : t("kaifan.home.appIdle")}
+                      : t("screens.home.appIdle")}
                   </i>
                 </span>
               </button>
@@ -680,7 +680,7 @@ const Roster = memo(function Roster({
     <div
       className="roster"
       role="group"
-      aria-label={t("kaifan.home.cast")}
+      aria-label={t("screens.home.cast")}
       {...hidden}
     >
       <div className="rin">
@@ -705,15 +705,15 @@ const Roster = memo(function Roster({
               title={
                 here(id)
                   ? undefined
-                  : t("kaifan.home.notHereLabel", { name: label })
+                  : t("screens.home.notHereLabel", { name: label })
               }
               aria-label={
                 here(id)
-                  ? t("kaifan.home.stripLabel", {
+                  ? t("screens.home.stripLabel", {
                       name: label,
                       brand: character.brand,
                     })
-                  : t("kaifan.home.notHereLabel", { name: label })
+                  : t("screens.home.notHereLabel", { name: label })
               }
               style={{
                 ["--c" as string]: character.color,

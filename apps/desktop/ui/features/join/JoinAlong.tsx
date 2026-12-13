@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { modelDisplayName } from "../model-profiles/profile";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
 import type { JoinPricing } from "./joinPricing";
 
 interface Props {
@@ -39,8 +39,8 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
             onClick={toggleAlong}
           >
             {brought.length > 0
-              ? t("kaifan.join.along", { count: brought.length })
-              : t("kaifan.join.alongNone")}
+              ? t("screens.join.along", { count: brought.length })
+              : t("screens.join.alongNone")}
             {listed ? " ▴" : " ▾"}
           </button>
           {listed && (
@@ -65,7 +65,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
                       (offer.length > 1 || moved(id)) && (
                         <select
                           className="inp"
-                          aria-label={t("kaifan.join.alongPlan", {
+                          aria-label={t("screens.join.alongPlan", {
                             model: label,
                           })}
                           value={extraPlan(id, billingGroup)}
@@ -84,7 +84,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
             </ul>
           )}
           {listed && room === "sameKey" && (
-            <small>{t("kaifan.join.alongSameKey", { app: appName })}</small>
+            <small>{t("screens.join.alongSameKey", { app: appName })}</small>
           )}
         </div>
       )}

@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { prefersCalm } from "./sound";
+import { prefersCalm } from "../platform/sound/sound";
 
 export interface FxHandle {
   sparks: (x: number, y: number, color: string, count: number) => void;

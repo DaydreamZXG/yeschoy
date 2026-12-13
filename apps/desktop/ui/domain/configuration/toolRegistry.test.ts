@@ -1,18 +1,24 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ACTIVATION_TOOL_IDS } from "./activation";
+import { TOOL_REGISTRY, type ToolModelRoom } from "./toolRegistry.generated";
 import { RETIRED_APPS, WORKBENCH_APPS } from "../workbench/appCatalog";
 
 /**
  * 原生注册表（crates/yeschoy-registry/src/lib.rs 的 TOOLS）的快照
- * contracts/tool-registry.golden.json 和前端的应用名单对齐。快照本身由 Rust 的
- * tool_registry 测试守着：表一改，那边先红，重写快照以后这里接着核对前端。
+ * contracts/tool-registry.golden.json 和前端生成清单对齐。快照本身由 Rust 的
+ * tool_registry 测试守着：表一改，那边先红，重写快照后跑 `pnpm gen:registry`。
  */
 interface Tool {
   id: string;
   displayName: string;
   acceptsNew: boolean;
+  direct: boolean;
+  terminal: boolean;
+  liveReload: boolean;
+  modelRoom: ToolModelRoom;
 }
 
 const golden = JSON.parse(
@@ -30,8 +36,31 @@ describe("contracts/tool-registry.golden.json", () => {
     expect(golden.schemaVersion).toBe(1);
   });
 
+  it("toolRegistry.generated.ts 是最新生成物（忘了跑 pnpm gen:registry 就红）", () => {
+    const result = spawnSync(
+      process.execPath,
+      [resolve(process.cwd(), "scripts/gen-registry.mjs"), "--check"],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it("ACTIVATION_TOOL_IDS 和注册表是同一批应用、同一个顺序", () => {
     expect([...ACTIVATION_TOOL_IDS]).toEqual(golden.tools.map((t) => t.id));
+  });
+
+  it("前端派生属性和注册表快照一致", () => {
+    expect(TOOL_REGISTRY).toEqual(
+      golden.tools.map((t) => ({
+        id: t.id,
+        displayName: t.displayName,
+        acceptsNew: t.acceptsNew,
+        direct: t.direct,
+        terminal: t.terminal,
+        liveReload: t.liveReload,
+        modelRoom: t.modelRoom,
+      })),
+    );
   });
 
   it("名单里是还能新接的应用，退役名单正好是不再接受新接入的", () => {

@@ -7,18 +7,20 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import "../i18n";
+import "../../platform/i18n";
 import type {
   ConnectionResponse,
   ToolConnection,
-} from "../configuration/connections";
-import { idleUpdateProjection } from "../update/contract";
-import { useDesktopUpdate } from "../update/UpdateProvider";
-import { reportOf } from "./checkup";
+} from "../../domain/configuration/connections";
+import { idleUpdateProjection } from "../../domain/update/contract";
+import { useDesktopUpdate } from "../../domain/update/UpdateProvider";
+import { reportOf } from "../../domain/diagnostics/checkup";
 import { Settings, type Checkup } from "./Settings";
-import { isMuted, setMuted } from "./sound";
+import { isMuted, setMuted } from "../../platform/sound/sound";
 
-vi.mock("../update/UpdateProvider", () => ({ useDesktopUpdate: vi.fn() }));
+vi.mock("../../domain/update/UpdateProvider", () => ({
+  useDesktopUpdate: vi.fn(),
+}));
 const update = vi.mocked(useDesktopUpdate);
 const updater = (projection = {}) => ({
   projection: { ...idleUpdateProjection(), ...projection },

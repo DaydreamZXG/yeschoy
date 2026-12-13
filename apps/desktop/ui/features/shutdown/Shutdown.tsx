@@ -4,14 +4,17 @@ import {
   dismissDesktopExitPrompt,
   quitDesktopAssistant,
   readDesktopExitState,
-} from "../ipc/desktop";
+} from "../../platform/ipc/desktop";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
-import { ACTIVATION_TOOL_IDS } from "../configuration/activation";
-import { useConnections } from "../configuration/connections";
-import { appDisplayName, findApp } from "../workbench/appCatalog";
+import { ACTIVATION_TOOL_IDS } from "../../domain/configuration/activation";
+import { useConnections } from "../../domain/configuration/connections";
+import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
+import { OPEN_EXIT_CHOICE_EVENT, askToQuit } from "../../shared/quitSignal";
 
-const OPEN_CHOICE_EVENT = "kaifan:open-exit-choice";
+export { askToQuit };
+
+const OPEN_CHOICE_EVENT = OPEN_EXIT_CHOICE_EVENT;
 const CLOSE_CHOICE_EVENT = "yeschoy://close-choice";
 const EXIT_PROGRESS_EVENT = "yeschoy://exit-progress";
 // This matches the native account request bound. It is only a progress notice,
@@ -66,10 +69,6 @@ function exitState(raw: unknown): ExitState | null {
   if (value.shutdown !== null && !shutdown) return null;
   return { closeRequested: value.closeRequested, shutdown };
 }
-
-/** 设置里的「退出」：只负责把那一问叫出来，问和做都在 ShutdownHost 里。 */
-export const askToQuit = () =>
-  window.dispatchEvent(new Event(OPEN_CHOICE_EVENT));
 
 /** 整个界面只挂一份，设置没开着时也要在：关窗口的那一问也是它接的。 */
 export function ShutdownHost() {

@@ -17,7 +17,8 @@
     "format:check": "prettier --check \"apps/desktop/ui/**/*.{js,jsx,ts,tsx,css,json}\"",
     "test:unit": "vitest run apps/desktop/ui web/connect web/download --exclude 'release/**' --exclude 'work/**' --exclude 'tests/**'",
     "test:unit:watch": "vitest watch",
-    "verify:catalog": "node scripts/qa/verify-model-catalog.mjs"
+    "verify:catalog": "node scripts/qa/verify-model-catalog.mjs",
+    "gen:registry": "node scripts/gen-registry.mjs"
   },
   "keywords": [],
   "author": "YesChoy contributors",

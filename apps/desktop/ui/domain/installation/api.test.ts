@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import en from "../i18n/locales/en.json";
-import zh from "../i18n/locales/zh.json";
+import en from "../../platform/i18n/locales/en.json";
+import zh from "../../platform/i18n/locales/zh.json";
 import {
   ACTIVATION_TOOL_IDS,
   decodeActivationTargetScan,
@@ -115,7 +115,7 @@ describe("用户自己指应用在哪", () => {
   it("每种结果在接入屏上两种语言都有一句话", () => {
     for (const locale of [zh, en])
       for (const outcome of MANUAL_LOCATION_OUTCOMES)
-        expect(locale.kaifan.join.spot).toHaveProperty(outcome);
+        expect(locale.screens.join.spot).toHaveProperty(outcome);
   });
 
   it("扫描结果里手动位置的状态不认识：整份不认", () => {

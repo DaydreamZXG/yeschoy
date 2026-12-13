@@ -2,13 +2,13 @@ import {
   canonicalStationHttpsOrigin,
   lineIdForStationConnectOrigin,
   stationConnectPageUrl,
-} from "../../../../web/connect/stationConnectPage";
+} from "../../../../../web/connect/stationConnectPage";
 import type { AccountLineId } from "./lineId";
 import {
   isOfficialDistribution,
   REFERENCE_STATION_ORIGIN,
 } from "../distribution/identity";
-import { invoke } from "../ipc/invoke";
+import { invoke } from "../../platform/ipc/invoke";
 
 export const STATION_ORIGIN_DRAFT_KEY = "kaifan.stationConnectOriginDraft";
 

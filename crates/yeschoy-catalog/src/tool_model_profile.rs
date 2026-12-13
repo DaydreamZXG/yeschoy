@@ -243,10 +243,8 @@ pub(crate) struct Catalog {
 pub(crate) fn bundled() -> &'static Catalog {
     static BUNDLED: OnceLock<Catalog> = OnceLock::new();
     BUNDLED.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../apps/desktop/ui/model-profiles/catalog.json"
-        ))
-        .expect("validated bundled model profiles")
+        serde_json::from_str(include_str!("../../../contracts/model-catalog.json"))
+            .expect("validated bundled model profiles")
     })
 }
 
@@ -805,10 +803,8 @@ mod tests {
         struct Catalog {
             models: Vec<ModelProfile>,
         }
-        let catalog: Catalog = serde_json::from_str(include_str!(
-            "../../../apps/desktop/ui/model-profiles/catalog.json"
-        ))
-        .unwrap();
+        let catalog: Catalog =
+            serde_json::from_str(include_str!("../../../contracts/model-catalog.json")).unwrap();
         assert!(!catalog.models.is_empty());
         // xAI documents no numeric text-output cap for these two ("No text
         // output limit" / the model card omits one). Leaving the field off
@@ -1215,10 +1211,8 @@ mod tests {
         assert!(profile("org/gpt-6-astra").is_none());
         assert!(profile("gpt-6-astra-custom").is_none());
         assert_eq!(display_name("unknown/model"), "unknown/model");
-        let catalog: Value = serde_json::from_str(include_str!(
-            "../../../apps/desktop/ui/model-profiles/catalog.json"
-        ))
-        .unwrap();
+        let catalog: Value =
+            serde_json::from_str(include_str!("../../../contracts/model-catalog.json")).unwrap();
         let mut ids = std::collections::HashSet::new();
         for model in catalog["models"].as_array().unwrap() {
             let id = model["id"].as_str().unwrap();

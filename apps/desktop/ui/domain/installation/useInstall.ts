@@ -11,7 +11,7 @@ import {
   installationActive,
   type InstallationIntent,
   type InstallationProgress,
-} from "../installation/api";
+} from "./api";
 
 const EVERY_MS = 900;
 /** 连着这么多次问不到进度，就当它没了。 */

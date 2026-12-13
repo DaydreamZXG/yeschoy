@@ -2,8 +2,8 @@ import {
   ACTIVATION_TOOL_IDS,
   type ActivationToolId,
 } from "../configuration/activation";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 /**
  * 手动指定安装位置。

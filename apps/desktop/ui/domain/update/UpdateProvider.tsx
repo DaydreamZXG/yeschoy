@@ -18,7 +18,7 @@ import {
   type UpdateProjection,
 } from "./contract";
 import { canStartInstall, shouldCheckAfterReturning } from "./scheduling";
-import { nextRequestId } from "../ipc/requestId";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 const BACKGROUND_CHECK_DELAY_MS = 1_500;
 const CHECK_REPLY_DEADLINE_MS = 15_000;

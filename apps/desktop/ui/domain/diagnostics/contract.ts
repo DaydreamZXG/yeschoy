@@ -1,4 +1,4 @@
-import { isRecord } from "../ipc/contract";
+import { isRecord } from "../../platform/ipc/contract";
 export type ConnectivityLineId = "mainland_optimized" | "global_accelerated";
 
 export type ConnectivityLayerId = "dns" | "tcp" | "tls" | "api_key";

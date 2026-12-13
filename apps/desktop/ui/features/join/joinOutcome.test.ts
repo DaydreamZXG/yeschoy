@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import en from "../i18n/locales/en.json";
-import zh from "../i18n/locales/zh.json";
+import en from "../../platform/i18n/locales/en.json";
+import zh from "../../platform/i18n/locales/zh.json";
 import { joinOutcome, joinStep } from "./joinOutcome";
 
 const of = (status: string, reasonCode = "", skipped?: string[]) =>
@@ -140,13 +140,13 @@ describe("接入结果怎么说", () => {
 
   it("每个带得上的原因，中英文都有那句话", () => {
     for (const lang of [zh, en]) {
-      const why = lang.kaifan.why as Record<string, string>;
+      const why = lang.screens.why as Record<string, string>;
       for (const [code, text] of Object.entries(why)) {
         expect(of("configuration_failed", code).why).toBe(code);
         expect(text.length).toBeGreaterThan(0);
       }
     }
-    expect(Object.keys(en.kaifan.why)).toEqual(Object.keys(zh.kaifan.why));
+    expect(Object.keys(en.screens.why)).toEqual(Object.keys(zh.screens.why));
   });
 
   it("用户自己停下的不算出错", () => {

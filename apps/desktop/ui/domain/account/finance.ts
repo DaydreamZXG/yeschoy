@@ -1,4 +1,4 @@
-import { hasExactKeys, isRecord } from "../ipc/contract";
+import { hasExactKeys, isRecord } from "../../platform/ipc/contract";
 export interface AccountMoney {
   currency: "" | "CNY" | "USD";
   balanceAmount: string;

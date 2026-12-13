@@ -7,7 +7,7 @@ import {
 } from "../account/stationConnect";
 import type { AccountProjection } from "../account/session";
 import { isAccountLineId, type AccountLineId } from "../account/lineId";
-import { answerStationTrust } from "../ipc/desktop";
+import { answerStationTrust } from "../../platform/ipc/desktop";
 
 export type LinkEvent =
   | { phase: "connecting" }

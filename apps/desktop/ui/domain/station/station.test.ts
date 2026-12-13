@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { probeStation } from "../station/stationProbe";
+import { probeStation } from "./stationProbe";
 import { hostOfLine, lookAtStation, normalizeStationInput } from "./station";
 
-vi.mock("../station/stationProbe", () => ({ probeStation: vi.fn() }));
+vi.mock("./stationProbe", () => ({ probeStation: vi.fn() }));
 const probe = vi.mocked(probeStation);
 const result = (status: string) =>
   ({ status, desktopConnect: false }) as Awaited<

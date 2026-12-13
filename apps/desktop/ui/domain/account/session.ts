@@ -6,9 +6,13 @@ import {
   type RecentSavings,
 } from "./finance";
 import { isUsageLogReport, type UsageLogReport } from "./usage";
-import { hasExactKeys, isRecord, type RecordValue } from "../ipc/contract";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import {
+  hasExactKeys,
+  isRecord,
+  type RecordValue,
+} from "../../platform/ipc/contract";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 export const ACCOUNT_STATUSES = [
   "signed_out",

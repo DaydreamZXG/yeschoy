@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Boot } from "./Boot";
 
 const calm = vi.hoisted(() => ({ on: false }));
-vi.mock("./sound", async (original) => ({
-  ...(await original<typeof import("./sound")>()),
+vi.mock("../platform/sound/sound", async (original) => ({
+  ...(await original<typeof import("../platform/sound/sound")>()),
   prefersCalm: () => calm.on,
 }));
 

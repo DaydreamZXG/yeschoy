@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import "../i18n";
-import type { UsageLogReport, UsageRecord } from "../account/usage";
+import "../../platform/i18n";
+import type { UsageLogReport, UsageRecord } from "../../domain/account/usage";
 import { Ledger } from "./Ledger";
 
 const NOW = new Date(2026, 10, 21, 15, 0).getTime();

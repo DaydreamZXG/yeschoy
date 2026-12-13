@@ -1,5 +1,5 @@
-import type { UsageLogReport, UsageRecord } from "../account/usage";
-import { characterOfModel, type RosterId } from "./roster";
+import type { UsageLogReport, UsageRecord } from "../../domain/account/usage";
+import { characterOfModel, type RosterId } from "../../domain/roster/roster";
 
 /**
  * 账本上的数。全部来自站点给的用量明细，这里只做加总。

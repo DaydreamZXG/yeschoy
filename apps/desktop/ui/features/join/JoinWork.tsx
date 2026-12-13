@@ -4,9 +4,9 @@ import { installStep, joinStep } from "./joinOutcome";
 import type { JoinActivate } from "./joinActivate";
 import type { JoinPricing } from "./joinPricing";
 import type { JoinScan } from "./joinScan";
-import { chibiOf } from "./roster";
-import { undoFailed } from "./undo";
-import { useTyped } from "./useTyped";
+import { chibiOf } from "../../domain/roster/roster";
+import { undoFailed } from "../../domain/configuration/undo";
+import { useTyped } from "../../shared/useTyped";
 
 interface Props {
   scan: JoinScan;
@@ -75,31 +75,31 @@ export function JoinWork({
   const fetched = fetcher.progress;
   const placing = installStep(fetched?.phase);
   const says = undoing
-    ? t("kaifan.join.undoing", { app: appName, name })
+    ? t("screens.join.undoing", { app: appName, name })
     : undone
-      ? t(`kaifan.settings.${undone}`, { app: appName })
+      ? t(`screens.settings.${undone}`, { app: appName })
       : outcome
         ? outcome.why
-          ? t(`kaifan.why.${outcome.why}`, { app: appName })
-          : t(`kaifan.join.say.${outcome.kind}`, {
+          ? t(`screens.why.${outcome.why}`, { app: appName })
+          : t(`screens.join.say.${outcome.kind}`, {
               app: appName,
               name,
               ...plan,
             })
         : applying
-          ? t("kaifan.join.working", { app: appName, name })
+          ? t("screens.join.working", { app: appName, name })
           : installing
             ? t(
                 placing
-                  ? "kaifan.join.installPlacing"
-                  : "kaifan.join.installFetching",
+                  ? "screens.join.installPlacing"
+                  : "screens.join.installFetching",
                 { app: appName, name },
               )
             : waiting
               ? t(
                   waiting.reasonCode === "installation_not_detected"
-                    ? "kaifan.join.systemNotYet"
-                    : "kaifan.join.systemWait",
+                    ? "screens.join.systemNotYet"
+                    : "screens.join.systemWait",
                   { app: appName, name },
                 )
               : "";
@@ -140,7 +140,7 @@ export function JoinWork({
           </div>
           <ol className="cl">
             <li className={placing > 0 ? "ok" : undefined}>
-              {t("kaifan.join.stepFetch")}
+              {t("screens.join.stepFetch")}
               {!placing && !!fetched?.totalBytes && (
                 <small>
                   {megabytes(fetched.downloadedBytes)} /{" "}
@@ -149,9 +149,9 @@ export function JoinWork({
               )}
             </li>
             <li className={placing > 1 ? "ok" : undefined}>
-              {t("kaifan.join.stepPlace")}
+              {t("screens.join.stepPlace")}
             </li>
-            <li>{t("kaifan.join.stepJoin", { app: appName })}</li>
+            <li>{t("screens.join.stepJoin", { app: appName })}</li>
           </ol>
           <div className="ft">
             <i />
@@ -162,7 +162,9 @@ export function JoinWork({
               onClick={() => void fetcher.stop()}
             >
               {t(
-                fetcher.stopping ? "kaifan.join.stopping" : "kaifan.join.stop",
+                fetcher.stopping
+                  ? "screens.join.stopping"
+                  : "screens.join.stop",
               )}
             </button>
           </div>
@@ -174,23 +176,23 @@ export function JoinWork({
           </div>
           <ol className="cl">
             <li className={step > 0 ? "ok" : undefined}>
-              {t("kaifan.join.stepLook", { app: appName })}
+              {t("screens.join.stepLook", { app: appName })}
             </li>
             <li className={step > 1 ? "ok" : undefined}>
-              {t("kaifan.join.stepWrite")}
+              {t("screens.join.stepWrite")}
             </li>
             <li className={step > 2 ? "ok" : undefined}>
               {t(
                 inTerminal(app, installationId)
-                  ? "kaifan.join.stepCheck"
-                  : "kaifan.join.stepOpen",
+                  ? "screens.join.stepCheck"
+                  : "screens.join.stepOpen",
                 { app: appName },
               )}
             </li>
           </ol>
           {lingering && (
             <p className="cl-note" data-testid="kaifan-join-folder">
-              {t("kaifan.join.pickFolder")}
+              {t("screens.join.pickFolder")}
             </p>
           )}
           <div className="ft">
@@ -203,8 +205,8 @@ export function JoinWork({
             >
               {t(
                 task.cancelRequested
-                  ? "kaifan.join.stopping"
-                  : "kaifan.join.stop",
+                  ? "screens.join.stopping"
+                  : "screens.join.stop",
               )}
             </button>
           </div>
@@ -216,14 +218,14 @@ export function JoinWork({
             className="go alt"
             onClick={() => void giveUp()}
           >
-            {t("kaifan.join.systemDrop")}
+            {t("screens.join.systemDrop")}
           </button>
           <button
             type="button"
             className="go alt"
             onClick={() => fetcher.reopen(waiting)}
           >
-            {t("kaifan.join.systemReopen")}
+            {t("screens.join.systemReopen")}
           </button>
           <i />
           <button
@@ -233,7 +235,7 @@ export function JoinWork({
             disabled={!modelId}
             onClick={() => void confirmInstall()}
           >
-            {t("kaifan.join.systemDone")}
+            {t("screens.join.systemDone")}
           </button>
         </div>
       ) : undoing ? (
@@ -250,7 +252,7 @@ export function JoinWork({
                 className="go alt"
                 onClick={() => setUndone(null)}
               >
-                {t("kaifan.join.back")}
+                {t("screens.join.back")}
               </button>
               <button
                 type="button"
@@ -258,12 +260,12 @@ export function JoinWork({
                 autoFocus
                 onClick={() => void undo()}
               >
-                {t("kaifan.join.do.retry")}
+                {t("screens.join.do.retry")}
               </button>
             </>
           ) : (
             <button type="button" className="go" autoFocus onClick={onClose}>
-              {t("kaifan.join.undoneOk")}
+              {t("screens.join.undoneOk")}
             </button>
           )}
         </div>
@@ -279,12 +281,12 @@ export function JoinWork({
                   setOutcome(null);
                 }}
               >
-                {t("kaifan.join.back")}
+                {t("screens.join.back")}
               </button>
             )}
             {outcome.kind === "planBlocked" && nextGroup && (
               <button type="button" className="go alt" onClick={regroup}>
-                {t("kaifan.join.do.planGone", plan)}
+                {t("screens.join.do.planGone", plan)}
               </button>
             )}
             {outcome.action === "install" && (
@@ -293,12 +295,12 @@ export function JoinWork({
                 className="go alt"
                 onClick={() => fetcher.guide(app)}
               >
-                {t("kaifan.join.officialPage")}
+                {t("screens.join.officialPage")}
               </button>
             )}
             <i />
             <button type="button" className="go" autoFocus onClick={proceed}>
-              {t(`kaifan.join.do.${outcome.kind}`, {
+              {t(`screens.join.do.${outcome.kind}`, {
                 app: appName,
                 ...plan,
               })}

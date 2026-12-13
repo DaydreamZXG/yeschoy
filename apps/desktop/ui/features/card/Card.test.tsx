@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import "../i18n";
-import type { AccountModel } from "../account/session";
-import type { ToolConnection } from "../configuration/connections";
+import "../../platform/i18n";
+import type { AccountModel } from "../../domain/account/session";
+import type { ToolConnection } from "../../domain/configuration/connections";
 import { Card } from "./Card";
-import type { CardPicks } from "./cardInfo";
+import type { CardPicks } from "../../domain/configuration/cardInfo";
 
 const model = (
   id: string,

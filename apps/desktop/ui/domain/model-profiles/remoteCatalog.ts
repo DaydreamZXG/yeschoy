@@ -1,7 +1,7 @@
-import catalog from "./catalog.json";
+import catalog from "../../../../../contracts/model-catalog.json";
 import { applyModelCatalogOverride } from "./profile";
-import { invoke } from "../ipc/invoke";
-import { nextRequestId } from "../ipc/requestId";
+import { invoke } from "../../platform/ipc/invoke";
+import { nextRequestId } from "../../platform/ipc/requestId";
 
 /**
  * Remote model-capability catalog refresh (batch 2 / M5).

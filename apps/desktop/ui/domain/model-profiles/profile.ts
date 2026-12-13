@@ -1,4 +1,4 @@
-import catalog from "./catalog.json";
+import catalog from "../../../../../contracts/model-catalog.json";
 
 // Reference metadata is not a model allowlist or a billing-route guarantee.
 let profiles = new Map(catalog.models.map((model) => [model.id, model]));

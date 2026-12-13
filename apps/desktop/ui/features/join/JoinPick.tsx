@@ -1,11 +1,11 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
-import type { ActivationToolId } from "../configuration/activation";
-import type { ToolConnection } from "../configuration/connections";
-import type { OpenResult } from "../configuration/launchApi";
-import type { AccountLineId } from "../account/lineId";
-import { modelDisplayName } from "../model-profiles/profile";
-import { joinModel, type CardPicks } from "./cardInfo";
+import type { ActivationToolId } from "../../domain/configuration/activation";
+import type { ToolConnection } from "../../domain/configuration/connections";
+import type { OpenResult } from "../../domain/configuration/launchApi";
+import type { AccountLineId } from "../../domain/account/lineId";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
+import { joinModel, type CardPicks } from "../../domain/configuration/cardInfo";
 import { JoinAlong } from "./JoinAlong";
 import { JoinApps } from "./JoinApps";
 import { JoinFooter } from "./JoinFooter";
@@ -14,9 +14,9 @@ import type { JoinActivate } from "./joinActivate";
 import type { JoinPricing } from "./joinPricing";
 import type { JoinScan } from "./joinScan";
 import { OtherApps } from "./OtherApps";
-import type { ProviderPreset } from "./providers";
-import { ROSTER, chibiOf } from "./roster";
-import { sound } from "./sound";
+import type { ProviderPreset } from "../../domain/station/providers";
+import { ROSTER, chibiOf } from "../../domain/roster/roster";
+import { sound } from "../../platform/sound/sound";
 
 interface Props {
   lineId: AccountLineId;
@@ -90,17 +90,17 @@ export function JoinPick({
   return (
     <>
       <h2>
-        {t("kaifan.join.title")}
-        <small>{t("kaifan.join.sub")}</small>
+        {t("screens.join.title")}
+        <small>{t("screens.join.sub")}</small>
       </h2>
       <p className="lbl">
-        <b>{t("kaifan.join.whichApp")}</b>
-        {status === "loading" && t("kaifan.join.looking")}
+        <b>{t("screens.join.whichApp")}</b>
+        {status === "loading" && t("screens.join.looking")}
         {status === "failed" && (
           <>
-            {t("kaifan.join.lookFailed")}
+            {t("screens.join.lookFailed")}
             <button type="button" className="sm" onClick={() => void look()}>
-              {t("kaifan.join.lookAgain")}
+              {t("screens.join.lookAgain")}
             </button>
           </>
         )}
@@ -131,18 +131,18 @@ export function JoinPick({
               role="note"
               data-testid="kaifan-join-byhand-cli"
             >
-              {t("kaifan.join.byHandCli", { app: appName })}
+              {t("screens.join.byHandCli", { app: appName })}
               <button
                 type="button"
                 className="sm"
                 disabled={spotting}
                 onClick={() => void pointOut()}
               >
-                {t("kaifan.join.pointOut")}
+                {t("screens.join.pointOut")}
               </button>
               {spot && (
                 <span role="alert">
-                  {t(`kaifan.join.spot.${spot}`, { app: appName })}
+                  {t(`screens.join.spot.${spot}`, { app: appName })}
                 </span>
               )}
             </p>
@@ -152,7 +152,7 @@ export function JoinPick({
         <>
           {options.length > 1 && (
             <p className="lbl pickat">
-              <b>{t("kaifan.join.whichInstall")}</b>
+              <b>{t("screens.join.whichInstall")}</b>
               {options.map((item) => (
                 <button
                   key={item.installationId}
@@ -168,11 +168,11 @@ export function JoinPick({
             </p>
           )}
           <p className="lbl pickat">
-            <b>{t("kaifan.join.whichOne")}</b>
+            <b>{t("screens.join.whichOne")}</b>
             {ids && ids.length > 1 && modelId && (
               <select
                 className="inp"
-                aria-label={t("kaifan.join.model")}
+                aria-label={t("screens.join.model")}
                 value={modelId}
                 onChange={(event) => pickModel(event.target.value)}
               >
@@ -187,7 +187,7 @@ export function JoinPick({
               (offered.length > 1 || (gone && offered.length > 0)) && (
                 <select
                   className="inp"
-                  aria-label={t("kaifan.card.plan")}
+                  aria-label={t("screens.card.plan")}
                   data-testid="kaifan-join-plan-select"
                   value={billingGroup}
                   onChange={(event) => setChosenPlan(event.target.value)}
@@ -206,7 +206,7 @@ export function JoinPick({
               )}
             {onlySaving && (
               <small className="sv" data-testid="kaifan-join-saving">
-                {t("kaifan.join.onlyPlan", {
+                {t("screens.join.onlyPlan", {
                   plan: planName(offered[0]),
                   saving: onlySaving,
                 })}
@@ -231,7 +231,7 @@ export function JoinPick({
                   }}
                 >
                   <img src={chibiOf(id, on ? "happy" : "idle")} alt="" />
-                  {id === worker && <em>{t("kaifan.join.onDuty")}</em>}
+                  {id === worker && <em>{t("screens.join.onDuty")}</em>}
                   <b>
                     {t(`roster.${id}.name`)}
                     <small>{ROSTER[id].brand.toUpperCase()}</small>
@@ -246,7 +246,7 @@ export function JoinPick({
                             picks,
                           ),
                         )
-                      : t("kaifan.join.notHere")}
+                      : t("screens.join.notHere")}
                   </span>
                 </button>
               );

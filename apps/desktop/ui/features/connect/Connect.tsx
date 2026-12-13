@@ -1,27 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { openStationConnectPage } from "../account/openStationConnectPage";
-import { connectWithKey } from "../account/session";
-import { STATION_KEY_LINE_PREFIX, type AccountLineId } from "../account/lineId";
-import { openProviderKeyPage } from "../ipc/desktop";
-import { BUILTIN_STATION_ORIGINS } from "../station/stationProbe";
-import { appDisplayName, findApp } from "../workbench/appCatalog";
+import { openStationConnectPage } from "../../domain/account/openStationConnectPage";
+import { connectWithKey } from "../../domain/account/session";
+import {
+  STATION_KEY_LINE_PREFIX,
+  type AccountLineId,
+} from "../../domain/account/lineId";
+import { openProviderKeyPage } from "../../platform/ipc/desktop";
+import { BUILTIN_STATION_ORIGINS } from "../../domain/station/stationProbe";
+import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
 import {
   useProviderPresets,
   vendorFamilies,
   vendorName,
   type VendorFamily,
-} from "./providers";
-import { ROSTER, chibiOf, type Mood } from "./roster";
-import { sound } from "./sound";
+} from "../../domain/station/providers";
+import { ROSTER, chibiOf, type Mood } from "../../domain/roster/roster";
+import { sound } from "../../platform/sound/sound";
 import {
   hostOf,
   hostOfLine,
   lookAtStation,
   normalizeStationInput,
-} from "./station";
-import type { LinkEvent } from "./useStationLink";
-import { useTyped } from "./useTyped";
+} from "../../domain/station/station";
+import type { LinkEvent } from "../../domain/station/useStationLink";
+import { useTyped } from "../../shared/useTyped";
 
 type Step =
   | "url"
@@ -94,7 +97,7 @@ export function Connect({
     setStep("url");
     setKey("");
     setVendor(null);
-    say(t("kaifan.connect.askUrl"));
+    say(t("screens.connect.askUrl"));
   }, [say, t]);
 
   useEffect(() => {
@@ -119,7 +122,7 @@ export function Connect({
     setOrigin(picked.origin);
     setStep("vendor");
     sound.pop();
-    say(t("kaifan.connect.vendorAsk", { name: vendorName(picked, t) }));
+    say(t("screens.connect.vendorAsk", { name: vendorName(picked, t) }));
   };
 
   const openKeyPage = async () => {
@@ -127,7 +130,7 @@ export function Connect({
     try {
       await openProviderKeyPage(preset.id);
     } catch {
-      say(t("kaifan.connect.keyPageFailed"), "panic");
+      say(t("screens.connect.keyPageFailed"), "panic");
     }
   };
 
@@ -148,38 +151,38 @@ export function Connect({
       setBusy(false);
       if (!result.ok) {
         // 浏览器打不开时不让人卡在这里：密钥这条路照样能连。
-        toKey(t("kaifan.connect.browserFailed"), "panic");
+        toKey(t("screens.connect.browserFailed"), "panic");
         return;
       }
       // 线路等授权真做完了再换（`useStationLink` 收到结果时换）：现在就换的话，
       // 本机存的还是原来那个站，界面会被拉回去，授权成功了反而报失败。
       setStep("browser");
-      say(t("kaifan.connect.inBrowser"), "happy");
+      say(t("screens.connect.inBrowser"), "happy");
     },
     [say, t, toKey],
   );
 
   const check = async () => {
     const target = normalizeStationInput(url);
-    if (!url.trim()) return say(t("kaifan.connect.urlEmpty"), "panic");
-    if (!target) return say(t("kaifan.connect.urlBad"), "panic");
+    if (!url.trim()) return say(t("screens.connect.urlEmpty"), "panic");
+    if (!target) return say(t("screens.connect.urlBad"), "panic");
     setOrigin(target);
     if (BUILTIN_STATION_ORIGINS.includes(target)) {
       // 内置的参考站点不用探测，但去浏览器之前一样先问一句。
       setStep("trust");
-      return say(t("kaifan.connect.trust", { host: hostOf(target) }));
+      return say(t("screens.connect.trust", { host: hostOf(target) }));
     }
     const current = ++run.current;
     setStep("checking");
     setTicks(0);
-    say(t("kaifan.connect.looking", { host: hostOf(target) }));
+    say(t("screens.connect.looking", { host: hostOf(target) }));
     const outcome = await lookAtStation(target);
     if (current !== run.current) return;
     if (!outcome.ok) {
       setStep("url");
       say(
-        t(`kaifan.connect.failed.${outcome.reason}`, {
-          defaultValue: t("kaifan.connect.failed.unreachable"),
+        t(`screens.connect.failed.${outcome.reason}`, {
+          defaultValue: t("screens.connect.failed.unreachable"),
         }),
         "panic",
       );
@@ -189,19 +192,19 @@ export function Connect({
     sound.ok();
     if (outcome.probe.desktopConnect) {
       setStep("trust");
-      say(t("kaifan.connect.trust", { host: hostOf(target) }));
-    } else toKey(t("kaifan.connect.askKey"));
+      say(t("screens.connect.trust", { host: hostOf(target) }));
+    } else toKey(t("screens.connect.askKey"));
   };
 
   const connectKey = async () => {
     const token = key.trim();
-    if (!token) return say(t("kaifan.connect.keyEmpty"), "panic");
+    if (!token) return say(t("screens.connect.keyEmpty"), "panic");
     const current = ++run.current;
     setBusy(true);
-    say(t("kaifan.connect.trying"));
+    say(t("screens.connect.trying"));
     const fail = (code: string) => {
       setBusy(false);
-      say(t(`kaifan.connect.key.${code}`), "panic");
+      say(t(`screens.connect.key.${code}`), "panic");
     };
     // 云厂商不先探一遍：那一步问的是中转站才有的接口。连接本身就会核对密钥。
     if (!preset) {
@@ -259,25 +262,25 @@ export function Connect({
       const failed = linkEvent.phase === "failed";
       const text = failed
         ? t(`stationConnect.reason.${linkEvent.reasonCode}`, {
-            defaultValue: t("kaifan.connect.strayFailed"),
+            defaultValue: t("screens.connect.strayFailed"),
           })
-        : t("kaifan.connect.trying");
+        : t("screens.connect.trying");
       return open
         ? say(text, failed ? "panic" : "idle")
         : onNotice(text, failed ? "panic" : undefined);
     }
     if (linkEvent.phase === "connecting") {
       setStep("working");
-      say(t("kaifan.connect.trying"));
+      say(t("screens.connect.trying"));
     } else if (linkEvent.phase === "signed_in") {
       onConnected({ host: hostOf(origin), viaKey: false });
     } else if (linkEvent.reasonCode === "connect_loopback_unavailable") {
-      toKey(t("kaifan.connect.askKey"));
+      toKey(t("screens.connect.askKey"));
     } else {
       setStep("browser");
       say(
         t(`stationConnect.reason.${linkEvent.reasonCode}`, {
-          defaultValue: t("kaifan.connect.browserRetry"),
+          defaultValue: t("screens.connect.browserRetry"),
         }),
         "panic",
       );
@@ -296,7 +299,7 @@ export function Connect({
       autoFocus={step === "trust"}
       onClick={toUrl}
     >
-      {t("kaifan.connect.back")}
+      {t("screens.connect.back")}
     </button>
   );
 
@@ -314,13 +317,13 @@ export function Connect({
         className="panel glass cnp"
         role="dialog"
         aria-modal="true"
-        aria-label={t("kaifan.connect.title")}
+        aria-label={t("screens.connect.title")}
       >
         {dismissible && (
           <button
             type="button"
             className="x"
-            aria-label={t("kaifan.close")}
+            aria-label={t("screens.close")}
             onClick={close}
           >
             ×
@@ -343,8 +346,8 @@ export function Connect({
           <>
             <section className="grp" aria-labelledby="kf-relay">
               <h3 id="kf-relay">
-                {t("kaifan.connect.groupRelay")}
-                <small>{t("kaifan.connect.groupRelayNote")}</small>
+                {t("screens.connect.groupRelay")}
+                <small>{t("screens.connect.groupRelayNote")}</small>
               </h3>
               <form
                 className="row"
@@ -354,7 +357,7 @@ export function Connect({
                 }}
               >
                 <label htmlFor="kf-url" className="vh">
-                  {t("kaifan.connect.urlLabel")}
+                  {t("screens.connect.urlLabel")}
                 </label>
                 <input
                   id="kf-url"
@@ -362,22 +365,22 @@ export function Connect({
                   className="inp"
                   value={url}
                   onChange={(event) => setUrl(event.target.value)}
-                  placeholder={t("kaifan.connect.urlPlaceholder")}
+                  placeholder={t("screens.connect.urlPlaceholder")}
                   autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
                 />
                 <button type="submit" className="go" disabled={busy}>
-                  {t("kaifan.connect.next")}
+                  {t("screens.connect.next")}
                 </button>
               </form>
-              <p className="hint">{t("kaifan.connect.urlHint")}</p>
+              <p className="hint">{t("screens.connect.urlHint")}</p>
             </section>
             {families.length > 0 && (
               <section className="grp" aria-labelledby="kf-cloud">
                 <h3 id="kf-cloud">
-                  {t("kaifan.connect.groupCloud")}
-                  <small>{t("kaifan.connect.groupCloudNote")}</small>
+                  {t("screens.connect.groupCloud")}
+                  <small>{t("screens.connect.groupCloudNote")}</small>
                 </h3>
                 <div className="vds" data-testid="kaifan-connect-vendors">
                   {families
@@ -393,8 +396,8 @@ export function Connect({
                         <small>
                           {t(
                             family.billing === "plan"
-                              ? "kaifan.connect.tagPlan"
-                              : "kaifan.connect.tagPayg",
+                              ? "screens.connect.tagPlan"
+                              : "screens.connect.tagPayg",
                           )}
                         </small>
                       </button>
@@ -408,8 +411,8 @@ export function Connect({
                     onClick={() => setMoreCloud((shown) => !shown)}
                   >
                     {moreCloud
-                      ? t("kaifan.connect.less")
-                      : t("kaifan.connect.more", {
+                      ? t("screens.connect.less")
+                      : t("screens.connect.more", {
                           count: families.filter((family) => !family.common)
                             .length,
                         })}
@@ -424,10 +427,10 @@ export function Connect({
           <>
             <ol className="cl">
               <li className={ticks > 0 ? "ok" : undefined}>
-                {t("kaifan.connect.stepFind")}
+                {t("screens.connect.stepFind")}
               </li>
               <li className={ticks > 1 ? "ok" : undefined}>
-                {t("kaifan.connect.stepLogin")}
+                {t("screens.connect.stepLogin")}
               </li>
             </ol>
             <div className="ft">
@@ -442,7 +445,7 @@ export function Connect({
             <p className="quote">
               <b>{hostOf(origin)}</b>
               <br />
-              {t("kaifan.connect.trustNote")}
+              {t("screens.connect.trustNote")}
             </p>
             <div className="ft">
               {back}
@@ -453,7 +456,7 @@ export function Connect({
                 disabled={busy}
                 onClick={() => void openBrowser(origin)}
               >
-                {t("kaifan.connect.trustGo")}
+                {t("screens.connect.trustGo")}
               </button>
             </div>
           </>
@@ -462,22 +465,22 @@ export function Connect({
         {(step === "browser" || step === "working") && (
           <>
             <ol className="cl">
-              <li className="ok">{t("kaifan.connect.stepOpened")}</li>
+              <li className="ok">{t("screens.connect.stepOpened")}</li>
               <li className={step === "working" ? "ok" : undefined}>
-                {t("kaifan.connect.stepAllow")}
+                {t("screens.connect.stepAllow")}
               </li>
-              <li>{t("kaifan.connect.stepBack")}</li>
+              <li>{t("screens.connect.stepBack")}</li>
             </ol>
-            <p className="hint">{t("kaifan.connect.browserHint")}</p>
+            <p className="hint">{t("screens.connect.browserHint")}</p>
             <div className="ft">
               {back}
               <i />
               <button
                 type="button"
                 className="go alt"
-                onClick={() => toKey(t("kaifan.connect.askKeyInstead"))}
+                onClick={() => toKey(t("screens.connect.askKeyInstead"))}
               >
-                {t("kaifan.connect.useKey")}
+                {t("screens.connect.useKey")}
               </button>
               <button
                 type="button"
@@ -485,7 +488,7 @@ export function Connect({
                 disabled={busy}
                 onClick={() => void openBrowser(origin)}
               >
-                {t("kaifan.connect.reopen")}
+                {t("screens.connect.reopen")}
               </button>
             </div>
           </>
@@ -503,7 +506,7 @@ export function Connect({
               <p
                 className="seg"
                 role="group"
-                aria-label={t("kaifan.connect.region")}
+                aria-label={t("screens.connect.region")}
               >
                 {vendor.regions.map((item, at) => (
                   <button
@@ -513,13 +516,13 @@ export function Connect({
                     disabled={busy}
                     onClick={() => pickVendor(vendor, at)}
                   >
-                    {t(`kaifan.connect.region_${item.region ?? "cn"}`)}
+                    {t(`screens.connect.region_${item.region ?? "cn"}`)}
                   </button>
                 ))}
               </p>
             )}
             <div>
-              <label htmlFor="kf-key">{t("kaifan.connect.keyLabel")}</label>
+              <label htmlFor="kf-key">{t("screens.connect.keyLabel")}</label>
               <input
                 id="kf-key"
                 ref={keyInput}
@@ -527,7 +530,7 @@ export function Connect({
                 type="password"
                 value={key}
                 onChange={(event) => setKey(event.target.value)}
-                placeholder={t("kaifan.connect.vendorKeyPlaceholder")}
+                placeholder={t("screens.connect.vendorKeyPlaceholder")}
                 autoComplete="off"
                 spellCheck={false}
                 disabled={busy}
@@ -539,25 +542,25 @@ export function Connect({
                 role="note"
                 data-testid="kaifan-connect-risk"
               >
-                <b>{t("kaifan.connect.planRiskTitle")}</b>
+                <b>{t("screens.connect.planRiskTitle")}</b>
                 <br />
-                {t("kaifan.connect.planRisk", { name: vendorName(preset, t) })}
+                {t("screens.connect.planRisk", { name: vendorName(preset, t) })}
               </p>
             ) : (
-              <p className="hint">{t("kaifan.connect.paygNote")}</p>
+              <p className="hint">{t("screens.connect.paygNote")}</p>
             )}
             {(preset.onlyTools.length > 0 || preset.unverifiable) && (
               <p className="hint" data-testid="kaifan-connect-limits">
                 {preset.onlyTools.length > 0 &&
-                  t("kaifan.connect.onlyTools", {
+                  t("screens.connect.onlyTools", {
                     apps: preset.onlyTools
                       .map((tool) => {
                         const app = findApp(tool);
                         return app ? appDisplayName(app.id, app.name, t) : tool;
                       })
-                      .join(t("kaifan.connect.listJoin")),
+                      .join(t("screens.connect.listJoin")),
                   })}
-                {preset.unverifiable && t("kaifan.connect.unverifiable")}
+                {preset.unverifiable && t("screens.connect.unverifiable")}
               </p>
             )}
             <div className="ft">
@@ -568,10 +571,10 @@ export function Connect({
                 className="go alt"
                 onClick={() => void openKeyPage()}
               >
-                {t("kaifan.connect.getKey")}
+                {t("screens.connect.getKey")}
               </button>
               <button type="submit" className="go" disabled={busy}>
-                {t(busy ? "kaifan.connect.connecting" : "kaifan.connect.go")}
+                {t(busy ? "screens.connect.connecting" : "screens.connect.go")}
               </button>
             </div>
           </form>
@@ -586,7 +589,7 @@ export function Connect({
             }}
           >
             <div>
-              <label htmlFor="kf-key">{t("kaifan.connect.keyLabel")}</label>
+              <label htmlFor="kf-key">{t("screens.connect.keyLabel")}</label>
               <input
                 id="kf-key"
                 ref={keyInput}
@@ -594,18 +597,18 @@ export function Connect({
                 type="password"
                 value={key}
                 onChange={(event) => setKey(event.target.value)}
-                placeholder={t("kaifan.connect.keyPlaceholder")}
+                placeholder={t("screens.connect.keyPlaceholder")}
                 autoComplete="off"
                 spellCheck={false}
                 disabled={busy}
               />
             </div>
-            <p className="hint">{t("kaifan.connect.keyHint")}</p>
+            <p className="hint">{t("screens.connect.keyHint")}</p>
             <div className="ft">
               {back}
               <i />
               <button type="submit" className="go" disabled={busy}>
-                {t(busy ? "kaifan.connect.connecting" : "kaifan.connect.go")}
+                {t(busy ? "screens.connect.connecting" : "screens.connect.go")}
               </button>
             </div>
           </form>

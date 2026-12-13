@@ -28,8 +28,8 @@ const active = golden.commands
  * 下面的引用扫描照样看得到；新增这种写法要先登记到这里，免得调用藏起来。
  */
 const VARIABLE_INVOKE_FILES = [
-  "apps/desktop/ui/account/session.ts",
-  "apps/desktop/ui/installation/manualLocationApi.ts",
+  "apps/desktop/ui/domain/account/session.ts",
+  "apps/desktop/ui/domain/installation/manualLocationApi.ts",
 ];
 
 function walk(dir: string): string[] {

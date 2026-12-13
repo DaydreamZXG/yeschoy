@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { modelDisplayName } from "../model-profiles/profile";
-import { appDisplayName, findApp } from "../workbench/appCatalog";
-import type { Joined } from "./Join";
-import { ROSTER, portraitOf } from "./roster";
-import { prefersCalm, sound } from "./sound";
-import { useTyped } from "./useTyped";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
+import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
+import type { Joined } from "../../domain/configuration/joined";
+import { ROSTER, portraitOf } from "../../domain/roster/roster";
+import { prefersCalm, sound } from "../../platform/sound/sound";
+import { useTyped } from "../../shared/useTyped";
 
 interface Props {
   /** 刚接好的那一次；没有就不显示。 */
@@ -27,7 +27,9 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
   const [settled, setSettled] = useState(false);
   const who = joined?.who ?? "ds";
   const quote = useTyped(
-    joined ? t("kaifan.reveal.quote", { quote: t(`roster.${who}.quote`) }) : "",
+    joined
+      ? t("screens.reveal.quote", { quote: t(`roster.${who}.quote`) })
+      : "",
     46,
   );
 
@@ -60,8 +62,8 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
   // 后端说得出为什么没打开，就说那一句；说不出才用笼统的。
   const note =
     joined.why && !joined.opened
-      ? `kaifan.why.${joined.why}`
-      : `kaifan.reveal.${
+      ? `screens.why.${joined.why}`
+      : `screens.reveal.${
           openFailed
             ? "openFailed"
             : (joined.opened ? "opened" : "written") +
@@ -72,7 +74,7 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
       className="reveal on"
       role="dialog"
       aria-modal="true"
-      aria-label={t("kaifan.reveal.done")}
+      aria-label={t("screens.reveal.done")}
       data-testid="kaifan-reveal"
       ref={root}
       tabIndex={-1}
@@ -85,7 +87,7 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
       <div className="rv-bar b2" />
       <div className="rv-txt">
         <p className="rv-k" style={{ ["--i" as string]: 0 }}>
-          {t("kaifan.reveal.kicker")}
+          {t("screens.reveal.kicker")}
         </p>
         <h2 className="rv-n" style={{ ["--i" as string]: 1 }}>
           {name}
@@ -100,20 +102,20 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
         </p>
         <div className={settled ? "rv-res glass show" : "rv-res glass"}>
           <p>
-            <b>{t("kaifan.reveal.done")}</b>
+            <b>{t("screens.reveal.done")}</b>
             <span>{t(note, { app: appName })}</span>
             {joined.skipped.length > 0 && (
               <em>
-                {t("kaifan.reveal.skipped", {
+                {t("screens.reveal.skipped", {
                   models: joined.skipped
                     .map(modelDisplayName)
-                    .join(t("kaifan.listSeparator")),
+                    .join(t("screens.listSeparator")),
                 })}
               </em>
             )}
             {joined.toolId === "cursorpp" && (
               <em data-testid="kaifan-reveal-pick">
-                {t("kaifan.reveal.pickCursorpp", {
+                {t("screens.reveal.pickCursorpp", {
                   name,
                   model: joined.modelId,
                 })}
@@ -122,19 +124,19 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
             {(joined.toolId === "claude_code" ||
               joined.toolId === "codex_desktop") && (
               <em data-testid="kaifan-reveal-first-run">
-                {t("kaifan.reveal.firstRun", { app: appName })}
+                {t("screens.reveal.firstRun", { app: appName })}
               </em>
             )}
             {joined.toolId === "workbuddy" && (
               <em data-testid="kaifan-reveal-pick">
-                {t("kaifan.reveal.pickWorkbuddy", {
+                {t("screens.reveal.pickWorkbuddy", {
                   name,
                   model: joined.modelId,
                 })}
               </em>
             )}
             <small>
-              {t("kaifan.reveal.via", {
+              {t("screens.reveal.via", {
                 name,
                 model: modelDisplayName(joined.modelId),
               })}
@@ -148,7 +150,7 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
                 disabled={opening}
                 onClick={onOpen}
               >
-                {t(opening ? "kaifan.reveal.opening" : "kaifan.reveal.open", {
+                {t(opening ? "screens.reveal.opening" : "screens.reveal.open", {
                   app: appName,
                 })}
               </button>
@@ -159,7 +161,7 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
               autoFocus={joined.opened}
               onClick={onHome}
             >
-              {t("kaifan.backHome")}
+              {t("screens.backHome")}
             </button>
           </div>
         </div>

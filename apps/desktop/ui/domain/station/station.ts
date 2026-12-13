@@ -1,5 +1,5 @@
-import { canonicalStationHttpsOrigin } from "../../../../web/connect/stationConnectPage";
-import { probeStation, type StationProbeResult } from "../station/stationProbe";
+import { canonicalStationHttpsOrigin } from "../../../../../web/connect/stationConnectPage";
+import { probeStation, type StationProbeResult } from "./stationProbe";
 
 /** 用户常常只贴域名、或者带着路径贴过来；只留下站点本身。 */
 export function normalizeStationInput(raw: string): string | null {
