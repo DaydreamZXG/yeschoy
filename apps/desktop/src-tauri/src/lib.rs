@@ -53,7 +53,6 @@ pub use data_purge::purge_helper_exit_code;
 pub use tool_credentials::credential_helper_exit_code;
 
 use exit_restore::{ExitResponse, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
 
 use shutdown_coordinator::{
@@ -127,7 +126,7 @@ pub fn run() {
         })
         .setup(move |app| {
             if let Some(webview) = app.get_webview_window("main") {
-                prepare_main_window(&webview)?;
+                native_shell::prepare_main_window(&webview)?;
             }
             native_shell::refresh_menu(app.handle());
             storage::gather_scattered(
@@ -202,7 +201,7 @@ pub fn run() {
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             // 轻量后台销毁了最后一个窗口，Tauri 会当成「窗口都关了」来请求退出。
             // 那不是用户要退出，进程留着，托盘和本地转发都还在。
-            if code.is_none() && RELEASING_WINDOW.swap(false, Ordering::SeqCst) {
+            if code.is_none() && native_shell::take_window_release() {
                 api.prevent_exit();
                 return;
             }
@@ -232,66 +231,16 @@ pub fn run() {
 /// 托盘菜单里的「退出…」：问的是退出时应用的设置怎么办。
 fn ask_how_to_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     #[cfg(target_os = "windows")]
-    if let Some(window) = main_window(app) {
+    if let Some(window) = native_shell::main_window(app) {
         handle_windows_close(&window.as_ref().window());
     }
     #[cfg(not(target_os = "windows"))]
     request_close_choice(app);
 }
 
-/// 轻量后台里把窗口销毁时置位，由紧接着的那次 `ExitRequested` 消费掉。
-static RELEASING_WINDOW: AtomicBool = AtomicBool::new(false);
-
-/// 主窗口每次建出来都要做的设置：启动时一次，从轻量后台回来时再一次。
-fn prepare_main_window<R: tauri::Runtime>(webview: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
-    window_appearance::paint(webview)?;
-    #[cfg(target_os = "linux")]
-    linux_renderer::reload_when_renderer_dies(webview);
-    Ok(())
-}
-
-/// 取主窗口；在轻量后台里被释放了，就按 tauri.conf.json 里的那份配置重新建一个。
-fn main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
-    if let Some(window) = app.get_webview_window("main") {
-        return Some(window);
-    }
-    RELEASING_WINDOW.store(false, Ordering::SeqCst);
-    let config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == "main")?
-        .clone();
-    let built =
-        tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|builder| builder.build());
-    match built {
-        Ok(window) => {
-            if let Err(error) = prepare_main_window(&window) {
-                log::warn!("desktop_shell stage=prepare_window_failed error={error}");
-            }
-            log::info!("desktop_shell stage=window_rebuilt");
-            Some(window)
-        }
-        Err(error) => {
-            log::warn!("desktop_shell stage=window_rebuild_failed error={error}");
-            None
-        }
-    }
-}
-
-/// 窗口在轻量后台里被释放了才重建，不抢焦点。给不该把窗口拉到前面、
-/// 但又需要界面在场的事件用（比如网页发来的连接请求）。
-pub(crate) fn restore_released_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if app.get_webview_window("main").is_none() {
-        native_shell::hide_tray(app);
-        let _ = main_window(app);
-    }
-}
-
 fn focus_main_webview<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     native_shell::hide_tray(app);
-    if let Some(window) = main_window(app) {
+    if let Some(window) = native_shell::main_window(app) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -377,7 +326,7 @@ fn request_close_choice<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     // renderer listener is ready is read back when the global host mounts.
     shutdown().request_close_choice();
     native_shell::hide_tray(app);
-    if let Some(window) = main_window(app) {
+    if let Some(window) = native_shell::main_window(app) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -404,31 +353,12 @@ pub(crate) fn exit_response() -> ExitResponse {
     )
 }
 
-/// 轻量后台：窗口收进托盘（macOS 是菜单栏），界面整个释放，只留进程里的本地转发。
-/// 托盘建不出来时退回最小化：没有托盘就没有回来的入口，不能把界面销毁。
+/// 轻量后台：收起没回答的退出提问，再把窗口交给系统外壳释放到托盘。
 pub(crate) fn background_desktop_window<R: tauri::Runtime>(
     window: &tauri::Window<R>,
 ) -> Result<(), String> {
     shutdown().dismiss_close_choice();
-    if let Err(error) = native_shell::show_tray(window.app_handle()) {
-        log::warn!("desktop_shutdown stage=tray_failed error={error}");
-        window.minimize().map_err(|_| "window_minimize_failed")?;
-        return Ok(());
-    }
-    // 放到主线程队列里再销毁：这里可能正处在这个窗口自己的事件或 IPC 回调里。
-    let target = window.clone();
-    window
-        .run_on_main_thread(move || {
-            RELEASING_WINDOW.store(true, Ordering::SeqCst);
-            if target.destroy().is_err() {
-                RELEASING_WINDOW.store(false, Ordering::SeqCst);
-                log::warn!("desktop_shell stage=window_destroy_failed");
-                let _ = target.hide();
-            } else {
-                log::info!("desktop_shell stage=lightweight_background");
-            }
-        })
-        .map_err(|_| "window_release_failed".to_string())
+    native_shell::release_to_tray(window)
 }
 
 fn emit_exit_progress<R: tauri::Runtime>(app: &tauri::AppHandle<R>, status: ExitStatus) {

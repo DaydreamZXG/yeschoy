@@ -184,7 +184,8 @@ docs/                    协议、契约、站长指南、发布说明；docs/ar
   - 新命令必须加进 `commands/mod.rs` 的 `generate_handler!`，同时写进 `contracts/ipc-commands.golden.json`（`ipc_contract.rs` 和 `apps/desktop/ui/dev/ipcContract.test.ts` 会检查两边一致）。
   - `capabilities/default.json` 只放行了 `core:default` 和窗口控制，其他能力一律通过自定义命令提供。
 - **关闭与退出**：
-  - `CloseRequested` 一律被拦下，不会直接退出。窗口自带的关闭按钮和设置里的「退出客户端」走界面里的对话框（`Shutdown.tsx`）；Alt+F4、任务栏和托盘菜单走系统的关闭：Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`。
+  - `CloseRequested` 一律被拦下，不会直接退出。关窗（窗口自带的关闭按钮、⌘W、Alt+F4）默认进轻量后台：托盘图标（macOS 是菜单栏图标）出来，主窗口整个销毁，本地转发照常在线；点托盘、程序坞图标、第二次启动或网页发来连接请求时，按 `tauri.conf.json` 的配置重建窗口。窗口的释放和重建在 `native_shell.rs`（`release_to_tray`、`main_window`），销毁最后一个窗口引起的那次 `ExitRequested` 由 `take_window_release` 认出来并拦住。托盘建不出来时退回最小化。
+  - 要退出走托盘菜单的「退出…」、系统退出（⌘Q、任务栏）或设置里的「退出客户端」：Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`，界面里是 `Shutdown.tsx` 的对话框。还原失败后再关窗也会问，不会直接释放界面。
   - 平常的选择只有「恢复原设置并退出」「后台运行」「取消」，没有「直接退出」：不还原就退出的话，靠本机转发的 Codex 和 Claude 桌面版会指向一个没人运行的转发。
   - 退出时只有用户选「恢复原设置并退出」才会还原设置（`begin_user_shutdown(…, true)`）。应用内更新只做 `request_shutdown` 和 `drain_desktop_runtimes`；Windows 安装器要求关闭时走 `begin_user_shutdown(…, false)`。这两条路**永远不还原用户设置**，有测试守着（`exit_restore.rs`）。
   - 还原失败时应用保持运行，可以重试，也可以选「保留剩余设置并退出」（只有这时才出现这个选项）。

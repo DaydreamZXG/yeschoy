@@ -1,5 +1,7 @@
 # Cursor 支持调研（2026 年 1 月）
 
+> **已定：只做 Cursor++。** 官方 Cursor 不做引导式配置，也不写它的库。没装 Cursor++ 时，接入页给出自己安装的步骤和风险（`apps/desktop/ui/features/join/tools/cursorpp.tsx` 的 `AbsentGuide`），YesChoy 不替用户运行安装命令。中转站不提供去掉 `claude-` 前缀的模型别名。下面是当时的调研，留作以后重新评估的依据。
+
 结论先说：**官方 Cursor 做不了「一键接入 + 本机转发」**，因为 Cursor 的自定义端点请求是从它自己的云服务器发出的，不经过用户本机。可选的路线按风险从低到高是：
 
 1. **引导式手动配置**（推荐）：YesChoy 帮用户签一把限定分组的中转 key，把「地址 + key + 模型名」展示出来，用户自己粘进 Cursor 设置。不写 Cursor 的任何文件。
@@ -46,16 +48,16 @@
 
 ## 如果要走「自动写库」（第 2 条），在 YesChoy 里要动什么
 
-- 新工具 ID `cursor`（第 14 个），`token_code` 建议 `cu`（现有：cc cd cx pi oc ds wb dd cl hm cw cp zc，需确认不撞历史 key 名）。
-- 新 `tool_adapters/cursor.rs`：定位 `state.vscdb`、确认 Cursor 已退出、`BEGIN IMMEDIATE` 改三行、读回校验。模板参考 `codex_history_takeover.rs`（已用 rusqlite 做可逆行编辑）。
-- 新的行级事务与还原（`FileChange` 加 SQLite 变体或仿 codex-history 的 sidecar manifest），明文应急副本同步支持。
-- 新的 safeStorage 解密模块（macOS 会弹「允许访问钥匙串」的提示；Linux 的 libsecret 依赖可能撞 `--locked --offline` 规则，可只支持 macOS/Windows）。
-- 其余照 `docs/adding-a-tool.md` 清单：activation 各钩子、前端目录/i18n/mock、README。
+- `crates/yeschoy-registry`：`ToolId` 加 `Cursor`（第 14 个），`TOOLS` 加一行，重写 `contracts/tool-registry.golden.json`，再 `pnpm gen:registry`。令牌代码建议 `cu`，需确认不撞现有代码和历史 key 名。
+- `crates/yeschoy-tools/src/tool_adapters/cursor.rs`：实现 `ToolAdapter`（定位 `state.vscdb`、确认 Cursor 已退出、`BEGIN IMMEDIATE` 改三行、读回校验），在 `adapter()` 里加分支。可逆行编辑参考 `crates/yeschoy-activation/src/codex_history_takeover.rs`。
+- `crates/yeschoy-recovery`：行级事务与还原（`FileChange` 加 SQLite 变体，或仿 codex-history 的 sidecar manifest），明文应急副本同步支持。
+- safeStorage 解密放在 `crates/yeschoy-tools`，不引入 tauri（macOS 会弹「允许访问钥匙串」；Linux 的 libsecret 依赖可能撞 `--locked --offline` 规则，可只支持 macOS/Windows）。
+- 其余照 `docs/adding-a-tool.md`：前端专属提示放 `apps/desktop/ui/features/join/tools/cursor.tsx`，图标、中英文案、`dev/mockIpc.ts`、README。
 
-## 待用户拍板的问题
+## 当时待定的问题（已按上面的决定收口）
 
-1. 做哪一档：引导式（推荐）/ 自动写库 / 只做 Cursor++。
-2. 能接受「key 和对话内容经过 Cursor 云、且中转站要被 Cursor 云访问到」吗？
-3. 能接受「接入期间 Cursor 自带模型和用户自己的 Anthropic key 停用」吗？
-4. 自动写库的话：接受 macOS 钥匙串授权弹窗吗？Linux 怎么办？
-5. 中转站要不要为 Cursor 提供不带 `claude-` 前缀的模型别名？
+1. 做哪一档：**只做 Cursor++**。
+2. key 和对话经过 Cursor 云、中转站要被 Cursor 云访问：只在重新评估官方 Cursor 时才需要回答。
+3. 接入期间 Cursor 自带模型和用户自己的 Anthropic key 停用：同上。
+4. 自动写库要的 macOS 钥匙串授权、Linux 支持：同上。
+5. 不带 `claude-` 前缀的模型别名：**中转站提供不了**。

@@ -1,9 +1,11 @@
-//! 系统那一层的外壳：macOS 顶部菜单栏、Windows 托盘图标、Windows 原生关闭提示的按钮文字。
-//! 文字都跟着界面语言（`ui_language`）走。
+//! 系统那一层的外壳：macOS 顶部菜单栏、托盘图标（macOS 是菜单栏图标）、Windows 原生关闭提示的按钮文字，
+//! 以及轻量后台里主窗口的释放与重建。文字都跟着界面语言（`ui_language`）走。
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Window};
 
 use crate::ui_language::{self, Language};
 
@@ -147,6 +149,84 @@ pub(crate) fn hide_tray<R: Runtime>(app: &AppHandle<R>) {
 
 /// 系统提示框的按钮文字跟着系统语言走：英文 Windows 上正文写「是/否」，按钮却是 Yes/No。
 /// 在提示框出现的那一刻把三个按钮改成我们自己的字，正文就能照着按钮写。
+/// 轻量后台里把窗口销毁时置位，由紧接着的那次 `ExitRequested` 消费掉（见 `take_window_release`）。
+static RELEASING_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// 销毁最后一个窗口后 Tauri 会请求退出；这次请求是不是轻量后台引起的。读一次就清掉。
+pub(crate) fn take_window_release() -> bool {
+    RELEASING_WINDOW.swap(false, Ordering::SeqCst)
+}
+
+/// 主窗口每次建出来都要做的设置：启动时一次，从轻量后台回来时再一次。
+pub(crate) fn prepare_main_window<R: Runtime>(webview: &WebviewWindow<R>) -> tauri::Result<()> {
+    crate::window_appearance::paint(webview)?;
+    #[cfg(target_os = "linux")]
+    crate::linux_renderer::reload_when_renderer_dies(webview);
+    Ok(())
+}
+
+/// 取主窗口；在轻量后台里被释放了，就按 tauri.conf.json 里的那份配置重新建一个。
+pub(crate) fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    if let Some(window) = app.get_webview_window("main") {
+        return Some(window);
+    }
+    RELEASING_WINDOW.store(false, Ordering::SeqCst);
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")?
+        .clone();
+    let built =
+        tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|builder| builder.build());
+    match built {
+        Ok(window) => {
+            if let Err(error) = prepare_main_window(&window) {
+                log::warn!("desktop_shell stage=prepare_window_failed error={error}");
+            }
+            log::info!("desktop_shell stage=window_rebuilt");
+            Some(window)
+        }
+        Err(error) => {
+            log::warn!("desktop_shell stage=window_rebuild_failed error={error}");
+            None
+        }
+    }
+}
+
+/// 窗口在轻量后台里被释放了才重建，不抢焦点。给不该把窗口拉到前面、
+/// 但又需要界面在场的事件用（比如网页发来的连接请求）。
+pub(crate) fn restore_released_window<R: Runtime>(app: &AppHandle<R>) {
+    if app.get_webview_window("main").is_none() {
+        hide_tray(app);
+        let _ = main_window(app);
+    }
+}
+
+/// 窗口收进托盘，界面整个释放，只留进程里的本地转发。
+/// 托盘建不出来时退回最小化：没有托盘就没有回来的入口，不能把界面销毁。
+pub(crate) fn release_to_tray<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+    if let Err(error) = show_tray(window.app_handle()) {
+        log::warn!("desktop_shutdown stage=tray_failed error={error}");
+        window.minimize().map_err(|_| "window_minimize_failed")?;
+        return Ok(());
+    }
+    // 放到主线程队列里再销毁：这里可能正处在这个窗口自己的事件或 IPC 回调里。
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            RELEASING_WINDOW.store(true, Ordering::SeqCst);
+            if target.destroy().is_err() {
+                RELEASING_WINDOW.store(false, Ordering::SeqCst);
+                log::warn!("desktop_shell stage=window_destroy_failed");
+                let _ = target.hide();
+            } else {
+                log::info!("desktop_shell stage=lightweight_background");
+            }
+        })
+        .map_err(|_| "window_release_failed".to_string())
+}
 #[cfg(target_os = "windows")]
 pub(crate) mod labeled_message_box {
     use std::cell::RefCell;

@@ -1,10 +1,10 @@
 # 野菜中转站接口清单与调用频率预算
 
-整理自代码通读（2026-01，版本 0.5.8）。目标：看清应用对中转站的请求压力，防止误伤站点。行号以当时的 `src-tauri/src/` 和 `src/` 为准。之后的分层重构把代码搬进了 `apps/desktop/` 和 `crates/*`，原生命令也统一改了名，文中的文件名、行号和命令名只作定位线索，以代码为准。
+整理自代码通读（2026-01，版本 0.5.8，按开源分层后的目录核对过）。目标：看清应用对中转站的请求压力，防止误伤站点。前端在 `apps/desktop/ui/`，站点请求在 `crates/yeschoy-station/`；文中给的是文件和符号名，行号会漂移，找代码请搜符号。
 
 ## 总览：一次账户刷新 = 7~12 个站请求
 
-`account_inspect_v2` 是频率最高的操作。一次完整 inspect（new-api 契约）：
+`account_inspect`（领域实现在 `crates/yeschoy-station/src/account_v2.rs`）是频率最高的操作。一次完整 inspect（new-api 契约）：
 
 1. `GET /api/desktop/v2/bootstrap`（每次必取，**无缓存**）
 2. 必要时 `POST /api/desktop/v2/sessions/refresh`（access token 临期 30s 才刷）
@@ -15,11 +15,11 @@ inspect 的触发点（前端）：
 
 | 触发 | 位置 | 节流 |
 |---|---|---|
-| 启动时静默刷一次 | `useAccountSession.ts` | 仅一次 |
-| 窗口聚焦 / 重新可见 | `KaifanApp.tsx:257` | 距上次 > 5s（`REFOCUS_MS`） |
-| 站点离线时轮询 | `KaifanApp.tsx:212` | 每 20s，**窗口隐藏也不停**；且每次 refresh 内部还会按 `[250, 750, 1500]ms` 重试至多 4 次 inspect |
-| 打开账单页 | `KaifanApp.tsx:607` | 无 |
-| 「检查」按钮 | `KaifanApp.tsx:491` | 无 |
+| 启动时静默刷一次 | `domain/account/useAccountSession.ts` | 仅一次 |
+| 窗口聚焦 / 重新可见 | `app/App.tsx` 的 `REFOCUS_MS` | 距上次 > 5s |
+| 站点离线时轮询 | `app/App.tsx` 的 `retry` / `RETRY_MS` | 每 20s，**窗口隐藏也不停**；且每次 refresh 内部还会按 `INITIAL_INSPECTION_RETRY_DELAYS_MS`（`[250, 750, 1500]ms`）重试至多 4 次 inspect |
+| 打开账单页 | `app/App.tsx` 的 `ledgerRead` | 无 |
+| 「检查」按钮 | `app/App.tsx` 的 `runCheckup` | 无 |
 
 ## 分类清单
 
@@ -83,6 +83,6 @@ Claude 桥 `/v1/messages`（溢出时**重试一次**，这是唯一例外）、
 6. **接入时令牌翻页按分组重复**：一次接入只列一次，所有分组和回读复用结果。
 7. **探测按模型扇出且计费**：可按「每分组一个代表模型」探测；同 origin+分组探测过的模型跳过（结果已持久化）；批量预算按请求数而不只按时间算。
 8. **启动风暴**：inspect、公告（3 次 bootstrap）、更新检查、模型目录都落在头两秒。公告等第一次 inspect 完成后复用它的 bootstrap。
-9. **模型目录随语言切换重取**（`KaifanApp.tsx:90` 依赖 `t`）：每进程取一次即可。这条不打站点，打的是目录服务。
+9. **模型目录随语言切换重取**（`app/App.tsx` 里调 `refreshModelCatalog` 的 effect 依赖 `t`）：每进程取一次即可。这条不打站点，打的是目录服务。
 
-已经做得好的：公告（30 分钟间隔、隐藏时暂停、5 分钟聚焦门槛）、更新检查（5 分钟门槛）、会话刷新 single-flight、app-token 失败 300s 退避、用户流量零重发（唯一例外是 Claude 溢出重试一次）。
+已经做得好的：公告（`features/news/useNotices.ts`：30 分钟间隔、隐藏时跳过、5 分钟聚焦门槛）、更新检查（5 分钟门槛）、会话刷新 single-flight、app-token 失败 300s 退避、用户流量零重发（唯一例外是 Claude 溢出重试一次）。
