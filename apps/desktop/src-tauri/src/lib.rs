@@ -29,7 +29,8 @@ mod app_update;
 mod claude_bridge;
 mod claude_login_takeover;
 mod cline_bridge;
-mod codex_bridge;
+#[cfg(test)]
+mod codex_e2e;
 mod codex_history_takeover;
 mod codex_responses_bridge;
 mod commands;

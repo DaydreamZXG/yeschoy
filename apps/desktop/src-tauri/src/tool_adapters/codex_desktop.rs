@@ -14,14 +14,18 @@ use super::{
 };
 
 use crate::{
-    codex_bridge, codex_responses_bridge,
-    local_bridge::LocalBridgeRuntime,
+    codex_responses_bridge,
+    local_bridge::{self, LocalBridgeRuntime},
     tool_adapters::{
         common::{self, ConfigFailure, FileTransaction},
         AdapterFailure,
     },
     tool_credentials::{self, CodexTransport},
 };
+
+/// 旧版 Codex 本地网关（127.0.0.1:15722，已删除）的地址。只用来认出、清掉旧版写进
+/// `config.toml` 的那一段，端口不要复用。
+const LEGACY_GATEWAY_BASE_URL: &str = "http://127.0.0.1:15722/yeschoy/v1";
 
 const OWNED_CATALOG: &str = "yeschoy-model-catalog.json";
 pub(crate) const PROXY_ADDRESS: &str = "127.0.0.1:15731";
@@ -759,7 +763,7 @@ pub(crate) async fn ensure_credential_ready(
         .map(str::trim)
         .unwrap_or("");
     if !result.success
-        || !codex_bridge::secure_equal(resolved, credential.client_token("codex_desktop"))
+        || !local_bridge::secure_equal(resolved, credential.client_token("codex_desktop"))
     {
         return Err(AdapterFailure::ConfigurationFailed(
             "credential_helper_failed",
@@ -889,7 +893,7 @@ impl super::recovery::ToolRecovery for Recovery {
         }
         let provider = &value["model_providers"]["yeschoy"];
         if (provider["base_url"] == legacy.origin_v1
-            || provider["base_url"] == crate::codex_bridge::BASE_URL)
+            || provider["base_url"] == LEGACY_GATEWAY_BASE_URL)
             && provider["auth"]["args"] == json!(["credential-helper", "codex_desktop"])
         {
             remove_at(value, &["model_providers", "yeschoy"]);
@@ -1011,7 +1015,7 @@ mod tests {
         assert!(unknown["context_window"].is_null());
         let config = render(
             Some(b"model_reasoning_effort = 'low'\n"),
-            codex_bridge::BASE_URL,
+            LEGACY_GATEWAY_BASE_URL,
             "gpt-6-astra",
             &ProviderAuth::Command("/synthetic/helper".into()),
         )
@@ -1034,7 +1038,7 @@ mod tests {
         let ids = vec!["model-a".into(), "org/model-b".into()];
         let catalog = serde_json::to_vec_pretty(&bridge_catalog_models(&ids).unwrap()).unwrap();
         let provider_auth = ProviderAuth::Command("/synthetic/helper".into());
-        let source = render(None, codex_bridge::BASE_URL, "model-a", &provider_auth).unwrap();
+        let source = render(None, LEGACY_GATEWAY_BASE_URL, "model-a", &provider_auth).unwrap();
         let mut transaction =
             FileTransaction::stage_with_snapshot(path.clone(), None, source).unwrap();
         transaction
@@ -1045,7 +1049,7 @@ mod tests {
             path: path.clone(),
             catalog_path,
             catalog,
-            base_url: codex_bridge::BASE_URL.into(),
+            base_url: LEGACY_GATEWAY_BASE_URL.into(),
             model: "model-a".into(),
             model_ids: ids,
             provider_id: "yeschoy".into(),

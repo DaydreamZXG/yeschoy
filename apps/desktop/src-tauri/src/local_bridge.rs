@@ -267,3 +267,30 @@ fn keep_out_of_child_processes(_: &TcpListener) {}
 
 #[cfg(test)]
 mod tests;
+
+/// 常数时间比较：本地令牌、Codex 配置里那把限定范围的站点密钥都用它比，不让
+/// 比较耗时泄露前几个字节对没对上。
+pub(crate) fn secure_equal(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    let mut difference = left.len() ^ right.len();
+    for index in 0..left.len().max(right.len()) {
+        difference |= usize::from(
+            left.get(index).copied().unwrap_or_default()
+                ^ right.get(index).copied().unwrap_or_default(),
+        );
+    }
+    difference == 0
+}
+
+#[cfg(test)]
+mod secure_equal_tests {
+    use super::secure_equal;
+
+    #[test]
+    fn secure_comparison_requires_exact_value() {
+        assert!(secure_equal("sk-example", "sk-example"));
+        assert!(!secure_equal("sk-example", "sk-other"));
+        assert!(!secure_equal("", "sk-example"));
+    }
+}

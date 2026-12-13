@@ -81,7 +81,6 @@ LAYERS = {
     "bridges": {
         "claude_bridge",
         "cline_bridge",
-        "codex_bridge",
         "codex_responses_bridge",
         "hermes_bridge",
         "local_bridge",

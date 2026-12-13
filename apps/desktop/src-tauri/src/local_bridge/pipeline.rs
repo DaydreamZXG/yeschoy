@@ -22,8 +22,9 @@ use axum::{
 use futures::StreamExt;
 use serde_json::Value;
 
+use super::secure_equal;
 use super::{BridgeState, VerificationEvent};
-use crate::{codex_bridge::secure_equal, tool_credentials::ToolCredential};
+use crate::tool_credentials::ToolCredential;
 
 /// 单次请求体的上限。超过就拒绝，而不是截断。
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
