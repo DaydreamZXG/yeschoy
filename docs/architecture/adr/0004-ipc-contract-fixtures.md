@@ -25,19 +25,27 @@
 
 [09](../09-acceptance-criteria.md) M10 = 0/0；`rg '@tauri-apps/api/core' src/kaifan --glob '!*.test.*'` 为 0（P7 已达成，实际全前端非测试源码只剩 `src/ipc/invoke.ts`）；`src/dev` uxaudit 场景不抛 `unstubbed:*`。
 
-## 附录：12 个未调用命令的处置（PR-0.4）
+## 附录：12 个未调用命令的处置
 
-PR-0.4 先把 12 个命令全部登记为 `exempted`，**不删任何命令**：P0 的原则是行为不变，删除命令会连带删模块，也要改 `lib.rs` 的注册表，应当单独成 PR，由维护者逐条拍板。理由原文在 `contracts/ipc-commands.golden.json` 的 `reason` 字段；下表是建议。
+### PR-0.4：先全部豁免
 
-| 命令 | 现状（已核实） | 建议 |
+PR-0.4 把 12 个命令全部登记为 `exempted`，**不删任何命令**：P0 的原则是行为不变，删除命令会连带删模块，也要改 `lib.rs` 的注册表，应当单独成 PR。
+
+### P8：删 6 个，留 6 个
+
+维护者把处置交给实现者按这里的建议办。删除时的验证：`cargo clippy --all-targets -- -D warnings`（用来找出连带变成死代码的东西）、`python3 scripts/ci/run-rust-tests.py` 1019 个通过（删之前 1039，少的 20 个都是被删代码自己的测试）、`check_module_boundaries.py` 违规 0、`pnpm exec vitest run src/dev`。
+
+| 命令 | 处置 | 做了什么 |
 |---|---|---|
-| `scan_tools_read_only_v2` | 已被 `scan_activation_targets_v1` 取代；`tool_discovery_v2.rs` 只为它存在 | 删除命令和模块 |
-| `set_window_appearance` | 界面只有深色主题；`window_appearance::initialize` 启动时仍在用 | 只删命令，保留 `initialize` |
-| `read_public_service_catalog` | 只有 `service_catalog.rs` 自己的测试调用 | 删除候选；先确认 `service_catalog_core` 是否另有用处 |
-| `scan_desktop_apps_read_only`、`scan_tools_read_only` | 冻结契约 `desktop-app-discovery@v1`、`tool-discovery-scan@v1` 的入口；检测模块本身仍被多处使用 | 维护者确认冻结契约是否还要对外承诺；不承诺就只删命令入口 |
-| `check_line_connectivity_read_only` | `capabilities/default.json` 的说明（RU-005）仍提到这项诊断；`connectivity.rs` 只为它存在 | 维护者决定：接回诊断页，或连同模块删除并改 capabilities 说明 |
-| `open_config_folder` | PRD 6.8 高级模式能力，界面没有入口；`config_reveal.rs` 只为它存在 | 同上：接回或删除 |
-| `station_connect_*_loopback_*`（3 个） | T7 回环 OAuth + PKCE 备用流程；`station_connect_loopback.rs` 只为它们存在 | 维护者决定是否还需要备用流程；不需要就整体删除 |
-| `station_trust_state_v1`、`station_trust_forget_v1` | 没有「管理已信任站点」的界面 | 若近期不做管理界面，删除；`forget` 是会改状态的命令，闲置时更没必要暴露 |
+| `scan_tools_read_only_v2` | **已删** | 连同 `tool_discovery_v2.rs`；`tool_selection_core.rs` 里只有它用的 `Inventory` 等也删了，只剩 `is_app_component`（`manual_locations` 在用） |
+| `set_window_appearance` | **已删** | 只删命令，`window_appearance::initialize` 保留；`Palette`、请求结构体一并删（界面只有深色） |
+| `read_public_service_catalog` | **已删** | 先确认 `service_catalog_core` 没有别的用处（只有这条命令和自己的测试用），于是 `service_catalog.rs`、`service_catalog_core.rs` 一并删；`contracts/desktop-bootstrap.v1.schema.json` 和两份 fixtures 只剩它们引用，也删了（schema 标题就写着「Future」，真正在用的 bootstrap 解析在 `account_v2/neutral.rs`） |
+| `open_config_folder` | **已删** | 连同 `config_reveal.rs` 和只给它用的 `openclaw::config_dir`。它会调系统的 open/explorer/xdg-open，闲置时是白送给页面的能力 |
+| `station_trust_state_v1`、`station_trust_forget_v1` | **已删** | `station_trust::list` 删掉；`forget` 只剩测试清理用，改成 `#[cfg(test)]` |
+| `scan_desktop_apps_read_only`、`scan_tools_read_only` | **留着，仍豁免** | 原建议是只删入口。实测删入口会让 `classify`、`DesktopAppObservation`、`tool_discovery_core` 的分类与版本探测等一大片代码连带变成死代码（编译器列了 40 多条），而 `desktop_app_discovery_core.rs` 里的 `LocationHint` 等带按平台的 `dead_code` 豁免，`tool_discovery.rs` 的 `version_command` 有 Windows 专用版本。本机只能编译 macOS，Windows、Linux 上会不会冒出新的死代码警告验证不了。等推送后的 CI 能验证 Windows，再单独删 |
+| `check_line_connectivity_read_only` | **留着，仍豁免** | 诊断页的原生侧和前端解码器（`src/diagnostics/contract.ts`）都在，两侧共读 `contracts/fixtures/connectivity-native.json`，只差界面入口；命令只查固定主机，没有输入能指向别处。要不要做诊断页是产品决定 |
+| `station_connect_*_loopback_*`（3 个） | **留着，仍豁免** | 站点的 bootstrap 声明开启才可用（`loopback_oauth_enabled_for_bootstrap`），站长文档 `docs/station-connect-protocol.md` 把它列为可选备用流程。删它等于改站长文档里的承诺 |
+
+`src-tauri/capabilities/default.json` 的说明原来写着「bundled read-only tool discovery and fixed-host DNS and TCP-443 diagnostics」，与实际权限（只有 `core:default` 加窗口控制）不符，已改成与实际一致。
 
 **怎么改状态**：界面开始调用某个 `exempted` 命令时，把它改成 `active` 并在 `src/dev/mockIpc.ts` 补假实现；删除命令时，同时删 golden 里的条目。两侧测试（`cargo test --lib ipc_contract`、`pnpm exec vitest run src/dev/ipcContract.test.ts`）会指出漏掉的一边。

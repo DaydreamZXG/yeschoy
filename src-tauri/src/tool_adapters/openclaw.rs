@@ -122,13 +122,6 @@ pub(crate) fn config_path(home: &Path) -> Result<PathBuf, AdapterFailure> {
     config_path_from(home, crate::shell_environment::var_os)
 }
 
-pub(crate) fn config_dir(home: &Path) -> Result<PathBuf, AdapterFailure> {
-    config_path(home)?
-        .parent()
-        .map(Path::to_owned)
-        .ok_or(AdapterFailure::ExternalOverride)
-}
-
 fn parse_document(bytes: Option<&[u8]>) -> Result<Value, ()> {
     match bytes {
         Some(bytes) if !bytes.iter().all(u8::is_ascii_whitespace) => {

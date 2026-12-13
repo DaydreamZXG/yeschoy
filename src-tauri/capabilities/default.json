@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "ru005-bounded-client",
-  "description": "RU-005 exposes Tauri core defaults plus bundled read-only tool discovery and fixed-host DNS and TCP-443 diagnostics. The main window has no system title bar, so it may also minimize, maximize, close and drag itself.",
+  "description": "Tauri core defaults only. Every other ability reaches the page through a custom command registered in lib.rs and listed in contracts/ipc-commands.golden.json. The main window has no system title bar, so it may also minimize, maximize, close and drag itself.",
   "windows": ["main"],
   "permissions": [
     "core:default",

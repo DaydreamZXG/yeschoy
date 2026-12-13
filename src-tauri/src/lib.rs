@@ -20,7 +20,6 @@ mod cline_bridge;
 mod codex_bridge;
 mod codex_history_takeover;
 mod codex_responses_bridge;
-mod config_reveal;
 mod connection_recovery;
 mod connectivity;
 mod connectivity_core;
@@ -54,8 +53,6 @@ mod update_channel;
 mod exit_restore;
 mod oauth_pkce;
 mod request_diagnostics;
-mod service_catalog;
-mod service_catalog_core;
 mod shell_environment;
 mod shutdown_coordinator;
 mod station_connect;
@@ -71,7 +68,6 @@ mod tool_adapters;
 mod tool_credentials;
 mod tool_discovery;
 mod tool_discovery_core;
-mod tool_discovery_v2;
 mod tool_model_profile;
 mod tool_registry;
 mod tool_selection_core;
@@ -276,23 +272,17 @@ pub fn run() {
             dismiss_desktop_exit_prompt,
             background_desktop_assistant,
             tool_discovery::scan_tools_read_only,
-            tool_discovery_v2::scan_tools_read_only_v2,
             manual_locations::manual_location_pick,
             manual_locations::manual_location_clear,
             refresh_model_catalog_v1,
-            window_appearance::set_window_appearance,
             native_shell::set_ui_language_v1,
             connectivity::check_line_connectivity_read_only,
-            service_catalog::read_public_service_catalog,
-            config_reveal::open_config_folder,
             station_connect_loopback::station_connect_loopback_capabilities_v1,
             station_connect_loopback::station_connect_begin_loopback_oauth_v1,
             station_connect_loopback::station_connect_cancel_loopback_oauth_v1,
             station_connect::station_connect_open_connect_page_v1,
             station_connect::station_connect_confirm_origin_v1,
             station_connect::station_trust_origin_v1,
-            station_connect::station_trust_state_v1,
-            station_connect::station_trust_forget_v1,
             station_probe::station_probe_v1,
             feedback::open_feedback_v1,
             data_purge::purge_all_data_v1

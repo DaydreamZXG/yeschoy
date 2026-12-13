@@ -412,20 +412,6 @@ pub fn station_trust_origin_v1(origin: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn station_trust_state_v1() -> serde_json::Value {
-    serde_json::json!({
-        "trusted": crate::station_trust::list(),
-        "builtin": crate::station_trust::BUILTIN_TRUSTED,
-        "pending": crate::station_trust::pending_origins(),
-    })
-}
-
-#[tauri::command]
-pub fn station_trust_forget_v1(origin: String) {
-    crate::station_trust::forget(&origin);
-}
-
-#[tauri::command]
 pub fn station_connect_open_connect_page_v1(origin: String) -> Result<(), String> {
     let canonical = connect_origin_is_acceptable(&origin)
         .ok_or_else(|| "connect_origin_not_acceptable".to_string())?;

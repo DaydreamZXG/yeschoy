@@ -40,7 +40,7 @@ React 界面 src/kaifan ──invoke──▶ Tauri 命令（lib.rs 的 generate
 | `src-tauri/src/connection_recovery.rs` | 原配置的加密备份与还原 |
 | `src-tauri/src/*_bridge.rs` | 本地转发 |
 | `src-tauri/src/proxy/` | 原样拷贝的协议转换，禁止修改 |
-| `contracts/` | 跨语言契约：IPC 命令清单、应用注册表快照、型号查找测试向量、desktop-bootstrap schema 和 fixtures |
+| `contracts/` | 跨语言契约：IPC 命令清单、应用注册表快照、型号查找测试向量、诊断投影的共享 fixture |
 | `connect/`、`download/`、`public/` | 站点嵌入脚本和 yeschoy.app 静态站 |
 | `deploy/`、`scripts/ci/`、`.github/workflows/` | 构建、发布、CI |
 

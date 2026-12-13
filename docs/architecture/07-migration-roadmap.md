@@ -16,7 +16,7 @@
 | PR-0.1 | 修 D2（对话框名单取自 `TARGETS`）、D3（`unreachable!` → 稳定错误码）、D8（Unix rename 后 fsync 父目录） | 未知工具名不再显示「DSH web」；`open_connection.rs:402` 无 panic 路径；fsync 有单测（临时目录上调用成功） | 已完成。Windows 分支本机无法编译，靠 CI 的 Windows 任务验证 |
 | PR-0.2 | 修 D4（`device_scope_at(root)`，测试不再碰 HOME）、D5（Linux `xdg-open`）、D6（`OPENCODE_CONFIG` 进 `WANTED` 与 `CLEARED_BEFORE_PROBE`） | 隔离棘轮测试；Linux 手工 QA 打开浏览器；shell 环境测试覆盖新变量 | 已完成。D5 依次试 `xdg-open`、`gio open`；Linux 真机 QA 未做 |
 | PR-0.3 | 修 D12（labeler 路径、actionlint glob、T8 脚本的 VENDOR.md 断言）、D11（TS 来源校验补拒绝主机，对齐 Rust） | 三个脚本/检查通过；共享测试向量正式化留给 P2 | 已完成。T8 通过；actionlint 无告警（本机没有 shellcheck，shell 片段未检查） |
-| PR-0.4 | IPC 盘点：`contracts/ipc-commands.golden.json` + Rust 侧 `generate_handler!` 对齐测试 + 前端调用扫描测试 + mockIpc 对齐（补 8 个缺失、处置 4 个死桩）；12 个未调用命令逐个删或豁免 | golden 对齐测试全绿（09 M10 从 12/8 到 0/0） | 已完成。12 个命令全部先豁免，删不删由维护者按 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录逐条决定 |
+| PR-0.4 | IPC 盘点：`contracts/ipc-commands.golden.json` + Rust 侧 `generate_handler!` 对齐测试 + 前端调用扫描测试 + mockIpc 对齐（补 8 个缺失、处置 4 个死桩）；12 个未调用命令逐个删或豁免 | golden 对齐测试全绿（09 M10 从 12/8 到 0/0） | 已完成。12 个命令全部先豁免；P8 按 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录处置：删 6 个，留 6 个（理由在附录和 golden 的 `reason`） |
 | PR-0.5 | `run-rust-tests.py` 改按唯一测试名点名（断言无重名），`ALLOWED_IGNORED` 语义不变 | `scripts/ci` 单测通过；搬家演练：临时挪一个模块全绿 | 已完成。`scripts/ci` 13 个单测通过；搬家演练 993 个测试全绿 |
 | PR-0.6 | 根目录 `ARCHITECTURE.md`（短，指向本目录）；按 `AGENTS.md` §13 清单修过期文档；`.gitignore` 去掉 `AGENTS.md`（若 [10](10-open-questions.md) 的 Q8 同意） | 文档巡检清单清零（09 M14 起步） | 已完成。修了 README、CONTRIBUTING、PR 模板、`docs/adding-a-tool.md`、`deploy/self-update/README.md`、`docs/OPEN_SOURCE.md`；`.gitignore` 未改，等 Q8 |
 | PR-0.7 | 修 D7（`helper_serves` 收窄为把 helper 命令写进配置的三个应用：`claude_code`、`pi`、`codex_desktop`） | 新测试遍历 13 个工具；把规则改回旧写法时测试变红 | 已完成 |
@@ -42,7 +42,7 @@
 - 适配器分派：`prepare_adapter`、`start_local_adapter`、`needs_background`、`legacy_paths` 等，归 P3 的 PR-3.3。
 - `connection_recovery` 里的工具规则，归 P4。
 - 桌面应用检测（`desktop_app_discovery*`）、安装来源（`app_installation/catalog.rs`）、Windows 上的 exe 名（`manual_locations.rs`）里的按工具分支。这些事实各自只在一处使用，按 [ADR-0003](adr/0003-tool-registry-closed-enum.md) 的字段纪律不进注册表。
-- `tool_discovery_core`、`config_reveal` 的旧词汇。它们服务的命令在 IPC golden 里是豁免状态，等维护者决定删不删。
+- `tool_discovery_core` 的旧词汇。它服务的命令（`scan_tools_read_only`）在 IPC golden 里仍是豁免状态，删它要等能验证 Windows 的 CI（见 ADR-0004 附录）；`config_reveal` 已随命令在 P8 删除。
 - 03 · D6 说的「注册表声明环境变量」没做，理由见 [03 · D6](03-problems-and-tech-debt.md#d6)。
 - 前端 `joinOutcome`、`cardInfo`、`undo`、`Join`、`Reveal`、`mockIpc` 里的应用知识只做展示，仍手写。
 

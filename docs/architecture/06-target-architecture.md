@@ -106,9 +106,9 @@ src-tauri/
 | `platform`（PR-2.1 新建）、`legacy`、`storage`、`logging`、`ui_language`、`shell_environment`、`window_appearance`、`linux_renderer`、`tool_adapters::common`（FileTransaction/atomic_write/ensure_safe_target 部分） | `platform/` |
 | `net_route`、`connectivity(+_core)` | `net/` |
 | `model_catalog`、`tool_model_profile`、`provider_presets`、`provider.rs` | `catalog/` |
-| `tool_adapters/*`、`tool_credentials`、`tool_discovery*`、`tool_selection_core`、`desktop_app_discovery*`、`windows_cli_locations`、`manual_locations`、`config_reveal`、新增 `registry.rs` | `tools/` |
+| `tool_adapters/*`、`tool_credentials`、`tool_discovery*`、`tool_selection_core`、`desktop_app_discovery*`、`windows_cli_locations`、`manual_locations`、新增 `registry.rs` | `tools/` |
 | `connection_recovery`（引擎与格式部分） | `recovery/` |
-| `account_v2(含 neutral)`、`account_key_session`、`account_finance`、`oauth_pkce`、`station_connect*`、`station_origin`（PR-2.1 新建）、`station_trust`、`station_probe`、`probe_marks`、`service_catalog(+_core)`、`request_diagnostics`（若保留） | `station/` |
+| `account_v2(含 neutral)`、`account_key_session`、`account_finance`、`oauth_pkce`、`station_connect*`、`station_origin`（PR-2.1 新建）、`station_trust`、`station_probe`、`probe_marks`、`request_diagnostics`（若保留） | `station/` |
 | `local_bridge`、各 `*_bridge`、`token_estimate`、`codex_bridge`（常量时间比较） | `bridges/` |
 | `tool_activation`（拆分）、`tool_activation_key`、`open_connection`、`claude_login_takeover`、`codex_history_takeover` | `activation/` |
 | `app_installation/` | `install/` |
@@ -290,7 +290,7 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 - **Rust 侧**：`contracts/ipc-commands.golden.json` 记录注册命令清单（名称 + 一行职责 + 状态）。cargo 测试从 `lib.rs` 的 `generate_handler!` 侧断言与 golden 完全一致（防止注册了没写进 golden，或 golden 里删了没注册的）。
 - **前端侧**：新增 `src/ipc/`，每个命令组一个客户端模块。全前端**只剩一份** requestId 生成器、一份对象谓词库、一份精确键检查、一个 `reasonCode` 正则。`kaifan/` 界面组件不再直接 `import "@tauri-apps/api/core"`（今天有 6 个文件直接调用，见 01 · 1.5）。**已做（PR-7.1，030bc92）**：`ipc/invoke.ts` 是全前端唯一认得原生 core 的文件，`ipc/desktop.ts` 收界面组件直接用的 9 个命令；领域模块各带解码器、命令名留在各自 api 文件里，没有再起「每个命令一个客户端」那一层。
 - **mockIpc 对齐**：缺 stub 的被调用命令 = 测试失败；从未被调用却 stub 了的 = 显式豁免名单，否则失败。golden 的「状态」字段承载豁免和理由。
-- **12 个注册但从未调用的命令**在 P0 盘点后逐个处置：删（如被 `scan_tools_read_only_v2` 取代的旧扫描命令），或在 golden 里写明保留理由（如 `station_trust_state_v1` 可能是 API 完整性）。处置记录进 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录。
+- **12 个注册但从未调用的命令**在 P0 盘点后逐个处置：删，或在 golden 里写明保留理由。P8 删了 6 个，留下 6 个并写了理由。处置记录进 [ADR-0004](adr/0004-ipc-contract-fixtures.md) 附录。
 - **不引入 tauri-specta / ts-rs**（理由见 [ADR-0004](adr/0004-ipc-contract-fixtures.md)：rc 版本与 `--locked --offline` 策略冲突；手写解码器承担着 `requestId` 回显、`reasonCode` 语义、`deny_unknown_fields` 对齐这些代码生成覆盖不了的运行时校验）。ts-rs 作为后续可选项记录在 10 · Q7。
 
 ## 6.10 前端结构
@@ -313,7 +313,7 @@ pub(crate) trait StationSession { /* 会话快照、bootstrap、公告、钱包 
 | `terminal_launch.rs` G6（函数相邻性断言） | 已删，换成 `handoff` 整表的行为测试：逐个工具断言打开入口走 `open_configured_adapter` 的统一分派 | 已完成（P3） |
 | `proxy::tests::vendored_files_are_unmodified`（sha256 清单） | **保留**原样，留在 `src/proxy/mod.rs`（crate 拆分推迟） | — |
 | `only_the_bridges_reach_into_the_vendored_code` | **保留**原样。即使将来拆 crate，编译器也只管得到 crate 级的依赖，「只许两个文件」仍要靠它 | — |
-| `contracts/desktop-bootstrap/*.json` 的 `include_str!` fixtures | 保留原样（路径不动） | — |
+| `contracts/` 下被 `include_str!` 引用的文件（现为 `connectivity-native.json`；`desktop-bootstrap` schema 与 fixtures 随 `service_catalog_core` 在 P8 删除） | 保留原样（路径不动） | — |
 
 - 新增：`check_module_boundaries.py`（6.2）；往返守卫（6.6，替代原计划的 `prepare 写 ⊆ Ownership` 守卫）；golden 对齐三件套（工具清单 6.3、IPC 命令 6.9、mockIpc）。
 - 隔离棘轮（D4 之后）：测试代码直呼 `device_scope()` 的地方清零，用 `device_scope_at(root)`。

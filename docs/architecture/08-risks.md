@@ -15,7 +15,7 @@
 | 站点令牌命名（两字母 `token_code` + 设备作用域） | 靠它找回和吊销旧令牌 | P1 把 `token_code` 收进注册表，值不变 |
 | localStorage `kaifan.*` 与 `kaifan-card-picks` | 升级不丢偏好 | P7 不动存储层 |
 | i18n 键结构 | 翻译与文案测试依赖 | 新键照旧双语同步 |
-| `connect.js` / `download.js` 对外契约、`desktop-bootstrap.v1` schema 与 fixtures（被 `include_str!` 引用） | 站点与桌面相互依赖 | 路径不挪（06 · 6.11 保留项） |
+| `connect.js` / `download.js` 对外契约、`contracts/fixtures/connectivity-native.json`（Rust 与前端测试共读） | 站点与桌面相互依赖 | 路径不挪（06 · 6.11 保留项） |
 | `latest.json` schemaVersion 2、`update-channels.json` 的端点（T8 断言） | 自更新与安全检查 | 不动 |
 | `credential-helper` 退出码（0/64/65/69/70/71） | 调用方按码行事 | 不动 |
 

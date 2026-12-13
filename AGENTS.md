@@ -119,7 +119,7 @@ src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_d
 connect/                 站点「一键连接」嵌入脚本，构建到 public/connect.js
 download/                下载嵌入脚本，构建到 public/download.js（逻辑已过时，见第 13 节）
 public/                  yeschoy.app 静态站：首页、/download/、/desktop/connect/、site/
-contracts/               desktop-bootstrap.v1 JSON Schema 和 fixtures、connectivity-native.json（诊断投影的线上写法，Rust 与前端测试共读；Rust 测试用 include_str! 引用，不要挪动）；ipc-commands.golden.json（全部原生命令清单，两侧测试对齐）；tool-registry.golden.json（应用注册表快照）；model-lookup.vectors.json（型号查找测试向量，两侧都跑）
+contracts/               fixtures/connectivity-native.json（诊断投影的线上写法，Rust 与前端测试共读；Rust 测试用 include_str! 引用，不要挪动）；ipc-commands.golden.json（全部原生命令清单，两侧测试对齐）；tool-registry.golden.json（应用注册表快照）；model-lookup.vectors.json（型号查找测试向量，两侧都跑）
 deploy/yeschoy-app/      yeschoy.app 的 nginx 配置、cron、refresh-release.py 及其测试
 deploy/self-update/      构建、签名、公证脚本（build-local.mjs、community-release.mjs 等），README 写了现行发布流程
 deploy/dsh-source-build/ 尚未启用的 DeepSeek Harness 源码构建工具（故意 fail closed）
@@ -297,7 +297,6 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 被 `#[ignore]` 的测试集合必须**正好等于** `ALLOWED_IGNORED` 加 `PLATFORM_IGNORED`。
   - 单线程运行，不允许任何测试被过滤掉。
   - **新增 `#[ignore]` 会让 CI 变红**，除非同时把它加进脚本里的名单。
-- **`contracts/fixtures/desktop-bootstrap/*.json`**：被 `service_catalog_core.rs` 用 `include_str!` 引用。
 - **`src/account/fixtures/`**：被 `account_key_session.rs` 的测试通过 `CARGO_MANIFEST_DIR` 读取。
 - **已提交的构建产物**：
   - 改了 `connect/` 就要 `pnpm build:connect`，并一起提交 `public/connect.js`。它里面不能出现 `ergou`（`scripts/qa/station-connect-t8-security-regression.sh` 会检查）。

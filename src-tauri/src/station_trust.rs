@@ -95,18 +95,14 @@ pub(crate) fn trust(origin: &str) -> Result<String, &'static str> {
     Ok(canonical)
 }
 
+/// 只给测试用：全局的信任列表在测试之间共用，用完要摘掉自己加的站点。
+/// 产品里没有「忘掉站点」的入口，也就没有对应的 IPC 命令。
+#[cfg(test)]
 pub(crate) fn forget(origin: &str) {
     if let Ok(mut guard) = state().lock() {
         guard.origins.remove(origin);
         persist(&guard);
     }
-}
-
-pub(crate) fn list() -> Vec<String> {
-    state()
-        .lock()
-        .map(|guard| guard.origins.iter().cloned().collect())
-        .unwrap_or_default()
 }
 
 fn persist(guard: &State) {

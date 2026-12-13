@@ -63,7 +63,7 @@
 | 真实旧版本落盘的 journal 样本 | 公开仓库历史只到 0.5.1，更早的版本取不到；`.sealed` 格式一个字节没动，靠既有的旧格式测试守着 | [07 · PR-4.3](07-migration-roadmap.md)、[08](08-risks.md) R4 |
 | 手工 QA 的真机路径（接入、还原、更新）和 Linux 打开浏览器 | 只做了 uxaudit 假数据下的浏览器目检 | [09 · 9.2](09-acceptance-criteria.md) 末条 |
 | 接入事务前半段、桌面应用重启、本机转发还原的演练 | 测试接缝覆盖不到，`run` 本身也测不到 | [06 · 6.15](06-target-architecture.md) |
-| 12 个已豁免、未被前端调用的 IPC 命令删不删 | 要连带删模块和 `lib.rs` 注册，由维护者逐条定 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
+| 还有 6 个已豁免、未被前端调用的 IPC 命令：`scan_tools_read_only`、`scan_desktop_apps_read_only`（等能验证 Windows 的 CI 再删）、`check_line_connectivity_read_only`（要不要做诊断页）、3 个回环 OAuth 命令（站长文档里的可选流程） | 另外 6 个已在 P8 删除；这 6 个删起来要么碰 Windows 专用代码，要么是产品或协议承诺 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
 | P2 的 proxy crate 拆分、PR-2.6（vendored proxy 再同步） | 前者推迟（维护者确认），后者未开始 | [ADR-0002 补记](adr/0002-modular-monolith-single-crate.md)、[07 · 7.3](07-migration-roadmap.md) |
 | 内容签名（Q3）、CODEOWNERS 与维护者备份（Q8）、发布门禁补 clippy 和 Rust 测试（Q9） | 要维护者决定 | [10](10-open-questions.md) |
 

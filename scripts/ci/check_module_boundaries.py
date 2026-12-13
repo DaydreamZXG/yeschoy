@@ -56,8 +56,6 @@ LAYERS = {
         "oauth_pkce",
         "probe_marks",
         "request_diagnostics",
-        "service_catalog",
-        "service_catalog_core",
         "station_connect",
         "station_connect_exchange",
         "station_connect_loopback",
@@ -82,7 +80,6 @@ LAYERS = {
     },
     # 适配器在转发之上：适配器负责起停自己的转发、把转发地址写进应用配置。
     "tools": {
-        "config_reveal",
         "desktop_app_discovery",
         "desktop_app_discovery_core",
         "manual_locations",
@@ -90,7 +87,6 @@ LAYERS = {
         "tool_adapters",
         "tool_discovery",
         "tool_discovery_core",
-        "tool_discovery_v2",
         "tool_selection_core",
         "windows_cli_locations",
     },

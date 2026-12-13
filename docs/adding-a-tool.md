@@ -36,8 +36,6 @@ OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI �
 - 适配器读环境变量时（例如设置目录被挪走的那种）：把变量名导出成适配器里的常量，加进 `shell_environment.rs` 的 `WANTED` 和 `CLEARED_BEFORE_PROBE`，并照 `the_probe_asks_for_the_variable_that_relocates_opencode_settings` 补一条测试。没有这条测试，漏加变量不会有任何提示。
 - `MAX_INSTALLATIONS = 8`（`tool_adapters/mod.rs`）要和前端 `activation.ts` 里的 8 一致。
 
-不用改：`config_reveal.rs`（只服务一个界面不再调用的命令，见 `contracts/ipc-commands.golden.json`）。
-
 ## 前端（`src/`）
 
 - `configuration/activation.ts` 的 `ACTIVATION_TOOL_IDS`，以及 `activation.test.ts`。顺序要和 `TOOLS` 一样。

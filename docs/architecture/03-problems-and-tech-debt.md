@@ -96,7 +96,7 @@
 - **证据。**
   - 完整的 13 项工具列表，Rust 里手写了 6 份，彼此之间没有一致性测试：`tool_adapters/mod.rs:78`（`TARGETS`）、`tool_activation.rs:3300`（`CONNECTION_TOOLS`）、`tool_credentials.rs:7`（`ALLOWED_TOOLS`）、`connection_recovery.rs:149`（`allowed()`）、`exit_restore.rs:65`（`TOOLS`）、`account_v2.rs:2818`。
   - 前端另有 `ACTIVATION_TOOL_IDS` 和 `WORKBENCH_APPS` 两份。
-  - 工具 ID 有三套词汇：`TARGETS`、`tool_discovery_core` 的 `TOOL_SPECS`、`config_reveal`。macOS bundle id 写了 3 处。
+  - 工具 ID 有三套词汇：`TARGETS`、`tool_discovery_core` 的 `TOOL_SPECS`、`config_reveal`（后者随 `open_config_folder` 在 P8 删除）。macOS bundle id 写了 3 处。
   - 每新增一个工具，Rust 里一定要改的地方约 30 处，分布在 8 个文件；算上视情况才改的，约 50 处，分布在 15 个文件。`docs/adding-a-tool.md` 自己估计要改约 22 个文件。
 - **影响。** 新增 ZCode 改了 27 个文本文件（02 · 2.8）。漏改一处不会编译失败，只会在运行时出错，D2 和 D3 就是例子。
 - **根因。** 工具 ID 是 `&str`，不是封闭枚举。没有描述表，每个功能都在自己的 `match` 里重新列一遍工具。
@@ -160,7 +160,7 @@
   - `mockIpc.ts` 缺 8 个实际被调用的命令，又为 4 个从未调用的命令写了假实现。
   - 没有代码生成；解码器全部手写，工具函数重复（见 01 · 1.5）。`reasonCode` 的正则在各处写法不一致。
 - **影响。** 改一个响应字段，要同时改 Rust 结构体、TS 解码器、mock 和测试，没有任何机制提醒你漏了哪一处。暴露在外却没人用的命令也是攻击面。
-- **处理（P0、P7）。** P0 加了 IPC golden 三件套（12 个未调用命令全部先豁免，处置待维护者，见 ADR-0004 附录）。P7 的 PR-7.1（030bc92）加了前端 `src/ipc/`：`invoke.ts` 是全前端唯一认得原生 core 的文件（此前 18 个），requestId、对象谓词、键相等检查、reasonCode 正则各只剩一份，`ipc/boundary.test.ts` 守着。解码器仍在各领域模块里，没有统一搬走。
+- **处理（P0、P7）。** P0 加了 IPC golden 三件套（12 个未调用命令全部先豁免，见 ADR-0004 附录）。P8 删了其中 6 个（`scan_tools_read_only_v2` 连同 `tool_discovery_v2.rs`、`open_config_folder` 连同 `config_reveal.rs`、`read_public_service_catalog` 连同 `service_catalog.rs` 与 `service_catalog_core.rs`、`set_window_appearance`、`station_trust_state_v1`、`station_trust_forget_v1`），注册命令 46 → 40；剩 6 个仍豁免，各自的理由在 golden 的 `reason` 里。P7 的 PR-7.1（030bc92）加了前端 `src/ipc/`：`invoke.ts` 是全前端唯一认得原生 core 的文件（此前 18 个），requestId、对象谓词、键相等检查、reasonCode 正则各只剩一份，`ipc/boundary.test.ts` 守着。解码器仍在各领域模块里，没有统一搬走。
 
 ### S9【中】前端巨型组件
 

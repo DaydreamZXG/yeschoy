@@ -19,7 +19,7 @@ YesChoy 帮用户把本机的 AI 编程应用接到一个中转站（station）�
 flowchart LR
   subgraph APP["YesChoy 进程（Rust 主进程 + WebView）"]
     UI["渲染进程 React<br/>src/kaifan"]
-    CMD["Tauri 命令<br/>46 个（lib.rs:244-291）"]
+    CMD["Tauri 命令<br/>40 个（lib.rs 的 generate_handler!）"]
     CORE["接入 / 还原 / 账户 / 目录 / 安装 / 更新"]
     BR["本地转发：7 个监听<br/>127.0.0.1:15728-15735"]
     UI -- "invoke + 事件" --> CMD --> CORE
@@ -75,23 +75,23 @@ flowchart LR
 
 ## 1.4 后端：按职责归类的模块
 
-后端是一个扁平的模块命名空间：`lib.rs` 下直接挂着 60 个顶层模块，没有按领域分目录（`tool_adapters/`、`app_installation/`、`account_v2/` 除外）。下表按实际职责归类。
+后端是一个扁平的模块命名空间：`lib.rs` 下直接挂着 61 个顶层模块（含只在测试里编译的 `ipc_contract`），没有按领域分目录（`tool_adapters/`、`app_installation/`、`account_v2/` 除外）。下表按实际职责归类。
 
 | 领域 | 模块 | 说明 |
 |---|---|---|
-| 组合根 | `lib.rs`、`main.rs` | Builder、插件、state、46 个命令注册、关闭与退出事件 |
+| 组合根 | `lib.rs`、`main.rs` | Builder、插件、state、40 个命令注册、关闭与退出事件 |
 | 应用外壳与平台 | `native_shell`、`linux_renderer`、`window_appearance`、`ui_language`、`logging`、`storage`、`legacy`、`data_purge`、`feedback`、`update_channel`、`app_update` | 菜单、托盘、日志、数据目录、旧版迁移、彻底卸载、自更新 |
 | 退出与还原协调 | `shutdown_coordinator`、`exit_restore` | 用户退出时还原；更新器重启只停转发、不还原 |
 | 网络 | `net_route`、`connectivity`、`connectivity_core` | 跟随系统代理，换线路，不重发 |
-| 账户与站点 | `account_v2`（含 `neutral`、`key_session`=`account_key_session.rs`）、`account_finance`、`oauth_pkce`、`station_connect`、`station_connect_exchange`、`station_connect_loopback`、`station_trust`、`station_probe`、`probe_marks`、`service_catalog`、`service_catalog_core` | 登录、会话、余额与用量、站点信任、公告、钱包 |
+| 账户与站点 | `account_v2`（含 `neutral`、`key_session`=`account_key_session.rs`）、`account_finance`、`oauth_pkce`、`station_connect`、`station_connect_exchange`、`station_connect_loopback`、`station_trust`、`station_probe`、`probe_marks` | 登录、会话、余额与用量、站点信任、公告、钱包 |
 | 目录与预设 | `model_catalog`、`tool_model_profile`、`provider_presets`、`provider.rs` | 内置加远程模型目录；直连厂商预设是数据表；`provider.rs` 字段必须和上游一致 |
 | 接入 | `tool_activation`（含 `tool_activation_key.rs`）、`open_connection`、`tool_credentials`、`claude_login_takeover`、`codex_history_takeover`、`tool_adapters/*` | 接入事务、凭据与 helper CLI、13 个适配器、事务写入 |
 | 还原 | `connection_recovery` | 加密基线、明文应急副本、三方合并 |
 | 本地转发 | `local_bridge`、`claude_bridge`、`claude_chat_bridge`、`codex_responses_bridge`、`opencode_bridge`、`cline_bridge`、`hermes_bridge`、`openclaw_bridge`、`codex_bridge`、`token_estimate`、`proxy/` | `codex_bridge` 只剩常量时间比较等共享原语；`token_estimate` 为 Claude Desktop 本地估算 token |
-| 发现与安装 | `tool_discovery`、`tool_discovery_v2`、`tool_discovery_core`、`tool_selection_core`、`desktop_app_discovery`、`desktop_app_discovery_core`、`windows_cli_locations`、`manual_locations`、`shell_environment`、`config_reveal`、`app_installation/` | 只读扫描、登录 shell 环境变量、下载安装（SHA-256 校验） |
+| 发现与安装 | `tool_discovery`、`tool_discovery_core`、`tool_selection_core`、`desktop_app_discovery`、`desktop_app_discovery_core`、`windows_cli_locations`、`manual_locations`、`shell_environment`、`app_installation/` | 只读扫描、登录 shell 环境变量、下载安装（SHA-256 校验） |
 | 疑似残留 | `request_diagnostics` | 文件头说明写入侧已删除，只保留投影类型和清理入口 |
 
-纯逻辑模块用 `_core.rs` 后缀（`tool_discovery_core`、`desktop_app_discovery_core`、`connectivity_core`、`service_catalog_core`、`tool_selection_core`）。这个约定是好的，但只覆盖了发现类模块，接入和还原没有对应的纯逻辑层。
+纯逻辑模块用 `_core.rs` 后缀（`tool_discovery_core`、`desktop_app_discovery_core`、`connectivity_core`、`tool_selection_core`）。这个约定是好的，但只覆盖了发现类模块，接入和还原没有对应的纯逻辑层。
 
 ### 适配器层
 
