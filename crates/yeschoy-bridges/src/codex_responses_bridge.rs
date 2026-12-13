@@ -27,7 +27,7 @@ use crate::{
     local_bridge::{
         pipeline::{
             add_session_mark, app_headers, credential_for, locally_authorized, post_upstream,
-            read_body, relay, verified, AppHeaders, KeyHeader,
+            read_body, relay, requested_model, verified, AppHeaders, KeyHeader,
         },
         BridgeState, LocalBridgeRuntime, SharedState,
     },
@@ -350,36 +350,6 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
         Err(failure) => failure.into_response(),
     }
-}
-
-/// 只读出请求里的 `model`，不为整段请求体建树。
-///
-/// 返回 `None` 时调用方退回完整解析，由它决定是报错还是按旧规则取值。
-/// 只接顶层是对象的请求：派生的结构体也能从数组按位置解析，那样
-/// `["x"]` 会被读成模型 `x`，而完整解析对数组一向读不出模型。
-/// 重复的 `model` 键、非字符串的 `model` 在这里都会失败，同样交给完整解析，
-/// 所以两条路认出的模型总是一样的。
-///
-/// 先单独校验 UTF-8：serde_json 跳过不读的字符串时不查编码，不查的话坏字节
-/// 会从「本地 400」变成「原样发给中转」。跳过的字符串里落单的 `\uD800`
-/// 这类转义同样不查，这一处是有意放过的：透传这条路本来就不替上游判内容，
-/// 收不收由中转说了算。
-fn requested_model(bytes: &[u8]) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Peek<'a> {
-        #[serde(borrow, default)]
-        model: Option<std::borrow::Cow<'a, str>>,
-    }
-    let text = std::str::from_utf8(bytes).ok()?;
-    if !text.trim_start().starts_with('{') {
-        return None;
-    }
-    let peek = serde_json::from_str::<Peek>(text).ok()?;
-    Some(
-        peek.model
-            .map(std::borrow::Cow::into_owned)
-            .unwrap_or_default(),
-    )
 }
 
 /// 不需要转换的模型：请求体原样发给中转的 `/v1/responses`，响应原样回来。

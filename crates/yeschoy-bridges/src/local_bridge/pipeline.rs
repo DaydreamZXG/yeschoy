@@ -33,6 +33,148 @@ pub(crate) async fn read_body(body: Body) -> Result<Bytes, ()> {
     to_bytes(body, MAX_REQUEST_BODY_BYTES).await.map_err(|_| ())
 }
 
+/// 只读出请求里的 `model`，不为整段请求体建树。
+///
+/// 返回 `None` 时调用方退回完整解析，由它决定是报错还是按旧规则取值。
+/// 只接顶层是对象的请求：派生的结构体也能从数组按位置解析，那样
+/// `["x"]` 会被读成模型 `x`，而完整解析对数组一向读不出模型。
+/// 重复的 `model` 键、非字符串的 `model` 在这里都会失败，同样交给完整解析，
+/// 所以两条路认出的模型总是一样的。
+///
+/// 先单独校验 UTF-8：serde_json 跳过不读的字符串时不查编码，不查的话坏字节
+/// 会从「本地 400」变成「原样发给中转」。跳过的字符串里落单的 `\uD800`
+/// 这类转义同样不查，这一处是有意放过的：透传这条路本来就不替上游判内容，
+/// 收不收由中转说了算。
+pub(crate) fn requested_model(bytes: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Peek<'a> {
+        #[serde(borrow, default)]
+        model: Option<std::borrow::Cow<'a, str>>,
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.trim_start().starts_with('{') {
+        return None;
+    }
+    let peek = serde_json::from_str::<Peek>(text).ok()?;
+    Some(
+        peek.model
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default(),
+    )
+}
+
+/// 把请求体顶层 `model` 的值换成 `model`，其余字节一个不动。
+///
+/// 只能用在 [`requested_model`] 认过的请求体上：那一步已经保证它是合法 JSON、
+/// 顶层是对象、`model` 至多一个，所以这里的扫描只需要对合法输入正确。
+/// 认不准就返回 `None`，调用方退回完整解析：顶层没有 `model`（得新加一个键），
+/// 或者顶层有带转义的键名（`"mod\u0065l"` 按字节比不出来）。
+pub(crate) fn with_model(bytes: &[u8], model: &str) -> Option<Vec<u8>> {
+    let span = top_level_model(bytes)?;
+    let replacement = serde_json::to_string(model).ok()?;
+    let mut out = Vec::with_capacity(bytes.len() - span.len() + replacement.len());
+    out.extend_from_slice(&bytes[..span.start]);
+    out.extend_from_slice(replacement.as_bytes());
+    out.extend_from_slice(&bytes[span.end..]);
+    Some(out)
+}
+
+fn top_level_model(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    let mut at = skip_space(bytes, 0);
+    if *bytes.get(at)? != b'{' {
+        return None;
+    }
+    at += 1;
+    let mut found = None;
+    loop {
+        at = skip_space(bytes, at);
+        match *bytes.get(at)? {
+            b'}' => return found,
+            b'"' => {}
+            _ => return None,
+        }
+        let key_end = string_end(bytes, at)?;
+        let key = &bytes[at + 1..key_end - 1];
+        if key.contains(&b'\\') {
+            return None;
+        }
+        at = skip_space(bytes, key_end);
+        if *bytes.get(at)? != b':' {
+            return None;
+        }
+        let start = skip_space(bytes, at + 1);
+        let end = value_end(bytes, start)?;
+        if key == b"model" {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(start..end);
+        }
+        at = skip_space(bytes, end);
+        match *bytes.get(at)? {
+            b',' => at += 1,
+            b'}' => return found,
+            _ => return None,
+        }
+    }
+}
+
+fn skip_space(bytes: &[u8], mut at: usize) -> usize {
+    while matches!(bytes.get(at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        at += 1;
+    }
+    at
+}
+
+/// `at` 指着开头的引号；返回收尾引号之后的位置。
+fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut at = at + 1;
+    loop {
+        match *bytes.get(at)? {
+            b'"' => return Some(at + 1),
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+}
+
+fn value_end(bytes: &[u8], at: usize) -> Option<usize> {
+    match *bytes.get(at)? {
+        b'"' => string_end(bytes, at),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut at = at;
+            loop {
+                match *bytes.get(at)? {
+                    b'"' => {
+                        at = string_end(bytes, at)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth = depth.checked_sub(1)?;
+                        if depth == 0 {
+                            return Some(at + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                at += 1;
+            }
+        }
+        _ => {
+            let mut end = at;
+            while !matches!(
+                bytes.get(end),
+                None | Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+            ) {
+                end += 1;
+            }
+            (end > at).then_some(end)
+        }
+    }
+}
+
 /// 要的型号不在这把 key 的范围里。
 #[derive(Debug)]
 pub(crate) struct OutsideKeyScope {

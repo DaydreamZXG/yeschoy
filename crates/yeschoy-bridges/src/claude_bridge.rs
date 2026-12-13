@@ -11,7 +11,7 @@
 
 use crate::net_route::SendWithFallback;
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::State,
     http::{header, Request, StatusCode},
     response::{IntoResponse, Response},
@@ -25,7 +25,7 @@ use crate::{
     local_bridge::{
         pipeline::{
             add_session_mark, credential_for, locally_authorized, post_upstream, read_body, relay,
-            AppHeaders, KeyHeader,
+            requested_model, with_model, AppHeaders, KeyHeader,
         },
         BridgeState, LocalBridgeRuntime, SharedState,
     },
@@ -314,15 +314,24 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
         Ok(bytes) => bytes,
         Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
     };
-    let mut value: Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid request"),
+    // 先只读出 model；读不准再整段解析，坏 JSON 还是在本地报 400。
+    let mut parsed: Option<Value> = None;
+    let requested = match requested_model(&body) {
+        Some(model) => model,
+        None => {
+            let value: Value = match serde_json::from_slice(&body) {
+                Ok(value) => value,
+                Err(_) => return error(StatusCode::BAD_REQUEST, "invalid request"),
+            };
+            let model = value
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            parsed = Some(value);
+            model
+        }
     };
-    let requested = value
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
     let (model, one_m_context) = match resolve_model(state, &requested) {
         Ok(model) => model,
         // Claude offers the 1M option from the capability family it was given,
@@ -338,7 +347,6 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
             );
         }
     };
-    value["model"] = json!(model);
     // `context-1m-2025-08-07` is an Anthropic beta. Forwarding it on a
     // GPT/DeepSeek/Kimi route is meaningless at best, and strict relays reject
     // an unknown beta outright. The marker still selects the 1M-capable model.
@@ -355,9 +363,28 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
     };
     // 只会说 Chat 格式的站：`/v1/messages` 在那里不存在，请求要翻译后再发。
     if chat::applies(&upstream_credential) {
+        let Some(mut value) = parsed.or_else(|| serde_json::from_slice(&body).ok()) else {
+            return error(StatusCode::BAD_REQUEST, "invalid request");
+        };
+        value["model"] = json!(model);
         return chat::forward(state, &upstream_credential, &forwarded, value).await;
     }
-    let upstream = match send_upstream(state, &upstream_credential, &forwarded, &value).await {
+    // 最常见的一条路：只换掉顶层的 model，其余字节原样发走。长会话的请求体
+    // 动辄几 MB，整段建树再序列化是每次请求都要付的钱。会话标记要读整段对话
+    // 算指纹，要标记的站只能走完整解析。
+    let fast = parsed.is_none()
+        && crate::provider_presets::session_header(&upstream_credential.origin).is_none();
+    let outgoing = match fast.then(|| with_model(&body, &model)).flatten() {
+        Some(bytes) => Outgoing::Raw(Bytes::from(bytes)),
+        None => {
+            let Some(mut value) = parsed.or_else(|| serde_json::from_slice(&body).ok()) else {
+                return error(StatusCode::BAD_REQUEST, "invalid request");
+            };
+            value["model"] = json!(model);
+            Outgoing::Json(value)
+        }
+    };
+    let upstream = match send_upstream(state, &upstream_credential, &forwarded, &outgoing).await {
         Ok(response) => response,
         Err(_) => {
             return error(
@@ -406,12 +433,21 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
     // The relay is the authority on tokenization. If the messages still fit
     // and only the requested completion crosses the boundary, preserve every
     // message and retry once with exactly the reported remaining capacity.
+    // 原样发走的那条路这时才解析：只有超限重试要读、要改 max_tokens。
+    let mut value = match outgoing {
+        Outgoing::Json(value) => value,
+        Outgoing::Raw(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) => value,
+            Err(_) => return original.into_response(),
+        },
+    };
     let requested_max_tokens = value.get("max_tokens").and_then(Value::as_u64);
     if overflow.messages < overflow.maximum && requested_max_tokens == Some(overflow.completion) {
         let available = overflow.maximum - overflow.messages;
         if available > 0 && available < overflow.completion {
             value["max_tokens"] = json!(available);
-            let retry = match send_upstream(state, &upstream_credential, &forwarded, &value).await {
+            let retry = Outgoing::Json(value);
+            let retry = match send_upstream(state, &upstream_credential, &forwarded, &retry).await {
                 Ok(response) => response,
                 // A transient retry failure must not hide the useful original
                 // provider error.
@@ -495,11 +531,17 @@ fn upstream_wants_bearer(prefix: &str, origin: &str) -> bool {
     prefix.contains("desktop") || crate::provider_presets::anthropic_bearer(origin)
 }
 
+/// 发给站点的请求体：要么是只换过 model 的原始字节，要么是解析过的整段。
+enum Outgoing {
+    Raw(Bytes),
+    Json(Value),
+}
+
 async fn send_upstream(
     state: &BridgeState,
     credential: &ToolCredential,
     forwarded: &AppHeaders,
-    value: &Value,
+    outgoing: &Outgoing,
 ) -> Result<reqwest::Response, reqwest::Error> {
     let url = format!(
         "{}/v1/messages",
@@ -507,18 +549,27 @@ async fn send_upstream(
             .unwrap_or_else(|| credential.origin.clone())
     );
     let mut headers = forwarded.clone();
-    add_session_mark(&mut headers, &credential.origin, value);
+    if let Outgoing::Json(value) = outgoing {
+        add_session_mark(&mut headers, &credential.origin, value);
+    }
     let key = if upstream_wants_bearer(state.prefix, &credential.origin) {
         KeyHeader::Bearer
     } else {
         KeyHeader::ApiKey
     };
-    post_upstream(state, credential, &url, &headers, key)
-        .json(value)
-        .send_with_fallback()
-        .await
+    let typed = headers.iter().any(|(name, _)| name == header::CONTENT_TYPE);
+    let request = post_upstream(state, credential, &url, &headers, key);
+    match outgoing {
+        Outgoing::Json(value) => request.json(value),
+        // 和 `.json()` 一样：应用自己带了 content-type 就用它的。
+        Outgoing::Raw(bytes) if typed => request.body(bytes.clone()),
+        Outgoing::Raw(bytes) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(bytes.clone()),
+    }
+    .send_with_fallback()
+    .await
 }
-
 struct BufferedUpstream {
     status: StatusCode,
     content_type: String,
@@ -1456,6 +1507,96 @@ mod tests {
         assert!(headers.get("anthropic-beta").is_none());
         assert_eq!(headers["x-api-key"], "sk-synthetic-c");
         assert!(headers.get(header::AUTHORIZATION).is_none());
+        server.abort();
+        let _ = server.await;
+    }
+
+    /// 只换 model 的快路：换完的结果必须和「整段解析、改 model」一模一样；
+    /// 认不准的一律让给完整解析。
+    #[test]
+    fn swapping_only_the_model_agrees_with_a_full_parse_or_steps_aside() {
+        let full = |raw: &str| {
+            let mut value: Value = serde_json::from_str(raw).unwrap();
+            value["model"] = json!("kimi-k3 \"real\"");
+            value
+        };
+        for raw in [
+            r#"{"model":"claude-x","max_tokens":8}"#,
+            " {\n \"messages\" : [{\"model\":\"nested\",\"t\":\"a}\\\"]{\"}],\n \"model\" : \"claude-x\" , \"n\":-1.5e3,\"b\":true,\"z\":null}\n",
+            r#"{"model":null,"x":{}}"#,
+            r#"{"x":[],"model":"a\"b\\"}"#,
+        ] {
+            assert!(requested_model(raw.as_bytes()).is_some(), "{raw}");
+            let swapped = with_model(raw.as_bytes(), "kimi-k3 \"real\"").expect(raw);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&swapped).unwrap(),
+                full(raw),
+                "{raw}"
+            );
+        }
+        // 前后的字节一个不动，连空白和键的顺序都在。
+        assert_eq!(
+            with_model(br#"{ "z":1, "model" : "a" ,"b":2}"#, "m").unwrap(),
+            br#"{ "z":1, "model" : "m" ,"b":2}"#
+        );
+        for raw in [
+            r#"{"messages":[]}"#,
+            r#"{"mod\u0065l":"claude-x"}"#,
+            r#"{"messages":[{"model":"nested-only"}]}"#,
+        ] {
+            assert_eq!(with_model(raw.as_bytes(), "m"), None, "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_code_passthrough_sends_the_original_bytes_with_only_the_model_swapped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/v1/messages",
+            axum::routing::post(move |headers: axum::http::HeaderMap, body: Bytes| {
+                let sent = sent.clone();
+                async move {
+                    sent.send((headers, body)).unwrap();
+                    axum::Json(json!({"content":[{"type":"text","text":"ok"}]}))
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut state = state();
+        state.prefix = "/claude-code";
+        state.credential.origin = origin.clone();
+        for route in &mut state.credential.models {
+            route.origin = origin.clone();
+        }
+        state.client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let alias = crate::tool_model_profile::claude_gateway_route_id("claude-sonnet-5");
+        let sent_body = format!(
+            "{{\"stream\":false,\n  \"model\": \"{alias}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"max_tokens\":64}}"
+        );
+        let request = Request::builder()
+            .method("POST")
+            .uri("/claude-code/v1/messages")
+            .header("x-api-key", &state.local_token)
+            .header("anthropic-version", "2023-06-01")
+            .body(Body::from(sent_body.clone()))
+            .unwrap();
+        let response = messages(&state, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (headers, arrived) = tokio::time::timeout(Duration::from_secs(3), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&arrived).unwrap(),
+            sent_body.replace(&alias, "claude-sonnet-5")
+        );
+        assert_eq!(headers[header::CONTENT_TYPE], "application/json");
         server.abort();
         let _ = server.await;
     }
