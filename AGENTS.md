@@ -4,7 +4,7 @@
 
 > 本文件已提交进仓库（Q8）。`CLAUDE.md`、`GEMINI.md` 等别名文件仍被 `.gitignore` 忽略；用别名的代理请直接读本文件。
 >
-> 想先看全貌：根目录的 `ARCHITECTURE.md` 是一页索引，`docs/architecture/11-architecture-after-refactor.md` 是重构之后的现状，每条结论带出处，也列了已知的不一致和没验证的部分。本文件讲干活的规矩，那边讲结构。
+> 想先看全貌：根目录的 `ARCHITECTURE.md` 是一页索引，`docs/architecture/12-open-source-restructure.md` 是当前 workspace 与前端分层架构的现状（`11-architecture-after-refactor.md` 是重组前的单 crate 快照）。本文件讲干活的规矩，那边讲结构。
 
 ---
 
@@ -46,32 +46,33 @@
 pnpm install
 pnpm dev                 # tauri dev；会先跑 dev:renderer（vite，127.0.0.1:1420）
 pnpm dev:renderer        # 只起前端；端口必须是 1420，vite.config.ts 默认的 3000 不是给 Tauri 用的
-pnpm typecheck           # tsc --noEmit；也检查 connect/ 和 download/
-pnpm test:unit           # vitest run src connect download（排除 tests/**、release/**、work/**）
-pnpm exec vitest run src/kaifan/Card.test.tsx   # 跑单个文件
+pnpm typecheck           # tsc --noEmit；也检查 web/connect/ 和 web/download/
+pnpm test:unit           # vitest run apps/desktop/ui web/connect web/download（排除 tests/**、release/**、work/**）
+pnpm exec vitest run apps/desktop/ui/features/card/Card.test.tsx   # 跑单个文件
 pnpm build:renderer      # 输出 dist/；Rust 编译需要它
-pnpm format              # prettier，只覆盖 src/**
+pnpm format              # prettier，覆盖 apps/desktop/ui/**
 pnpm format:check
-pnpm verify:catalog      # 校验 src/model-profiles/catalog.json
-pnpm build:connect       # 重新生成 public/connect.js（已提交进仓库）
-pnpm build:download      # 重新生成 public/download.js（已提交进仓库）
+pnpm gen:registry        # 从 contracts/tool-registry.golden.json 生成 domain/configuration/toolRegistry.generated.ts
+pnpm verify:catalog      # 校验 contracts/model-catalog.json
+pnpm build:connect       # 重新生成 web/site/connect.js（已提交进仓库）
+pnpm build:download      # 重新生成 web/site/download.js（已提交进仓库）
 ```
 
 `pnpm lint` **不存在**，仓库里没有 ESLint 依赖、配置或脚本。测试要在仓库根目录跑，因为有的测试按 `process.cwd()` 读文件。
 
-### Rust（workspace 根在仓库根目录，应用壳在 `apps/desktop/src-tauri/`，其余 crate 在 `crates/`）
+### Rust（workspace 根在仓库根目录，应用壳在 `apps/desktop/src-tauri/`，11 个领域 crate 在 `crates/`）
 
 ```bash
 pnpm build:renderer      # 必须先有 dist/：custom-protocol 和 generate_context! 要用
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-python3 scripts/ci/check_module_boundaries.py   # 模块分层检查：文本扫描，不用编译，不到一秒
+python3 scripts/ci/check_module_boundaries.py   # workspace 依赖图 + 零 tauri + proxy 白名单 + crate 内部环检查
 python3 scripts/ci/run-rust-tests.py       # 和 CI 一样的跑法（见第 7 节）；一开头就会跑上一条
-cargo test -p yeschoy-desktop --lib <过滤词>  # 本地按模块跑
-cargo test -p yeschoy-platform               # 已搬进 crates/ 的模块按 crate 跑（registry/platform/net/catalog）
+cargo test -p yeschoy-tools --lib <过滤词>  # 本地按 crate/模块跑
+cargo test -p yeschoy-desktop --lib <过滤词>  # 应用壳单测（含 ipc_contract、exit_restore_guards 等）
 ```
 
-重组进行中（`docs/architecture/12-open-source-restructure.md`）：搬进 `crates/` 的模块在应用壳的 `lib.rs` 里取了同名别名（如 `use yeschoy_platform::legacy;`），应用壳里照旧写 `crate::legacy::…`。下文提到的 `legacy.rs`、`net_route.rs` 等文件路径以 12 章的对照表为准。
+开源分层重组（R0–R9，`docs/architecture/12-open-source-restructure.md`）已全部完成：11 个领域 crate 全部不依赖 `tauri`，应用壳 `lib.rs` 通过 `use yeschoy_*::…;` 接线并仅承载 11 个 app 层模块。
 
 ### Python（部署和 CI 脚本，只在发布门禁里跑）
 
@@ -87,58 +88,62 @@ python3 -B -m unittest discover -s scripts/ci
 ## 3. 目录地图
 
 ```
-src/                     React 渲染进程（Vite root = src/，入口 src/index.html → main.tsx）
-  main.tsx               先 import "./legacyStorage"（必须第一），再 import "./kaifan/entry"
-  kaifan/                当前全部界面（「开饭」）。KaifanApp.tsx 是唯一根组件，没有路由
-                         Stage/Boot/Connect/Card/Ledger/News/Settings/Reveal/TrustAsk/Shutdown/WindowBar/Drawer/Fx/Feedback/OtherApps
-                         Join.tsx（只做编排）+ JoinPick/JoinApps/JoinAlong/JoinNotes/JoinFooter/JoinWork（子组件）+ joinScan/joinPricing/joinActivate（三个 hook）；joinOutcome.ts 把后端的十五种结果状态收成十几种说法
-                         overlay.ts（连接站点、名片、面板、接入、登场的叠放规矩，纯 reducer；`coverage()` 算首页被盖住的程度）
-                         roster.ts（同学与模型识别规则）、stageState.ts、cardInfo.ts、undo.ts、sound.ts（WebAudio 合成）
-                         kaifan.css 只有按层叠顺序排的 @import，样式在 styles/*.css（按屏拆成 7 份，深色）
-  ipc/                   前端调原生命令的唯一入口：invoke.ts（全前端唯一认得 @tauri-apps/api/core 的文件）、requestId.ts、contract.ts、desktop.ts（界面组件直接用的 9 个命令）
-  account/               站点会话、账户投影、余额与用量、打开站点连接页；lineId.ts（线路 ID 类型）；fixtures/ 也被 Rust 测试读取
-  configuration/         接入协议：activation.ts（ACTIVATION_TOOL_IDS）、connections.tsx、launchApi.ts、billing.ts
-  installation/          安装 AI 应用、手动指定位置
-  update/                应用自更新（UpdateProvider、api、contract、scheduling）
-  model-profiles/        catalog.json（模型元数据）、remoteCatalog.ts
-  workbench/             appCatalog.ts（WORKBENCH_APPS，必须和 ACTIVATION_TOOL_IDS 一致）、announcements.ts
-  station/ distribution/ diagnostics/ lib/query/
-  i18n/                  index.ts、language.ts、locales/{zh,en}.json，以及两个守卫测试
-  dev/                   mockIpc.ts + uxaudit.html：在浏览器里用假 IPC 预览界面（?s=<场景>）
+apps/desktop/ui/         React 渲染进程（Vite root = apps/desktop/ui，入口 index.html → main.tsx）
+  main.tsx               先 import "./platform/storage/legacyStorage"（必须第一），再 import "./app/entry"
+  app/                   根组件与叠放：App.tsx（唯一根组件，无路由）、entry.tsx、overlay.ts（叠放 reducer 与 coverage()）、stageState.ts、Stage/Boot/WindowBar/Fx
+  features/              按屏分目录（组件、hook、纯逻辑、测试放一起；feature 间禁止互引）
+                         connect/  card/  join/  ledger/  news/  settings/  shutdown/  trust/  reveal/  feedback/
+                         join/ 包含 Join.tsx、JoinPick/JoinApps/JoinAlong/JoinNotes/JoinFooter/JoinWork/OtherApps、joinScan/joinPricing/joinActivate、joinOutcome.ts；join/tools/ 收拢按应用的专属 UI 分支（cursorpp.tsx、workbuddy.ts）
+  domain/                与界面无关的领域逻辑与严格解码器
+    account/             站点会话、账户投影、余额与用量、打开站点连接页；lineId.ts
+    configuration/       toolRegistry.generated.ts（pnpm gen:registry 生成）、activation.ts、connections.tsx、connectionState.ts、joined.ts、launchApi.ts、billing.ts、cardInfo.ts、undo.ts
+    installation/        安装 AI 应用、手动指定位置
+    update/              应用自更新（UpdateProvider、api、contract、scheduling）
+    model-profiles/      profile.ts、remoteCatalog.ts（内置目录已移至 contracts/model-catalog.json）
+    workbench/           appCatalog.ts（WORKBENCH_APPS/RETIRED_APPS 从生成清单派生，TOOL_ICONS 穷尽映射）、announcements.ts
+    roster/              roster.ts（同学、模型识别规则、drawerSpeaker）
+    station/  diagnostics/  distribution/
+  platform/              框架与运行时
+    ipc/                 前端调原生命令的唯一入口：invoke.ts（全前端唯一认得 @tauri-apps/api/core）、requestId.ts、contract.ts、desktop.ts、boundary.test.ts
+    storage/             legacyStorage.ts（旧 yeschoy* 键迁到 kaifan.*）
+    query/               queryClient.ts
+    i18n/                index.ts、language.ts、locales/{zh,en}.json（各屏文案键为 screens.*）、i18n.test.ts、noInlineChinese.test.ts
+    sound/               sound.ts（WebAudio 合成）
+  shared/                跨 feature 领域无关小组件/工具（仅依赖 platform）：Drawer.tsx、useTyped.ts、quitSignal.ts
+  styles/                index.css（仅按层叠顺序排的 @import）、7 份按屏拆分的 *.css、cssClassNames.test.ts
+  importDirection.test.ts  守住 app→features→domain→platform、shared→platform、无跨 feature 引用、domain/account 不引 domain/configuration
+  dev/                   mockIpc.ts + uxaudit.html + ipcContract.test.ts（浏览器用假 IPC 预览界面：?s=<场景>）
   assets/                brand/、icons/（应用图标）、roster/portrait/*.webp、roster/chibi/<id>-<mood>.webp
-apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
-  src/lib.rs             组合根：Builder、插件、state、启动时恢复本地转发、关闭/退出流程；命令注册在 commands/mod.rs
+apps/desktop/src-tauri/  Tauri 应用壳（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
-  src/<名字>.rs、src/<名字>/   顶层模块共 60 个，分成 13 层，登记在 scripts/ci/check_module_boundaries.py（见 4.4）；目录没有按层摆
-  src/tool_registry.rs   13 个接入应用的唯一清单（ToolId 枚举 + TOOLS 表），快照在 contracts/tool-registry.golden.json
-  crates/yeschoy-tools/src/tool_adapters/  每个应用一份适配器，外加 mod.rs（PreparedAdapter 枚举和 prepare_catalog：写配置的穷尽分派）、recovery.rs（ToolRecovery trait 和 rules：还原规则的穷尽分派）、catalog_rules.rs、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs；事务写入在 crate 根的 common.rs
-  crates/yeschoy-bridges/src/proxy/  从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
-  crates/yeschoy-bridges/src/*_bridge.rs  本地转发（claude/codex_responses/opencode/cline/hermes/openclaw），自成 crate yeschoy-bridges；claude_bridge/chat.rs 是 Claude 桥的 Chat Completions 转换
-  crates/yeschoy-bridges/src/local_bridge.rs、local_bridge/  转发的共用骨架（含常数时间比较 secure_equal）（监听、优雅停机、换凭据不打断在途请求）；pipeline.rs 是 Claude/Codex/OpenCode 三座桥共用的转发步骤（门禁、读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
-  local_bridge/upstream.rs  桥给站点请求贴设备凭据的 UpstreamAuth trait；应用壳的 station_upstream.rs 用站点层的 upstream_auth 实现它，run() 一开始装上
-  src/tool_activation.rs      「接入一个应用」的入口：命令、ACTIVATION_LOCK、start_runtime、handoff（生产代码不到一千行，其余是测试）。事务本体在 tool_activation/configure.rs；connections.rs 是连接列表和还原入口；models.rs 是型号检查与协议探测；tokens.rs 是站点令牌；tool_activation_key.rs 经 #[path] 挂成 pasted_key，是粘贴密钥的接入
-  src/connection_recovery.rs  加密的原配置备份和还原记录；connection_recovery/merge.rs 是三方合并，follow.rs 是启动时跟着客户端位置和型号目录改配置。引擎不认识任何应用，应用专属的判断问 tool_adapters/recovery.rs
-  crates/yeschoy-station/      站点层（R4 搬出）：account_v2.rs 是站点账户登录、会话、公告、钱包；account_v2/neutral.rs 读中立的 desktop-connect 站点，app_token.rs 是站点发给本设备的凭据，key_session.rs 是粘贴密钥的会话；另有 station_*、connectivity*、oauth_pkce、probe_marks、upstream_auth
-  crates/yeschoy-credentials/  tool_credentials.rs：钥匙串凭据和 credential-helper CLI（入口仍在 main.rs）
-  src/app_installation/        下载安装 CLI 或桌面应用（SHA-256 校验）：cli、origins、download、catalog、cache、zip_package、platform 各管一块，测试在 tests.rs
-  crates/yeschoy-tools/src/*_discovery*.rs  只读的本机应用检测；*_core.rs 是不做 I/O 的纯逻辑；manual_store.rs 是手动指定位置的记录，manual_locations.rs 是选择和校验
-  src/ipc_contract.rs          注册的命令和 contracts/ipc-commands.golden.json 对齐的测试
+  src/lib.rs             组合根：Builder、插件、state、启动时恢复本地转发、关闭/退出流程
+  src/commands/          全部 40 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
+  src/                   其余 10 个 app 层模块：app_update、data_purge、deep_link、exit_restore_guards、feedback、ipc_contract、linux_renderer、native_shell、station_upstream、tauri_events、update_channel、window_appearance
   tauri.conf.json 及 overlay、capabilities/default.json、update-channels.json、community-updater.pub、windows/、wix/
-connect/                 站点「一键连接」嵌入脚本，构建到 public/connect.js
-download/                下载嵌入脚本，构建到 public/download.js（逻辑已过时，见第 13 节）
-public/                  yeschoy.app 静态站：首页、/download/、/desktop/connect/、site/
-contracts/               fixtures/connectivity-native.json（诊断投影的线上写法，Rust 与前端测试共读；Rust 测试用 include_str! 引用，不要挪动）；ipc-commands.golden.json（全部原生命令清单，两侧测试对齐）；tool-registry.golden.json（应用注册表快照）；model-lookup.vectors.json（型号查找测试向量，两侧都跑）
+crates/                  11 个零 tauri 依赖的领域 crate
+  yeschoy-registry/      13 个接入应用的唯一清单（ToolId + TOOLS + 前端派生 4 字段），快照在 contracts/tool-registry.golden.json
+  yeschoy-platform/      legacy、logging、platform、shutdown_coordinator、storage、ui_language、origin_rules、events（EventSink）
+  yeschoy-net/           net_route（系统代理与不重发路由）
+  yeschoy-catalog/       model_catalog、provider_presets、tool_model_profile（include_str! 编入 contracts/model-catalog.json）
+  yeschoy-station/       account_v2（含 neutral、app_token、key_session）、connectivity*、probe_marks、request_diagnostics、station_*、upstream_auth
+  yeschoy-credentials/   tool_credentials：钥匙串分块凭据和 credential-helper CLI 逻辑
+  yeschoy-bridges/       local_bridge（含 pipeline.rs、upstream.rs、secure_equal、三桥契约测试）、*_bridge.rs（claude/codex_responses/opencode/cline/hermes/openclaw）、私有模块 proxy/（CC Switch 原样拷贝，禁止修改）与 provider.rs
+  yeschoy-tools/         tool_adapters/（ToolAdapter trait、adapter(ToolId)、Box<dyn PreparedChange>、ToolRecovery、13 个适配器、desktop_lifecycle、terminal_launch、desktop_launch）、common.rs（FileTransaction）、*_discovery*.rs、manual_locations
+  yeschoy-recovery/      connection_recovery（加密备份、三方合并 merge.rs、启动跟随 follow.rs）
+  yeschoy-install/       app_installation（CLI/桌面应用下载安装与 SHA-256 校验，含 windows.ps1）
+  yeschoy-activation/    tool_activation（configure、connections、models、tokens、pasted_key）、open_connection、claude_login_takeover、exit_restore 领域编排
+web/
+  connect/               站点「一键连接」嵌入脚本源码，构建到 web/site/connect.js
+  download/              下载嵌入脚本源码，构建到 web/site/download.js（逻辑已过时，见第 13 节）
+  site/                  yeschoy.app 静态站：首页、/download/、/desktop/connect/、site/
+contracts/               ipc-commands.golden.json、tool-registry.golden.json、model-catalog.json、model-lookup.vectors.json、fixtures/connectivity-native.json、fixtures/account/
 deploy/yeschoy-app/      yeschoy.app 的 nginx 配置、cron、refresh-release.py 及其测试
 deploy/self-update/      构建、签名、公证脚本（build-local.mjs、community-release.mjs 等），README 写了现行发布流程
 deploy/dsh-source-build/ 尚未启用的 DeepSeek Harness 源码构建工具（故意 fail closed）
-scripts/ci/              CI 和发布脚本（run-rust-tests.py、check_module_boundaries.py、mirror-gitee-release.py、签名和交叉编译）
-scripts/qa/              模型目录校验、station-connect 验收脚本、Windows 手工 QA
-scripts/ops/ oss/ governance/  模型目录发布、开源快照清理、治理验收工具（不在 CI 里）
+scripts/                 gen-registry.mjs；ci/（run-rust-tests.py、check_module_boundaries.py、mirror-gitee-release.py 等）；qa/；ops/
 tests/                   Vitest 的 setup 和 msw
 tools/station-connect-mock/    独立 Rust crate，站点连接接口的本地 mock（cargo run，默认 127.0.0.1:8787）
-docs/                    协议、契约、站长指南、发布说明；docs/ui-redesign/ 只有 UI 参考截图
-                         docs/architecture/ 架构研究和决定记录：README.md 是目录，11 章是重构之后的现状，adr/ 是决定记录，tools/module_graph.py 是依赖度量脚本
-                         docs/adding-a-tool.md 新增一个应用要改哪些地方
+docs/                    协议、契约、站长指南、发布说明；docs/architecture/（12 章为当前现状，11 章为重组前快照，adr/ 为决策记录）；docs/adding-a-tool.md
 ```
 
 ---
@@ -147,19 +152,19 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ### 4.1 前端
 
-- **启动顺序固定**：`main.tsx` 先加载 `legacyStorage`（把旧的 `yeschoy*` localStorage 键迁到 `kaifan.*`），再加载 `kaifan/entry.tsx`。`entry.tsx` 先 import `../i18n`，再加载 UI。调换顺序会出现裸露的 i18n 键，或者漏掉迁移。
-- **没有路由**：`KaifanApp.tsx` 用本地 state 叠放各个层：`phase`（开机、首页）和一组叠放状态（连接站点、名片、面板、接入、登场，在 `overlay.ts` 的 reducer 里，抽屉只有一格、整屏的纸互相顶掉等规矩写在那里，有测试）。界面状态由 `stageState.ts` 的 `deriveStage` 推导。
-- **状态管理**：主要用自定义 hook 和 ref。React Query 只用了一处，而且**没有 `QueryClientProvider`**：`connections.tsx` 把共享的 `queryClient`（`src/lib/query/queryClient.ts`）作为 `useQuery` 的第二个参数显式传入。新代码要么照这个写法，要么有意识地加 Provider。
-- **调用原生命令**：全部经 `src/ipc/`。`ipc/invoke.ts` 是全前端唯一 import `@tauri-apps/api/core` 的文件，`ipc/boundary.test.ts` 守着：别处再 import 它、手拼 requestId、再抄 reasonCode 正则或「是不是对象」的谓词，测试都会红。界面组件调 `ipc/desktop.ts` 的具名函数；领域模块（account、configuration 等）从 `ipc/` 拿 `invoke`、`nextRequestId(前缀)`、`isRecord`/`hasExactKeys`/`isReasonCode`，各自带手写的严格解码器，命令名留在各自的 api 文件里。惯用写法如下：
+- **启动顺序固定**：`main.tsx` 先加载 `platform/storage/legacyStorage`（把旧的 `yeschoy*` localStorage 键迁到 `kaifan.*`），再加载 `app/entry.tsx`。`entry.tsx` 先 import `../platform/i18n`，再加载 UI。调换顺序会出现裸露的 i18n 键，或者漏掉迁移。
+- **没有路由**：`app/App.tsx` 用本地 state 叠放各个层：`phase`（开机、首页）和一组叠放状态（连接站点、名片、面板、接入、登场，在 `app/overlay.ts` 的 reducer 里，抽屉只有一格、整屏的纸互相顶掉等规矩写在那里，有测试）。界面状态由 `app/stageState.ts` 的 `deriveStage` 推导。
+- **状态管理**：主要用自定义 hook 和 ref。React Query 只用了一处，而且**没有 `QueryClientProvider`**：`domain/configuration/connections.tsx` 把共享的 `queryClient`（`platform/query/queryClient.ts`）作为 `useQuery` 的第二个参数显式传入。新代码要么照这个写法，要么有意识地加 Provider。
+- **调用原生命令**：全部经 `platform/ipc/`。`platform/ipc/invoke.ts` 是全前端唯一 import `@tauri-apps/api/core` 的文件，`platform/ipc/boundary.test.ts` 守着：别处再 import 它、组件（`app/`、`features/`、`shared/`）直接 `invoke(`、手拼 requestId、再抄 reasonCode 正则或「是不是对象」的谓词，测试都会红。界面组件调 `platform/ipc/desktop.ts` 的具名函数；领域模块（`domain/account`、`domain/configuration` 等）从 `platform/ipc/` 拿 `invoke`、`nextRequestId(前缀)`、`isRecord`/`hasExactKeys`/`isReasonCode`，各自带手写的严格解码器，命令名留在各自的 api 文件里。惯用写法如下：
   1. 请求带 `requestId`（`nextRequestId`，序号全前端共用）。
   2. 返回值交给手写的严格解码器：校验键数量、`schemaVersion`、`requestId` 回显、枚举，`reasonCode` 必须匹配 `/^[a-z0-9_]{1,80}$/`。
   3. 出错时只抛固定错误码。
   4. 不引入 zod，照现有解码器写。
 
-  事件和窗口 API（`@tauri-apps/api/event`、`window`）没经过 `ipc/`，各模块自己用。
-- **localStorage**：键都用 `kaifan.` 前缀（例外：`kaifan-card-picks`）。每次读写都包在 try/catch 里，存储失败不能卡住界面。
+  事件和窗口 API（`@tauri-apps/api/event`、`window`）没经过 `platform/ipc/`，各模块自己用。
+- **localStorage**：键都用 `kaifan.` 前缀（例外：`kaifan-card-picks`），这是用户数据兼容键，不得随意改名。每次读写都包在 try/catch 里，存储失败不能卡住界面。
 - **原生事件**：前端监听 `yeschoy://update-progress`、`yeschoy://activation-progress`、`yeschoy://station-connect-progress` 等，事件名在对应模块里有常量。
-- **发行版标记**：`VITE_YESCHOY_DISTRIBUTION=official` 开启官方包行为，默认是 `oss`（`src/distribution/identity.ts`）。
+- **发行版标记**：`VITE_YESCHOY_DISTRIBUTION=official` 开启官方包行为，默认是 `oss`（`domain/distribution/identity.ts`）。
 
 ### 4.2 Rust 后端
 
@@ -176,7 +181,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 命令全部在应用壳的 `commands/`（按领域分文件），只做三件事：从 Tauri state 取出领域对象、调领域函数、原样返回。领域模块不写 `tauri::`，要发进度事件就接 `events::EventSink`（应用壳的 `tauri_events.rs` 实现它）；`check_module_boundaries.py` 守着，只有 app 层的模块可以用 Tauri。
   - 请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。
   - 错误返回稳定的 snake_case 原因码字符串（例如 `activation_already_running`），由前端翻译成文案。
-  - 新命令必须加进 `commands/mod.rs` 的 `generate_handler!`，同时写进 `contracts/ipc-commands.golden.json`（`ipc_contract.rs` 和 `src/dev/ipcContract.test.ts` 会检查两边一致）。
+  - 新命令必须加进 `commands/mod.rs` 的 `generate_handler!`，同时写进 `contracts/ipc-commands.golden.json`（`ipc_contract.rs` 和 `apps/desktop/ui/dev/ipcContract.test.ts` 会检查两边一致）。
   - `capabilities/default.json` 只放行了 `core:default` 和窗口控制，其他能力一律通过自定义命令提供。
 - **关闭与退出**：
   - `CloseRequested` 一律被拦下，不会直接退出。窗口自带的关闭按钮和设置里的「退出客户端」走界面里的对话框（`Shutdown.tsx`）；Alt+F4、任务栏和托盘菜单走系统的关闭：Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`。
@@ -208,24 +213,29 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 密钥缺失但目录里已有加密数据时，直接失败，**绝不新生成一把密钥覆盖已有数据**。
   - 引擎不认识任何应用，生产代码里没有应用名字面量：哪些文件是我们的、整份怎么还、跟随客户端位置怎么改，都问适配器的 `ToolRecovery`（`tool_adapters/recovery.rs`，`rules(ToolId)` 穷尽分派）。三方合并在 `connection_recovery/merge.rs`，启动时的跟随在 `follow.rs`。
 
-### 4.4 模块分层
+### 4.4 Workspace 分层
 
-`apps/desktop/src-tauri/src` 的顶层模块（`src/<名字>.rs` 或 `src/<名字>/`）分成 13 层：registry、platform、net、catalog、proxy、station、credentials、bridges、tools、recovery、install、activation、app。每个模块属于哪一层、每一层能引用哪些层，只写在 `scripts/ci/check_module_boundaries.py` 的 `LAYERS` 和 `ALLOWED` 里（逐层的模块清单见 `docs/architecture/11-architecture-after-refactor.md` 的 11.3）。目录没有按层搬；`lib.rs` 和 `main.rs` 是组合根，不受限。
+Rust 后端已拆成 **11 个零 `tauri` 依赖的领域 crate**（`crates/yeschoy-*`：registry、platform、net、catalog、station、credentials、bridges、tools、recovery、install、activation）和 **1 个应用壳**（`apps/desktop/src-tauri`，`yeschoy-desktop`）。允许的依赖表与完整架构见 `docs/architecture/12-open-source-restructure.md` §12.3。
 
 写代码时记住几条：
 
-- 底层不许回头引用高层：`tool_registry` 谁也不引用；`platform`（日志、数据目录、关闭协调等）只引用注册表；站点层（账户、站点信任、连接）不引用任何接入、转发、还原代码。
-- 本地转发（`*_bridge`、`local_bridge`）不许碰站点层，没有例外：贴设备凭据走注入的 `local_bridge::upstream::UpstreamAuth`。凭据层（`yeschoy-credentials`）只依赖注册表和平台层（站点地址规则在 `yeschoy_platform::origin_rules`）。`EXCEPTIONS` 是空的。
-- 越界引用、新模块没登记、登记的模块已不存在、出现名单之外的模块环，`check_module_boundaries.py` 都会失败。搬进 `crates/` 的 crate 内部也查模块环（`CRATE_CYCLES`），现在只允许站点 crate 里的一个；迁移期的 `KNOWN_VIOLATIONS` 是空的。
-- 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。`#[path]` 挂载的 `tool_activation_key.rs` 算进挂载它的模块。已经搬进 `crates/` 的模块不再逐行扫描，crate 之间的依赖读 `cargo metadata` 核对（`crate_problems`）。
+- 底层不许回头引用高层，越界依赖由 Cargo 编译器与 `scripts/ci/check_module_boundaries.py` 双重拦截：`yeschoy-registry` 无依赖；`yeschoy-platform` 只依赖注册表；`yeschoy-station` 不依赖接入、转发或还原；所有领域 crate 均不许依赖 `tauri`。
+- `yeschoy-bridges` 不许依赖 `yeschoy-station`（无例外）：贴设备凭据走注入的 `local_bridge::upstream::UpstreamAuth`。`yeschoy-credentials` 只依赖注册表和平台层（站点地址规则在 `yeschoy_platform::origin_rules`）。
+- `check_module_boundaries.py` 读 `cargo metadata` 核对全部 11 个领域 crate 的依赖表与零 `tauri` 约束，核对应用壳 `lib.rs` 只包含登记在 `APP_MODULES` 中的 app 层模块，核对 `proxy/` 引用白名单，并双向核对每个 `crates/*` 内部的模块环（`CRATE_CYCLES` 目前仅剩 `yeschoy-station` 的 4 模块环，`yeschoy-tools` 为 0）。
+- 跨 crate 测试替身放进对应 crate 的 `test-support` feature（只在 `[dev-dependencies]` 打开；发布构建打开会 `compile_error!`）。
 
 ---
 
 ## 5. 接入的应用（适配器）
 
-工具 ID、顺序和固定属性只在 `crates/yeschoy-registry/src/lib.rs` 的 `TOOLS` 里写一次，Rust 其余地方从它派生或对 `ToolId` 穷尽匹配。改了表要用 `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry` 重写 `contracts/tool-registry.golden.json`。
+工具 ID、顺序、固定属性与前端派生属性（`direct`、`terminal`、`live_reload`、`model_room`）只在 `crates/yeschoy-registry/src/lib.rs` 的 `TOOLS` 里写一次，Rust 其余地方从它派生或经 `adapter(ToolId)` 分发。改了表后执行：
 
-- 前端仍手写：`src/configuration/activation.ts` 的 `ACTIVATION_TOOL_IDS`（顺序同 `TOOLS`）和 `src/workbench/appCatalog.ts`（名字同 `display_name`）。`src/configuration/toolRegistry.test.ts` 拿 golden 快照核对两者，`appCatalog.test.ts` 另外核对它们彼此一致。
+```bash
+YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry
+pnpm gen:registry
+```
+
+- 前端不再手写按应用列表：`apps/desktop/ui/domain/configuration/toolRegistry.generated.ts` 由 `pnpm gen:registry` 从 `contracts/tool-registry.golden.json` 生成，`ACTIVATION_TOOL_IDS`、`WORKBENCH_APPS`/`RETIRED_APPS` 名单、`cardInfo` 的直连/型号容量、`joinOutcome` 的 `usesTerminal`、`undo` 的 `liveReload` 全部从它派生。`domain/configuration/toolRegistry.test.ts` 通过 `scripts/gen-registry.mjs --check` 守住生成物新鲜度；`domain/workbench/appCatalog.ts` 的 `TOOL_ICONS` 为穷尽 `Record<ActivationToolId, string>`。
 
 | ID | 文件 | 配置文件 | 密钥放在哪里 | 本地转发 |
 |---|---|---|---|---|
@@ -251,12 +261,12 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ### 5.1 适配器的写法
 
-适配器没有一个统一的「适配」trait。写配置和还原各有一个接缝，都靠对 `ToolId` 的穷尽匹配保证新增应用不会漏：
+所有应用适配逻辑收拢在 `crates/yeschoy-tools/src/tool_adapters/adapter.rs` 定义的 **`ToolAdapter` trait** 与全仓库唯一穷尽匹配 **`adapter(id: ToolId) -> &'static dyn ToolAdapter`**：
 
-- **写配置**：`tool_adapters/mod.rs` 的 `PreparedAdapter` 枚举（12 个变体，`Dsh` 同时承载 `dsh_web` 和 `dsh_desktop`）和 `prepare_catalog(home, tool, credential, …)`。每个适配器模块提供 `prepare(...)`，返回 `Prepared { transaction: FileTransaction, … }`，带有 `changes()`、`commit()`（提交后做严格读回校验）、`validate_existing()` 和 `rollback()`；`PreparedAdapter` 逐变体转发这几个方法。`validate_settings` 复用同一份 `prepare`，拿内存里的结果和盘上比。
-- **还原**：每个适配器有一个 `Recovery` 类型，`impl ToolRecovery`（`tool_adapters/recovery.rs`）。trait 的 14 个方法全带默认实现，只覆盖自己有的（`still_ours`、`refreshed`、`followed`、`restore_whole`、`legacy_clean` 等）；`rules(ToolId)` 穷尽分派。
-- 本模块自己的 `config_error`；带本地转发的适配器还有 `resume_if_configured`，启动时由 `lib.rs` 的后台恢复任务调用。
-- 生成配置内容的函数必须是纯函数，接收 `existing: Option<&[u8]>` 和 `home: &Path`，这样测试不会碰到真实的 HOME。
+- **写配置**：`prepare(&self, input: &PrepareInput<'_>) -> Result<Box<dyn PreparedChange>, AdapterError>`，内部经 `yeschoy_tools::common::FileTransaction` 原子写盘并做逐字节读回校验；`PreparedChange` 提供 `changes()`、`commit()`、`rollback()`、`validate_existing()`。生成配置的函数必须是纯函数，接收 `existing: Option<&[u8]>` 和 `home: &Path`，测试不碰真实 HOME。
+- **还原**：`recovery(&self) -> &'static dyn ToolRecovery`（`tool_adapters/recovery.rs`，14 个方法全带默认实现，按需覆盖 `still_ours`、`refreshed`、`followed`、`restore_whole`、`legacy_clean` 等）。
+- **其余声明**：`runtime()`（`LocalRuntime`：端口、启动、恢复、停止、换凭据、`needs_shell_environment`）、`desktop()`（`DesktopSpec`：各平台 `.app`/`.exe`/包名/过滤名/`requires_reload`）、`handoff()`、`env_vars()`（自动并入 `shell_environment`）、`legacy_paths()`、`install_guide()`、`supports_session_header()`。
+- **守卫**：`adapter_declarations_are_consistent` 校对端口范围（`15728..=15739`、禁用 `15722`/`15730`、不重复）、桌面 bundle id、`helper_served` 必配 `followed`、环境变量格式与引导链接自洽；`every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added` 遍历全部 `TOOLS` 跑真实提交与还原往返。
 
 ### 5.2 接入事务的顺序（`activation_configure`）
 
@@ -273,23 +283,13 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ### 5.3 新增一个应用
 
-官方清单是 `docs/adding-a-tool.md`，逐处写了位置和原因；结构上的来龙去脉在 `docs/architecture/11-architecture-after-refactor.md` 的 11.6。做法是先改 `tool_registry.rs` 这一张表，再照编译器的提示补分支。要点如下：
+官方清单是 `docs/adding-a-tool.md`（编译器查不出的手改清单已清空）。要点如下：
 
-- Rust：
-  - 先写这两处：`tool_adapters/<id>.rs`（`prepare` 返回带 `FileTransaction` 的 `Prepared`，再给它一个 `Recovery` 类型并 `impl ToolRecovery`）和 `tool_registry.rs`（枚举末尾加变体、`TOOLS` 末尾加一行；`token_code` 两字母且唯一；`helper_served` 只有把 helper 命令写进配置的应用才是 `true`），然后 `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry` 重写 golden 快照。
-  - 自动跟上的：扫描列表、接入校验、密钥命名、凭据与还原白名单、连接列表、退出还原、彻底卸载、登出清理。往返守卫（`connection_recovery.rs` 的 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`）会遍历注册表，对新应用跑一遍真实的 `prepare_catalog`、提交、还原，还原规则写错它会红。
-  - **编译器会指出的穷尽匹配**：`tool_adapters/mod.rs` 的 `PreparedAdapter` 和 `prepare_catalog`；`tool_adapters/recovery.rs` 的 `rules`；`tool_activation.rs` 的 `start_runtime` 和 `handoff`。`open_connection.rs` 不用改。
-  - **编译器不会指出的**（按字符串或列表匹配，漏了不报错）：`tool_activation/connections.rs` 的 `needs_background`、`legacy_paths`；带本地转发的应用还要加 `tool_activation.rs` 的 `stop_helper_runtime` 和 `tool_activation/configure.rs` 的 `restore_after_failure`；要退出再重开的桌面应用要加 `desktop_lifecycle.rs` 的 `requires_reload` 和 `configure.rs` 的 `DesktopReloadGuard::drop`；桌面应用检测要补 `desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS`、`desktop_app_discovery.rs`、`manual_locations.rs` 的 Windows exe 名、`app_installation/catalog.rs`；`provider_presets.rs` 的 `only_tools`（只有经本机桥的应用才加）。
-  - 需要本地转发：新增转发模块（用 `local_bridge/` 的骨架和 `pipeline.rs`）或复用 `opencode_bridge` 的路由；适配器里写 `resume_if_configured`，在 `lib.rs` 的后台恢复任务里加上它（读登录 shell 环境变量的放进等待 `shell_environment::initialize()` 的那一组），`register_runtime_stops` 里加停止注册；相关环境变量加进 `shell_environment.rs` 的 `WANTED` 和 `CLEARED_BEFORE_PROBE`。新增的顶层模块要在 `check_module_boundaries.py` 的 `LAYERS` 里登记，不登记的话 `run-rust-tests.py` 一开头就失败。
-- 前端：
-  - `ACTIVATION_TOOL_IDS` 及 `activation.test.ts`（`toolRegistry.test.ts` 会核对）。
-  - `appCatalog.ts`，图标放进 `src/assets/icons/`。
-  - 按应用写死的字符串（漏了不会编译失败）：`cardInfo.ts` 的 `DIRECT_APPS` 和 `modelRoom`、`joinOutcome.ts` 的 `usesTerminal`、`undo.ts` 的 `LIVE`。
-  - 接入面板 `Join*.tsx` 和 `join*.ts`（应用专属的分支在 `JoinNotes`、`JoinFooter`、`joinPricing`）、`Reveal.tsx`。
-  - `src/dev/mockIpc.ts`。
-  - `zh.json` 和 `en.json`。
-- 文档：README 的应用表（中文表格和英文列表两处），官网 `public/index.html` 的应用列表。
-- `MAX_INSTALLATIONS = 8`（`tool_adapters/mod.rs`）必须和前端 `activation.ts` 里的 8 一致；加应用不用动它，改上限时两边一起改。
+- **注册表**：改 `crates/yeschoy-registry/src/lib.rs`（`ToolId` 加变体、`TOOLS` 加一行含前端派生 4 字段），然后跑 `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry && pnpm gen:registry`。
+- **适配器**：新增 `crates/yeschoy-tools/src/tool_adapters/<id>.rs` 实现 `ToolAdapter`（含 `Box<dyn PreparedChange>` 与 `ToolRecovery`），在 `adapter(ToolId)` 加一个分支（编译器强制）；如需新本地转发，在 `crates/yeschoy-bridges/src/` 复用 `opencode_bridge` 或基于 `local_bridge/pipeline.rs` 新增桥。
+- **前端**：图标放 `apps/desktop/ui/assets/icons/` 并在 `domain/workbench/appCatalog.ts` 的 `TOOL_ICONS` 补齐（TypeScript 强制）；如需接入屏专属交互分支放到 `features/join/tools/<id>.tsx` 并登记到 `features/join/tools/index.ts`；补 `dev/mockIpc.ts` 与 `platform/i18n/locales/{zh,en}.json`。
+- **官网与文档**：`web/site/index.html`、`web/site/site/apps/`、`README.md` 的中英文应用表。
+- `MAX_INSTALLATIONS = 8`（`crates/yeschoy-tools/src/tool_adapters/mod.rs`）必须和前端 `domain/configuration/activation.ts` 里的 8 一致；加应用不用动它，改上限时两边一起改。
 
 ---
 
@@ -305,7 +305,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 6. **渲染进程永远不传路径或进程**：安装位置用不透明 ID（`i{16 hex}`）表示；手动位置只能来自原生文件选择器；runtime 停止靠注册的闭包，不接受 IPC 传来的 PID 或进程名。
 7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发比对令牌时用常数时间比较（`local_bridge::secure_equal`）。Claude 桥和 OpenCode 一族的桥，所有端点（含 `/v1/models`）都要出示本地令牌；Codex 桥只服务 `POST /v1/responses`，它的门禁 `codex_authorized` 接受本地令牌，也接受 `config.toml` 里那把限定范围的站点密钥（为了不改已有用户的配置）。
 8. **上游请求不重试**，因为会重复计费。唯一的例外是 Claude 转发在上下文溢出时重试一次。
-9. **站点信任**：第一次连接某个站点，必须由用户在应用里点「信任并继续」。网页触发的 `yeschoy://connect` 不能静默完成登录。内置可信站点只有 `https://yeschoy.com` 和 `https://ai.yeschoy.io`。站点地址必须是 HTTPS，不能是 IP 字面量（`station_origin::connect_origin_is_acceptable`，`connect/stationConnectPage.ts` 里有一份对应实现）。
+9. **站点信任**：第一次连接某个站点，必须由用户在应用里点「信任并继续」。网页触发的 `yeschoy://connect` 不能静默完成登录。内置可信站点只有 `https://yeschoy.com` 和 `https://ai.yeschoy.io`。站点地址必须是 HTTPS，不能是 IP 字面量（`yeschoy_platform::origin_rules::connect_origin_is_acceptable`，`web/connect/stationConnectPage.ts` 里有一份对应实现）。
 10. **出错就关闭（fail closed）**：社区版没有内置公钥时直接禁用更新器，**不跳过签名校验**；发行渠道只在编译期决定，不从登录态或 IPC 推断。
 11. **不要提交或重新生成更新签名密钥**：`apps/desktop/src-tauri/community-updater.pub` 是社区版更新的信任根。
 
@@ -318,7 +318,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - `only_the_bridges_reach_into_the_vendored_code` 规定只有 `codex_responses_bridge.rs` 和 `claude_bridge/chat.rs` 可以引用 `proxy::`（proxy 是 yeschoy-bridges 的私有模块，crate 外够不着）。
   - 需要改行为时，在这两个桥接文件里包一层。`crates/yeschoy-bridges/src/provider.rs` 也必须和上游字段完全一致。
 - **模块分层**（`scripts/ci/check_module_boundaries.py`，见 4.4）：越界引用、新模块没登记、出现名单之外的模块环，都会失败。它由 `run-rust-tests.py` 最先调用，`ci.yml` 里没有单独的步骤；脚本自己的单测是 `scripts/ci/test_check_module_boundaries.py`。
-- **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查 15 个文件的源码：`exit_restore.rs`、`lib.rs`、`commands/app.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs` 及 `tool_activation/{configure,connections,models,tokens}.rs`、`connection_recovery.rs` 及 `connection_recovery/{merge,follow}.rs`、`crates/yeschoy-credentials/src/tool_credentials.rs`、`crates/yeschoy-platform/src/shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 15 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
+- **退出还原的源码守卫测试**（`apps/desktop/src-tauri/src/exit_restore_guards.rs`，领域编排与单测在 `crates/yeschoy-activation/src/exit_restore.rs`）：用 `include_str!` 检查跨越应用壳与各领域 crate 的 15 个退出链路源文件。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 15 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test -p yeschoy-desktop --lib exit_restore` 与 `cargo test -p yeschoy-activation --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
 - **`scripts/ci/run-rust-tests.py`**：
   - 一开头先跑 `scripts/ci/check_module_boundaries.py`，分层违规时不用等编译。
   - 要求 7 个点名测试必须存在。名单只写测试函数名，脚本按名字找到唯一的完整路径；名字缺失或重名都会失败，所以挪动测试模块不用改名单。
@@ -327,9 +327,9 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - **新增 `#[ignore]` 会让 CI 变红**，除非同时把它加进脚本里的名单。
 - **`contracts/fixtures/account/`**：被 `crates/yeschoy-station/src/account_v2/key_session.rs` 的测试通过 `CARGO_MANIFEST_DIR` 读取。
 - **已提交的构建产物**：
-  - 改了 `connect/` 就要 `pnpm build:connect`，并一起提交 `public/connect.js`。它里面不能出现 `ergou`（`scripts/qa/station-connect-t8-security-regression.sh` 会检查）。
-  - `download/` 同理，对应 `public/download.js`。
-- **静态站与应用的数据联动**：`public/` 首页上的同学名字和台词抄自 `src/i18n/locales/zh.json` 的 `roster.*`，颜色抄自 `src/kaifan/roster.ts`。改一边要同步另一边（见 `docs/yeschoy-app-landing.md`）。
+  - 改了 `web/connect/` 就要 `pnpm build:connect`，并一起提交 `web/site/connect.js`。它里面不能出现 `ergou`（`scripts/qa/station-connect-t8-security-regression.sh` 会检查）。
+  - `web/download/` 同理，对应 `web/site/download.js`。
+- **静态站与应用的数据联动**：`web/site/` 首页上的同学名字和台词抄自 `apps/desktop/ui/platform/i18n/locales/zh.json` 的 `roster.*`，颜色抄自 `apps/desktop/ui/domain/roster/roster.ts`。改一边要同步另一边（见 `docs/yeschoy-app-landing.md`）。
 - **`apps/desktop/src-tauri/update-channels.json`**：只给 official/partner 构建用，T8 脚本会断言里面的 ergou 端点保持不变。
 
 ---
@@ -339,22 +339,22 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 - **i18n**：
   - 只有 `zh` 和 `en` 两种语言，默认 `zh`，`fallbackLng: "zh"`。
   - 不要新建 `zh-TW.json`、`ja.json` 之类的语言文件。
-  - 所有用户可见的文字都用 `useTranslation()` 的 `t("…")`。键按命名空间组织：`kaifan.<屏幕>.*`、`configuration.*`、`roster.<id>.*` 等。
-  - `src/i18n/i18n.test.ts` 要求：`en` 和 `zh` 的键集合完全一致；`en` 里不能有中文；`{{占位符}}` 两边一一对应。
+  - 所有用户可见的文字都用 `useTranslation()` 的 `t("…")`。键按命名空间组织：`screens.<屏幕>.*`、`configuration.*`、`roster.<id>.*` 等（已不再使用 `kaifan.*` 顶层文案键）。
+  - `apps/desktop/ui/platform/i18n/i18n.test.ts` 要求：`en` 和 `zh` 的键集合完全一致、不再出现 `kaifan` 顶层键、`en` 里不能有中文、`{{占位符}}` 两边一一对应。
   - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `app_ui_language_set`（在 `native_shell.rs`，顺带重建菜单）记进 `crates/yeschoy-platform/src/ui_language.rs`。
-- **禁止在代码里写中文**：`src/i18n/noInlineChinese.test.ts` 规定，`src/**` 下非测试的 `.ts`/`.tsx` 文件去掉注释后，不能出现中文、CJK 标点（U+3000–303F）或全角字符（U+FF00–FFEF）。
-  - 豁免名单只有 4 个文件：`configuration/billing.ts`、`diagnostics/contract.ts`、`i18n/language.ts`、`dev/mockIpc.ts`。
+- **禁止在代码里写中文**：`apps/desktop/ui/platform/i18n/noInlineChinese.test.ts` 规定，`apps/desktop/ui/**` 下非测试的 `.ts`/`.tsx` 文件去掉注释后，不能出现中文、CJK 标点（U+3000–303F）或全角字符（U+FF00–FFEF）。
+  - 豁免名单只有 4 个文件：`domain/configuration/billing.ts`、`domain/diagnostics/contract.ts`、`platform/i18n/language.ts`、`dev/mockIpc.ts`。
   - 豁免不再需要时，测试同样会失败。
   - 注释里写中文没问题。
 - **组件**：具名函数组件（`export function X`），本地定义 `interface Props`，不用默认导出。用 `as const` 数组派生联合类型。
-- **依赖方向**：领域文件夹（`account/`、`configuration/` 等）不 import `kaifan/`；`account/` 不 import `configuration/`（线路 ID 在 `account/lineId.ts`）。`src/importDirection.test.ts` 守着。
+- **依赖方向**：严格遵守 `app → features → domain → platform`、`shared → platform`、feature 之间不许互相 import、`domain/account/` 不 import `domain/configuration/`（线路 ID 在 `domain/account/lineId.ts`）。`apps/desktop/ui/importDirection.test.ts` 守着。
 - **文件命名**：逻辑文件用 camelCase，组件用 PascalCase。导入一律用相对路径；`@/` 别名虽然配置了，但没人用。
-- **样式**：写在 `src/kaifan/styles/*.css`（按屏拆成 7 份），`kaifan.css` 只有按层叠顺序排的 `@import`；新增文件要在那里 import 一次（`cssClassNames.test.ts` 会查）。规则靠先后顺序覆盖，别按类型重排。全局短类名（≤ 3 字符）的清单在 `cssClassNames.test.ts`，只减不增，新类名取有意义的长名字。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。只有深色主题。
+- **样式**：写在 `apps/desktop/ui/styles/*.css`（按屏拆成 7 份），`styles/index.css` 只有按层叠顺序排的 `@import`；新增文件要在那里 import 一次（`styles/cssClassNames.test.ts` 会查）。规则靠先后顺序覆盖，别按类型重排。全局短类名（≤ 3 字符）的清单在 `styles/cssClassNames.test.ts`，只减不增，新类名取有意义的长名字。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。只有深色主题。
 - **TypeScript**：开启 `strict`、`noUnusedLocals`、`noUnusedParameters`。
 - **Prettier**：用默认配置（双引号、分号、尾逗号），仓库里没有 `.prettierrc`。
 - **注释**：解释「为什么」，多数用中文。
-- **新增 IPC 命令**：别忘了在 `src/dev/mockIpc.ts` 的 `handlers` 里补假实现，否则 uxaudit 预览会抛 `unstubbed:<cmd>`，`src/dev/ipcContract.test.ts` 也会失败。界面不调用的命令在 `contracts/ipc-commands.golden.json` 里标 `exempted` 并写理由，mockIpc 里不放它。
-- **浏览器预览**：先 `pnpm dev:renderer`，再打开 `http://127.0.0.1:1420/dev/uxaudit.html?s=signed_in`。其他场景见 `mockIpc.ts`。
+- **新增 IPC 命令**：别忘了在 `apps/desktop/ui/dev/mockIpc.ts` 的 `handlers` 里补假实现，否则 uxaudit 预览会抛 `unstubbed:<cmd>`，`apps/desktop/ui/dev/ipcContract.test.ts` 也会失败。界面不调用的命令在 `contracts/ipc-commands.golden.json` 里标 `exempted` 并写理由，mockIpc 里不放它。
+- **浏览器预览**：先 `pnpm dev:renderer`，再打开 `http://127.0.0.1:1420/dev/uxaudit.html?s=signed_in`。其他场景见 `apps/desktop/ui/dev/mockIpc.ts`。
 
 ### 前端测试
 
@@ -397,15 +397,15 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 - **frontend**（ubuntu-24.04）依次执行：
   1. `pnpm install --frozen-lockfile`
   2. `pnpm typecheck`
-  3. 用 prettier 检查 `ci.yml` 和 `wsl2-nightly.yml` 两个文件（**不检查 `src/`**）
+  3. 用 prettier 检查 `ci.yml` 和 `wsl2-nightly.yml` 两个文件（**不检查 `apps/desktop/ui/`**）
   4. `pnpm test:unit`
   5. `pnpm build:renderer`
 - **native**（windows-2025、macos-15 arm64；Intel Mac 需要手动开启）依次执行：
   1. `pnpm build:renderer`
-  2. `cargo fmt --check`
-  3. `cargo clippy --all-targets -D warnings`
+  2. `cargo fmt --all --check`
+  3. `cargo clippy --locked --workspace --all-targets -- -D warnings`
   4. `python scripts/ci/run-rust-tests.py`（先跑 `scripts/ci/check_module_boundaries.py`，再编译并跑全部 Rust 测试；`ci.yml` 里没有单独的分层检查步骤）
-  5. `cargo build --bin yeschoy-desktop`
+  5. `cargo build --locked -p yeschoy-desktop --bin yeschoy-desktop`
 
 CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件事只在发布流程里做。GitHub Actions 的分钟数很紧（macOS 按 10 倍计费），不要随意增加矩阵维度或放宽超时。
 
@@ -486,9 +486,9 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 文档与代码不一致的地方（以代码为准）：
 
-- `download/yeschoyDownload.ts`：仍然走 ergou 和 official/partner，不支持 Linux。线上站点不用它，`public/` 直接链接 `/dl/*` 和 `/api/latest`。
+- `web/download/yeschoyDownload.ts`：仍然走 ergou 和 official/partner，不支持 Linux。线上站点不用它，`web/site/` 直接链接 `/dl/*` 和 `/api/latest`。
 - 疑似已废弃、没有任何地方引用的脚本：`scripts/rewrite-updater-manifest.mjs`、`scripts/generate-download-manifest.mjs`。
-- `docs/architecture/` 的 01–10 章是重构之前的研究和计划，里面的数字（依赖环、写死的应用名、文件行数）是当时的；现状看 `11-architecture-after-refactor.md`。
+- `docs/architecture/` 的 01–10 章是重构之前的研究和计划，11 章是 workspace 拆分前的单 crate 快照；**当前现状看 `12-open-source-restructure.md`**。
 
 容易出错的地方：
 
@@ -508,16 +508,17 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 | 改了哪里 | 至少要跑 |
 |---|---|
-| `src/**` 的 TS/TSX | `pnpm typecheck`、`pnpm test:unit`（或相关测试文件）、`pnpm format:check` |
-| 用户可见文案 | 同时改 `zh.json` 和 `en.json`，然后 `pnpm exec vitest run src/i18n` |
-| `connect/`、`download/` | `pnpm test:unit`；`pnpm build:connect` 或 `pnpm build:download`，并提交 `public/*.js` |
-| `apps/desktop/src-tauri/**` | `pnpm build:renderer`（第一次）、`cargo fmt --check`、`cargo clippy … -D warnings`、相关模块的 `cargo test --lib <模块>`；改动较大时跑 `python3 scripts/ci/run-rust-tests.py` |
-| 适配器、还原、退出相关 | 额外跑 `cargo test --lib exit_restore` 和 `cargo test --lib connection_recovery` |
-| 本地转发（`*_bridge.rs`、`local_bridge/`） | `cargo test --lib local_bridge`（三座桥一致性的契约测试），再跑改到的那座桥自己的测试 |
-| 新增、删除、挪动 `apps/desktop/src-tauri/src` 的顶层模块，或加了跨模块引用 | `python3 scripts/ci/check_module_boundaries.py`；想看趋势再跑 `python3 docs/architecture/tools/module_graph.py` |
-| 新增 IPC 命令或工具 | Rust 和前端两侧的测试都跑，并更新 `src/dev/mockIpc.ts`；新增应用照 `docs/adding-a-tool.md` |
+| `apps/desktop/ui/**` 的 TS/TSX | `pnpm typecheck`、`pnpm test:unit`（或相关测试文件）、`pnpm format:check` |
+| 用户可见文案 | 同时改 `zh.json` 和 `en.json`，然后 `pnpm exec vitest run apps/desktop/ui/platform/i18n` |
+| `web/connect/`、`web/download/` | `pnpm test:unit`；`pnpm build:connect` 或 `pnpm build:download`，并提交 `web/site/*.js` |
+| `crates/**`、`apps/desktop/src-tauri/**` | `pnpm build:renderer`（第一次）、`cargo fmt --all --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、相关 crate 的 `cargo test -p <crate> --lib`；改动较大时跑 `python3 scripts/ci/run-rust-tests.py` |
+| 注册表 `crates/yeschoy-registry` | `YESCHOY_UPDATE_GOLDEN=1 cargo test -p yeschoy-registry`、`pnpm gen:registry`、`pnpm test:unit` |
+| 适配器、还原、退出相关 | 额外跑 `cargo test -p yeschoy-tools adapter_declarations_are_consistent`、`cargo test -p yeschoy-recovery --lib connection_recovery`、`cargo test -p yeschoy-desktop --lib exit_restore` |
+| 本地转发（`crates/yeschoy-bridges`） | `cargo test -p yeschoy-bridges --lib local_bridge`（三座桥一致性的契约测试），再跑改到的那座桥自己的测试 |
+| 新增、删除 crate 或应用壳模块，或改 crate 依赖 | `python3 scripts/ci/check_module_boundaries.py` |
+| 新增 IPC 命令或工具 | Rust 和前端两侧的测试都跑，并更新 `apps/desktop/ui/dev/mockIpc.ts`；新增应用照 `docs/adding-a-tool.md` |
 | `deploy/yeschoy-app/` | `python3 -B -m unittest discover -s deploy/yeschoy-app` |
 | `scripts/ci/*.py` | `python3 -B -m unittest discover -s scripts/ci` |
-| `src/model-profiles/catalog.json` | `pnpm verify:catalog`；发布前更新 `verifiedAt` |
+| `contracts/model-catalog.json` | `pnpm verify:catalog`；发布前更新 `verifiedAt` |
 | `.github/workflows/` | 保持 action 按 SHA 固定；改了 `ci.yml` 或 `wsl2-nightly.yml` 要跑 prettier 检查 |
 | UI 改动 | 用 `pnpm dev` 或 uxaudit 预览页实际打开看效果，单测通过不代表界面正常 |

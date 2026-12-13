@@ -1,6 +1,6 @@
 # ADR-0002：单 crate 模块化单体，仅把 vendored proxy 拆成独立 crate
 
-- 状态：提议；拟被 [ADR-0008](0008-workspace-crates-for-open-source.md) 取代（开源前改为 workspace 多 crate，见 [12](../12-open-source-restructure.md)）
+- 状态：已被 [ADR-0008](0008-workspace-crates-for-open-source.md) 取代（开源分层重组 R0–R9 已完成，见 [12](../12-open-source-restructure.md)）
 - 日期：2026-12
 - 决策人：维护者（待批准）
 

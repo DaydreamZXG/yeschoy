@@ -1,9 +1,9 @@
 # YesChoy 架构研究与重构设计
 
-> 状态：**提案（Proposed）**，P0 到 P5 和 P7 已实施并提交到本地 `main`（未推送）；P6 评估后不做（[07 · 7.7](07-migration-roadmap.md)）；P2 里的 proxy crate 拆分推迟（ADR-0002 补记）；P8 是持续治理，不结束。**有一项没完成：D9（Claude 桥 `/v1/models` 要本地令牌）代码已改，但 Claude Desktop 真机验证没做，见 [10 · Q12](10-open-questions.md)。**没完成和本机做不了的事集中列在下面的[「还没完成的事」](#还没完成的事)。进度见 [07](07-migration-roadmap.md) 的状态列。
-> 研究基线：`main@cb453d2`，外加作者工作区里当时未提交的改动（`storage.rs`、`data_purge.rs`、`feedback.rs` 等，后来提交为 `581f7fa`）。
-> **想知道现在是什么样，直接读 [11 重构后的架构现状](11-architecture-after-refactor.md)。** 开源前的下一轮重组（workspace 多 crate、领域与 Tauri 分离、`ToolAdapter` trait、前端分层、IPC 统一命名）是提案，见 [12](12-open-source-restructure.md) 和 [ADR-0008](adr/0008-workspace-crates-for-open-source.md)。 01 到 05 写的是重构前的基线；保留它们是因为 03、05、09 和 ADR-0002 引用了其中的数字。
-> 本目录只有文档和一个只读度量脚本。代码改动在目录之外，逐条列在 07 的各阶段表里。
+> 状态：**P0–P8（单 crate 重构）与 R0–R9（开源分层重组，分支 `refactor/open-source-layout`）均已实施完成**。P6 评估后不做（[07 · 7.7](07-migration-roadmap.md)）；P8 是持续治理，不结束。**有一项没完成：D9（Claude 桥 `/v1/models` 要本地令牌）代码已改，但 Claude Desktop 真机验证没做，见 [10 · Q12](10-open-questions.md)。** 没完成和本机做不了的事集中列在下面的[「还没完成的事」](#还没完成的事)。
+> 研究基线：`main@cb453d2`，外加作者工作区里当时未提交的改动（后来提交为 `581f7fa`）。
+> **想知道现在是什么样，直接读 [12 开源分层重组与架构现状](12-open-source-restructure.md) 和 [ADR-0008](adr/0008-workspace-crates-for-open-source.md)。** [11](11-architecture-after-refactor.md) 是 workspace 拆分前的单 crate 快照；01 到 05 写的是最早的基线，保留供引用核对。
+> 本目录只有文档和一个只读度量脚本。代码改动在目录之外。
 
 ## 一页结论
 
@@ -33,8 +33,8 @@
 
 | 文件 | 内容 | 适合谁先读 |
 |---|---|---|
-| [11-architecture-after-refactor.md](11-architecture-after-refactor.md) | **重构后的架构现状**：进程与入口、13 层分层、启动与关闭、数据与密钥、注册表与适配器、接入与还原、本地转发、站点与更新、前端、契约与守卫、构建与发布；末尾有已知的不一致和没验证的部分 | **所有人，先读它** |
-| [12-open-source-restructure.md](12-open-source-restructure.md) | **提案**：开源前的分层重组。仓库布局、11 个领域 crate 与依赖表、领域去掉 Tauri、`ToolAdapter` trait、前端分层、IPC 改名表、守卫迁移、路线图 R0–R9、风险与验收 | 维护者、实施者 |
+| [12-open-source-restructure.md](12-open-source-restructure.md) | **当前架构现状与开源分层重组（R0–R9 已完成）**：仓库布局、11 个领域 crate 与依赖表、领域去掉 Tauri、`ToolAdapter` trait、前端分层、`pnpm gen:registry`、IPC 改名表、守卫迁移、R0–R9 实施记录与 O1–O10 实测验收 | **所有人，先读它** |
+| [11-architecture-after-refactor.md](11-architecture-after-refactor.md) | **重组前架构现状（单 crate 快照）**：启动顺序、数据与密钥、安全不变量出处与重构前详细基线 | 查历史基线与行为细节 |
 | [01-current-architecture.md](01-current-architecture.md) | 重构前的全局架构：运行形态、规模、模块分层、数据存放、构建发布、值得保留的设计（基线） | 想知道为什么这样改的人 |
 | [02-core-flows-and-dependencies.md](02-core-flows-and-dependencies.md) | 重构前的核心流程时序、模块依赖图、依赖环和成环的具体边（基线） | 想知道为什么这样改的人 |
 | [03-problems-and-tech-debt.md](03-problems-and-tech-debt.md) | 已核实的缺陷与技术债，带证据和优先级 | 维护者 |

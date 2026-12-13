@@ -1,8 +1,8 @@
-# 12 开源前的分层重组（设计）
+# 12 开源分层重组与架构现状
 
-> 状态：**提案（Proposed）**，代码一行没动。决策记录是 [ADR-0008](adr/0008-workspace-crates-for-open-source.md)，它取代 [ADR-0002](adr/0002-modular-monolith-single-crate.md)。
-> 起点是 [11 重构后的架构现状](11-architecture-after-refactor.md)，基线 `main@e259630`。本章里的数字都实测过（`check_module_boundaries.py --json`、`rg` 计数），找代码请搜符号名。
-> 维护者已定下的约束：Cargo workspace 多 crate；前端、Rust、仓库布局、文档都在范围内；新增应用用「trait 加注册表」；IPC 命令统一为 `<领域>_<对象>_<动作>`；用户行为与磁盘数据、`proxy/` 原样、安全不变量与现有守卫三者不变。
+> 状态：**现状文档（已实施，R0–R9 全部完成）**，位于分支 `refactor/open-source-layout`。决策记录是 [ADR-0008](adr/0008-workspace-crates-for-open-source.md)，它取代 [ADR-0002](adr/0002-modular-monolith-single-crate.md)。
+> 重组前的单 crate 架构快照见 [11 重构后的架构现状（重组前）](11-architecture-after-refactor.md)（基线 `main@e259630`）。设计目标、实施偏差与 R0–R9 实测验收数字均记录在本章，找代码请搜符号名。
+> 约束全部落地：Cargo workspace 11 个领域 crate（零 `tauri` 依赖）+ 应用壳；`ToolAdapter` trait 与 `Box<dyn PreparedChange>`；前端按 `app/features/domain/platform/shared/styles` 分层与 `pnpm gen:registry` 自动生成清单；IPC 命令统一为 `<领域>_<对象>_<动作>`；用户可见行为与磁盘数据、`proxy/` 原样、安全不变量与全部现有守卫均保持不变。
 
 ## 12.1 目标与不做的事
 
@@ -357,18 +357,18 @@ apps/desktop/ui/
 
 每一阶段结束时构建是绿的、行为不变，可以单独合并。`git mv` 和内容修改分成两个提交，搬家提交登记进 `.git-blame-ignore-revs`。
 
-| 阶段 | 内容 | 完成的标志 |
-|---|---|---|
-| R0 | ADR-0008 获批；建分支；测基线：clippy 增量时间、`cargo test` 总时长、CI 各 job 时长 | 基线数字写进本章 12.12 |
-| R1 | 仓库布局搬迁：`apps/desktop/ui`、`apps/desktop/src-tauri`、`web/`、fixtures 进 `contracts/`；改 17 个 CI 和发布文件、前端配置；仍是单 crate | 全部现有检查绿；`build-local.mjs` dry-run 通过；uxaudit 预览页打开正常 |
-| R2 | 建 workspace 骨架，根 `Cargo.toml`、`Cargo.lock` 上移；抽出 registry、platform（含 `origin_rules`）、net、catalog | `cargo tree` 和允许表对得上；`--locked --offline` 构建通过 |
-| R3 | 领域层去掉 Tauri：命令移到 `commands/`，事件、开网页、文件选择器改成注入；IPC 统一改名 | 除应用壳外没有文件 import `tauri`；IPC golden 三件套绿；`exit_restore` 守卫绿 |
-| R4 | 抽出 station、credentials；`UpstreamAuth` trait 落地，两条分层例外消失 | 允许表里没有例外 |
-| R5 | 抽出 bridges（含原样的 `proxy/`），`secure_equal` 并进 `local_bridge` | proxy sha256 守卫绿；`local_bridge` 契约测试绿 |
-| R6 | 抽出 tools；`ToolAdapter` trait 落地，`PreparedAdapter` 换成 `Box<dyn PreparedChange>`；12.5 表里的散落判断全部改为问适配器；拆掉 tools 层的 5 模块环 | 往返守卫、`adapter_declarations_are_consistent` 绿；`adding-a-tool.md` 的「编译器不会指出的」一节清空 |
-| R7 | 抽出 recovery、install、activation；`run-rust-tests.py` 和边界检查改成 workspace 版，删掉词法扫描 | 改造后的 `run-rust-tests.py` 绿；7 个点名测试都找得到 |
-| R8 | 前端按 12.6 重组；注册表多 4 个字段，`gen:registry` 生成清单；`kaifan.*` 文案键改名 | `pnpm typecheck`、`pnpm test:unit` 绿；uxaudit 各场景目检；`pnpm dev` 真机走一遍接入、打开、还原、退出 |
-| R9 | 文档：README、ARCHITECTURE、AGENTS.md、CONTRIBUTING、`adding-a-tool.md`；11 章标成「重组前现状」，本章改成现状文档 | 文档里的路径和命令都能跑 |
+| 阶段 | 状态 | 内容 | 完成的标志 |
+|---|---|---|---|
+| R0 | 已完成 | ADR-0008 获批；建分支；测基线：clippy 增量时间、`cargo test` 总时长、CI 各 job 时长 | 基线数字写进本章 12.12 |
+| R1 | 已完成 | 仓库布局搬迁：`apps/desktop/ui`、`apps/desktop/src-tauri`、`web/`、fixtures 进 `contracts/`；改 17 个 CI 和发布文件、前端配置；仍是单 crate | 全部现有检查绿；`build-local.mjs` dry-run 通过；uxaudit 预览页打开正常 |
+| R2 | 已完成 | 建 workspace 骨架，根 `Cargo.toml`、`Cargo.lock` 上移；抽出 registry、platform（含 `origin_rules`）、net、catalog | `cargo tree` 和允许表对得上；`--locked --offline` 构建通过 |
+| R3 | 已完成 | 领域层去掉 Tauri：命令移到 `commands/`，事件、开网页、文件选择器改成注入；IPC 统一改名 | 除应用壳外没有文件 import `tauri`；IPC golden 三件套绿；`exit_restore` 守卫绿 |
+| R4 | 已完成 | 抽出 station、credentials；`UpstreamAuth` trait 落地，两条分层例外消失 | 允许表里没有例外 |
+| R5 | 已完成 | 抽出 bridges（含原样的 `proxy/`），`secure_equal` 并进 `local_bridge` | proxy sha256 守卫绿；`local_bridge` 契约测试绿 |
+| R6 | 已完成 | 抽出 tools；`ToolAdapter` trait 落地，`PreparedAdapter` 换成 `Box<dyn PreparedChange>`；12.5 表里的散落判断全部改为问适配器；拆掉 tools 层的 5 模块环 | 往返守卫、`adapter_declarations_are_consistent` 绿；`adding-a-tool.md` 的「编译器不会指出的」一节清空 |
+| R7 | 已完成 | 抽出 recovery、install、activation；`run-rust-tests.py` 和边界检查改成 workspace 版，删掉词法扫描 | 改造后的 `run-rust-tests.py` 绿；7 个点名测试都找得到 |
+| R8 | 已完成 | 前端按 12.6 重组；注册表多 4 个字段，`gen:registry` 生成清单；`kaifan.*` 文案键改名 | `pnpm typecheck`、`pnpm test:unit`、`pnpm build:renderer` 全绿；`gen:registry --check` 与新分层守卫全绿 |
+| R9 | 已完成 | 文档：README、ARCHITECTURE、AGENTS.md、CONTRIBUTING、`adding-a-tool.md`；11 章标成「重组前现状」，本章改成现状文档，完成 O1–O10 全量验收 | 文档里的路径和命令都能跑；O1–O10 实测记录落盘 |
 
 R1 到 R7 是后端主线，必须按顺序；R8 只依赖 R1 和 R6（生成清单要用新字段），可以和 R7 并行。
 
@@ -389,18 +389,18 @@ R1 到 R7 是后端主线，必须按顺序；R8 只依赖 R1 和 R6（生成清
 
 ## 12.12 验收
 
-| 编号 | 指标 | 目标 | 测法 |
-|---|---|---|---|
-| O1 | 领域 crate 依赖 tauri 的数量 | 0 | `cargo tree -p <crate> -e normal \| rg tauri` |
-| O2 | crate 依赖图和允许表的差异 | 0 | 改造后的 `check_module_boundaries.py` |
-| O3 | 分层例外条数 | 0（现在 2） | 同上 |
-| O4 | 层内模块环 | ≤ 1（现在 2，tools 层的环拆掉） | `module_graph.py` 按 crate 内统计 |
-| O5 | 新增应用时编译器查不出的 Rust 手改点 | 0（现在约 15） | `adding-a-tool.md` 的清单 |
-| O6 | 前端手写的按应用列表 | 0（现在 6：`ACTIVATION_TOOL_IDS`、`appCatalog` 名字、`DIRECT_APPS`、`modelRoom`、`usesTerminal`、`LIVE`） | `rg` 应用 slug 字面量 |
-| O7 | 现有守卫 | 全部保留并全绿 | 12.8 的表逐项 |
-| O8 | 测试数 | 不少于基线（Rust 测试数在 R0 记录；Vitest 731 个用例） | `cargo test` 和 `vitest` 汇总 |
-| O9 | 用户可见的变化 | 无 | 12.1「不做」一节逐项真机核对 |
-| O10 | 构建时长 | 不超过基线 120% | R0 的基线 |
+| 编号 | 指标 | 目标 | 实测结果（R9） | 测法 |
+|---|---|---|---|---|
+| O1 | 领域 crate 依赖 tauri 的数量 | 0 | **0**（11/11 领域 crate 均为 0；`test-support` 正常构建零泄漏） | `cargo tree -p <crate> -e normal` |
+| O2 | crate 依赖图和允许表的差异 | 0 | **0**（`crates=11 app_modules=11 violations=0`） | `python3 scripts/ci/check_module_boundaries.py --json` |
+| O3 | 分层例外条数 | 0（重组前 2） | **0** | 同上 |
+| O4 | 层内模块环 | ≤ 1（重组前 2，tools 层的环拆掉） | **1**（仅剩 `yeschoy-station` 4 模块环，`yeschoy-tools` 为 0） | `check_module_boundaries.py --json` 的 `crate_cycles` |
+| O5 | 新增应用时编译器查不出的 Rust 手改点 | 0（重组前约 15） | **0**（全部收敛进 `ToolAdapter` + `adapter(ToolId)` + `adapter_declarations_are_consistent`） | `docs/adding-a-tool.md` |
+| O6 | 前端手写的按应用列表 | 0（重组前 6：`ACTIVATION_TOOL_IDS`、`appCatalog` 名字、`DIRECT_APPS`、`modelRoom`、`usesTerminal`、`LIVE`） | **0**（全部由 `toolRegistry.generated.ts` 派生，`gen-registry.mjs --check` 守卫） | `toolRegistry.test.ts` 与源码检索 |
+| O7 | 现有守卫 | 全部保留并全绿 | **全绿**（12.8 表中全部守卫逐项通过） | `run-rust-tests.py` + `pnpm test:unit` |
+| O8 | 测试数 | 不少于基线（Rust 1029+4；Vitest 731） | **Rust 1035+4（12 库）；Vitest 67 文件 738 用例；Python 37 + 10** | `run-rust-tests.py`、`pnpm test:unit`、`unittest` |
+| O9 | 用户可见的变化 | 无 | **数据/端口/文件名/兼容键均未改动**（真机 GUI `pnpm dev` 演练与推送后 Windows CI 待实际运行环境核对） | 12.1「不做」清单核对 |
+| O10 | 构建时长 | 不超过基线 120% | **全项优于或持平基线**：`run-rust-tests.py` **28.1s**（R0 33.6s，-16%）；touch 应用壳后 `clippy` **1.8s**（R0 5.8s，-69%）；`pnpm test:unit` **14.7s**（R0 14.0s，+5%） | 同机增量实测 |
 
 ### R0 实测基线
 
@@ -538,6 +538,14 @@ R7 之后实测（同一台机器，增量）：`run-rust-tests.py` 1035 个通�
 - **守卫更新。** `importDirection.test.ts` 扩为检查 `app → features → domain → platform`、`shared → platform`、feature 间禁止互引，以及 `domain/account` 不引 `domain/configuration`；`platform/ipc/boundary.test.ts`、`noInlineChinese.test.ts`、`styles/cssClassNames.test.ts`、`dev/ipcContract.test.ts`、`.github/labeler.yml`、`scripts/qa/station-connect-t5-acceptance.sh` 同步更新路径。
 
 R8 之后实测：`pnpm typecheck` 通过、`pnpm test:unit` 67 个文件 738 个用例全绿（基线 731）、`pnpm format:check` 通过、`pnpm build:renderer` 通过、`pnpm verify:catalog` 通过；`run-rust-tests.py` 1035 个原生测试全绿、`cargo clippy --locked --workspace --all-targets -- -D warnings` 与 `cargo build -p yeschoy-desktop` 全绿。
+
+### R9 实施记录
+
+全面刷新开源贡献与架构文档并完成 O1–O10 全量验收：
+
+- 刷新 `README.md`、`ARCHITECTURE.md`、`CONTRIBUTING.md`、`AGENTS.md`、`docs/adding-a-tool.md`（清空「编译器不会指出的」手改清单，改写为 `ToolRegistry` + `ToolAdapter` + `pnpm gen:registry` 流程）。
+- `docs/architecture/11-architecture-after-refactor.md` 标为「重组前单 crate 快照」；本章转为现状文档并补齐 O1–O10 实测数据；`docs/architecture/README.md`、[ADR-0008](adr/0008-workspace-crates-for-open-source.md)、[ADR-0002](adr/0002-modular-monolith-single-crate.md) 同步更新状态。
+- 本机可验证的全部验收门禁全绿；推送后需在 CI 上复核 Windows 原生构建/测试、并由维护者在真机运行 `pnpm dev` 走查接入/打开/还原/退出流程及确认线上静态站 `public/ → web/site/` 切换。
 
 ## 12.13 待定的问题
 

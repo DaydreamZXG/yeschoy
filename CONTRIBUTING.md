@@ -52,9 +52,11 @@ Run them from the repository root; some tests read files relative to it.
 | `pnpm typecheck` | TypeScript type checking |
 | `pnpm test:unit` | Run unit tests |
 | `pnpm exec vitest run <file>` | Run one test file |
-| `pnpm format` | Format code under `src/` (Prettier) |
-| `pnpm format:check` | Check formatting of code under `src/` |
+| `pnpm format` | Format code under `apps/desktop/ui/` (Prettier) |
+| `pnpm format:check` | Check formatting of code under `apps/desktop/ui/` |
 | `pnpm build:renderer` | Build the renderer into `dist/` (the Rust build needs it) |
+| `pnpm gen:registry` | Regenerate `apps/desktop/ui/domain/configuration/toolRegistry.generated.ts` from `contracts/tool-registry.golden.json` |
+| `pnpm verify:catalog` | Validate `contracts/model-catalog.json` |
 
 For Rust backend (run `pnpm build:renderer` once first):
 
@@ -62,14 +64,14 @@ For Rust backend (run `pnpm build:renderer` once first):
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py      # the same test run as CI
-cargo test -p yeschoy-desktop --lib <filter> # one module while iterating
+cargo test -p <crate> --lib <filter>      # one crate/module while iterating (e.g. yeschoy-tools, yeschoy-desktop)
 ```
 
 ## Code Style
 
-- **Frontend**: Prettier with default settings, strict TypeScript (`pnpm typecheck`). The project has no ESLint.
-- **Backend**: `cargo fmt` for formatting, `cargo clippy` with `-D warnings` for linting.
-- **Tauri commands**: command names follow `<domain>_<object>_<action>` (for example `account_authorization_begin`), with no `_v1`/`_v2` suffix; the payload's `schemaVersion` carries the wire version. Commands live in `apps/desktop/src-tauri/src/commands/` and only fetch Tauri state, call the domain function and return its result; domain modules never use `tauri::`. Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`apps/desktop/src-tauri/src/commands/mod.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `src/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
+- **Frontend**: Prettier with default settings, strict TypeScript (`pnpm typecheck`). The project has no ESLint. Respect the layer direction `app → features → domain → platform` (`shared → platform`, no cross-feature imports), guarded by `apps/desktop/ui/importDirection.test.ts`.
+- **Backend**: `cargo fmt` for formatting, `cargo clippy` with `-D warnings` for linting. Domain crates under `crates/yeschoy-*` must never depend on `tauri`.
+- **Tauri commands**: command names follow `<domain>_<object>_<action>` (for example `account_authorization_begin`), with no `_v1`/`_v2` suffix; the payload's `schemaVersion` carries the wire version. Commands live in `apps/desktop/src-tauri/src/commands/` and only fetch Tauri state, call the domain function and return its result; domain crates never use `tauri::`. Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`apps/desktop/src-tauri/src/commands/mod.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `apps/desktop/ui/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
 
 Run all checks before submitting:
 
@@ -93,7 +95,7 @@ python3 scripts/ci/run-rust-tests.py
 
 - [ ] `pnpm typecheck` and `pnpm test:unit` pass
 - [ ] `pnpm format:check` passes
-- [ ] `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `python3 scripts/ci/run-rust-tests.py` pass (if Rust code changed)
+- [ ] `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `python3 scripts/ci/run-rust-tests.py` pass (if Rust code changed)
 - [ ] Updated both `zh.json` and `en.json` if user-facing text changed
 
 ### Commit Convention
@@ -124,11 +126,11 @@ By submitting a PR, you agree to the following:
 
 ## Internationalization (i18n)
 
-Locale files live under `src/i18n/locales/`. There are two languages: `zh` (the default) and `en`. When modifying user-facing text:
+Locale files live under `apps/desktop/ui/platform/i18n/locales/`. There are two languages: `zh` (the default) and `en`. Screen text lives under the `screens.*` namespace. When modifying user-facing text:
 
-1. Update both `src/i18n/locales/zh.json` and `src/i18n/locales/en.json`. `src/i18n/i18n.test.ts` requires the same keys and matching `{{placeholders}}` in both files, and no Chinese in `en.json`.
+1. Update both `apps/desktop/ui/platform/i18n/locales/zh.json` and `apps/desktop/ui/platform/i18n/locales/en.json`. `apps/desktop/ui/platform/i18n/i18n.test.ts` requires the same keys and matching `{{placeholders}}` in both files, and no Chinese in `en.json`.
 2. Use `t("…")` from `useTranslation()` for all UI text.
-3. Never hardcode user-facing strings. `src/i18n/noInlineChinese.test.ts` rejects Chinese text in non-test source files under `src/` (comments are fine).
+3. Never hardcode user-facing strings. `apps/desktop/ui/platform/i18n/noInlineChinese.test.ts` rejects Chinese text in non-test source files under `apps/desktop/ui/` (comments are fine).
 
 ## Questions?
 
@@ -190,9 +192,11 @@ pnpm dev
 | `pnpm typecheck` | TypeScript 类型检查 |
 | `pnpm test:unit` | 运行单元测试 |
 | `pnpm exec vitest run <文件>` | 只跑一个测试文件 |
-| `pnpm format` | 格式化 `src/` 下的代码（Prettier） |
-| `pnpm format:check` | 检查 `src/` 下的代码格式 |
+| `pnpm format` | 格式化 `apps/desktop/ui/` 下的代码（Prettier） |
+| `pnpm format:check` | 检查 `apps/desktop/ui/` 下的代码格式 |
 | `pnpm build:renderer` | 把界面构建到 `dist/`（Rust 编译需要它） |
+| `pnpm gen:registry` | 从 `contracts/tool-registry.golden.json` 重新生成前端应用注册表 |
+| `pnpm verify:catalog` | 校验 `contracts/model-catalog.json` |
 
 Rust 后端命令（先跑一次 `pnpm build:renderer`）：
 
@@ -200,14 +204,14 @@ Rust 后端命令（先跑一次 `pnpm build:renderer`）：
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py      # 和 CI 一样的跑法
-cargo test -p yeschoy-desktop --lib <过滤词>  # 开发时只跑一个模块
+cargo test -p <crate> --lib <过滤词>      # 开发时只跑单个 crate/模块（如 yeschoy-tools、yeschoy-desktop）
 ```
 
 ## 代码规范
 
-- **前端**：Prettier 默认配置格式化，严格 TypeScript（`pnpm typecheck`）。项目没有 ESLint。
-- **后端**：`cargo fmt` 格式化，`cargo clippy` 以 `-D warnings` 检查。
-- **Tauri 命令**：命令名一律 `<领域>_<对象>_<动作>`（如 `account_authorization_begin`），不带 `_v1`、`_v2` 后缀，线上格式的版本由载荷里的 `schemaVersion` 承担。命令都在 `apps/desktop/src-tauri/src/commands/`，只取 Tauri state、调领域函数、原样返回；领域模块不写 `tauri::`。请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`apps/desktop/src-tauri/src/commands/mod.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `src/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
+- **前端**：Prettier 默认配置格式化，严格 TypeScript（`pnpm typecheck`）。项目没有 ESLint。遵守 `app → features → domain → platform`（`shared → platform`、feature 间不互引）的依赖方向，由 `apps/desktop/ui/importDirection.test.ts` 守卫。
+- **后端**：`cargo fmt` 格式化，`cargo clippy` 以 `-D warnings` 检查。`crates/yeschoy-*` 下的领域 crate 不许依赖 `tauri`。
+- **Tauri 命令**：命令名一律 `<领域>_<对象>_<动作>`（如 `account_authorization_begin`），不带 `_v1`、`_v2` 后缀，线上格式的版本由载荷里的 `schemaVersion` 承担。命令都在 `apps/desktop/src-tauri/src/commands/`，只取 Tauri state、调领域函数、原样返回；领域 crate 不写 `tauri::`。请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`apps/desktop/src-tauri/src/commands/mod.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `apps/desktop/ui/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
 
 提交前运行所有检查：
 
@@ -231,7 +235,7 @@ python3 scripts/ci/run-rust-tests.py
 
 - [ ] `pnpm typecheck` 和 `pnpm test:unit` 通过
 - [ ] `pnpm format:check` 通过
-- [ ] `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 和 `python3 scripts/ci/run-rust-tests.py` 通过（如修改了 Rust 代码）
+- [ ] `cargo fmt --all --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings` 和 `python3 scripts/ci/run-rust-tests.py` 通过（如修改了 Rust 代码）
 - [ ] 如修改了用户可见文本，已同时更新 `zh.json` 和 `en.json`
 
 ### 提交信息规范
@@ -262,11 +266,11 @@ chore(deps): update dependencies
 
 ## 国际化（i18n）
 
-语言文件在 `src/i18n/locales/`，只有两种语言：`zh`（默认）和 `en`。修改用户可见文本时：
+语言文件在 `apps/desktop/ui/platform/i18n/locales/`，只有两种语言：`zh`（默认）和 `en`，各屏文案位于 `screens.*` 命名空间。修改用户可见文本时：
 
-1. 同时更新 `src/i18n/locales/zh.json` 和 `src/i18n/locales/en.json`。`src/i18n/i18n.test.ts` 要求两边的键和 `{{占位符}}` 一一对应，并且 `en.json` 里不能有中文。
+1. 同时更新 `apps/desktop/ui/platform/i18n/locales/zh.json` 和 `apps/desktop/ui/platform/i18n/locales/en.json`。`apps/desktop/ui/platform/i18n/i18n.test.ts` 要求两边的键和 `{{占位符}}` 一一对应，并且 `en.json` 里不能有中文。
 2. 所有界面文字都用 `useTranslation()` 的 `t("…")`。
-3. 不要硬编码用户可见的字符串。`src/i18n/noInlineChinese.test.ts` 不允许 `src/` 下的非测试源码出现中文（注释里可以写）。
+3. 不要硬编码用户可见的字符串。`apps/desktop/ui/platform/i18n/noInlineChinese.test.ts` 不允许 `apps/desktop/ui/` 下的非测试源码出现中文（注释里可以写）。
 
 ## 有疑问？
 

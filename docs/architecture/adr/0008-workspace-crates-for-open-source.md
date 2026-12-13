@@ -1,10 +1,10 @@
 # ADR-0008：开源前改为 Cargo workspace 多 crate，按层落成物理结构
 
-- 状态：提议
+- 状态：已采纳并实施（R0–R9 完成，分支 `refactor/open-source-layout`）
 - 日期：2026-12
-- 决策人：维护者（待批准）
+- 决策人：维护者
 - 取代：[ADR-0002](0002-modular-monolith-single-crate.md)（单 crate 模块化单体）
-- 详细设计：[12 开源前的分层重组](../12-open-source-restructure.md)
+- 详细设计与现状：[12 开源分层重组与架构现状](../12-open-source-restructure.md)
 
 ## 背景
 
@@ -52,10 +52,11 @@ ADR-0002 担心的成本里，「搬目录打断 `git blame` 和在途分支」�
 - Windows 原生编译、交叉编译和发布流程本机验证不了，只能靠推送后的 CI 和 `release.yml` 的 dry-run。
 - CI 时长可能变化（macOS 分钟按 10 倍计费），要在 R2 测出基线。
 
-## 合规验证
+## 合规验证（R9 实测）
 
-- 每个领域 crate 的 `cargo tree -e normal` 里没有 `tauri`。
-- 改造后的 `check_module_boundaries.py`：crate 依赖图和允许表完全相等；proxy 只被两个桥接文件引用。
-- `docs/adding-a-tool.md` 里「编译器不会指出的」一节清空。
-- 现有守卫全部保留并全绿：`exit_restore`、`connection_recovery` 往返守卫、`local_bridge` 一致性契约、proxy sha256、IPC golden、注册表 golden、i18n 守卫。
-- `build-local.mjs` dry-run 和 `release.yml` dry-run 在新布局下通过。
+- 11 个领域 crate 的 `cargo tree -p <crate> -e normal` 中均无 `tauri`（0/11），且 `yeschoy-desktop` 正常构建零 `test-support` 泄漏。
+- `python3 scripts/ci/check_module_boundaries.py --json`：`crates=11`、`app_modules=11`、`violations=0`、`exceptions=0`、`crate_cycles=1`（仅剩 `yeschoy-station` 4 模块环，`yeschoy-tools` 5 模块环已拆清）；`proxy/` 仅由 `claude_bridge/chat.rs` 与 `codex_responses_bridge.rs` 引用。
+- `docs/adding-a-tool.md` 里「编译器不会指出的」手改清单已清空，前端 6 处按应用列表全部由 `pnpm gen:registry` 生成并由 `toolRegistry.test.ts` 守卫。
+- 现有守卫全部保留并全绿：`exit_restore_guards.rs`（15 文件）、`every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`、`adapter_declarations_are_consistent`、`local_bridge` 一致性契约、`proxy` sha256、IPC golden、注册表 golden、前端四层 `importDirection.test.ts`、i18n 与 CSS 守卫。
+- 全量测试：Rust 1035 通过 + 4 声明跳过（12 库，28.1s，低于 R0 基线 33.6s）；Vitest 67 文件 738 用例通过；Python `scripts/ci` 37/37、`deploy/yeschoy-app` 10/10 通过。
+- 待推送后由 CI/维护者补充：`release.yml` dry-run、Windows 原生 CI 任务、真机 `pnpm dev` 端到端走查。

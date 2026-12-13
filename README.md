@@ -85,11 +85,15 @@ cargo test --workspace --lib   # Rust 测试（CI 的跑法：python3 scripts/ci
 
 目录大致如下：
 
-- `src/`：界面（React + TypeScript），文案在 `src/i18n/locales/`
-- `crates/yeschoy-tools/src/tool_adapters/`：每个应用一份适配器，负责生成、写入、读回和撤销配置
-- `apps/desktop/src-tauri/src/connection_recovery.rs`：原配置的加密保存与恢复
-- `crates/yeschoy-tools/src/*_discovery*.rs`：在本机查找已安装的应用
-- `crates/yeschoy-bridges/src/proxy/`：Responses / Claude ↔ Chat 协议转换，原样拷贝自 CC Switch，不要改
+- `apps/desktop/ui/`：界面（React + TypeScript），按 `app/`、`features/`、`domain/`、`platform/`、`shared/`、`styles/` 分层，文案在 `apps/desktop/ui/platform/i18n/locales/`
+- `apps/desktop/src-tauri/`：Tauri 应用壳与全部 IPC 命令（`commands/`）
+- `crates/`：11 个不依赖 Tauri 的 Rust 领域 crate，其中包括：
+  - `crates/yeschoy-registry/`：13 个接入应用的唯一注册表
+  - `crates/yeschoy-tools/src/tool_adapters/`：基于 `ToolAdapter` trait 的应用适配器与本机检测
+  - `crates/yeschoy-recovery/`：原配置的加密保存、三方合并还原与启动跟随
+  - `crates/yeschoy-bridges/src/proxy/`：Responses / Claude ↔ Chat 协议转换，原样拷贝自 CC Switch，不要改
+- `contracts/`：跨语言契约（IPC 命令清单、应用注册表快照、内置型号目录 `model-catalog.json`、型号查找向量）
+- `web/`：yeschoy.app 静态站（`web/site/`）与站点嵌入脚本（`web/connect/`、`web/download/`）
 
 代码地图见 [ARCHITECTURE.md](ARCHITECTURE.md)，提交流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -149,7 +153,7 @@ See [`docs/download-page.md`](docs/download-page.md) for hosting notes. In-app u
 
 ### Build
 
-`pnpm install && pnpm dev`. Tests: `pnpm test:unit`; for Rust, run `pnpm build:renderer` once, then `cargo test --lib` in `apps/desktop/src-tauri`. Code map: [ARCHITECTURE.md](ARCHITECTURE.md). Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md).
+`pnpm install && pnpm dev`. Tests: `pnpm test:unit`; for Rust, run `pnpm build:renderer` once, then `cargo test --workspace --lib` (or `python3 scripts/ci/run-rust-tests.py`, the exact CI run) from the repo root. Code map: [ARCHITECTURE.md](ARCHITECTURE.md). Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Community docs: [station owner guide](docs/station-owners.md), [SUPPORT.md](./SUPPORT.md), [PRIVACY.md](./PRIVACY.md), [SECURITY.md](./SECURITY.md), [`docs/OPEN_SOURCE.md`](docs/OPEN_SOURCE.md).
 

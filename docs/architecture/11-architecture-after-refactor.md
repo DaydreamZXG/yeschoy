@@ -1,8 +1,9 @@
-# 11 重构后的架构现状
+# 11 重构后的架构现状（重组前单 crate 快照）
 
-> 状态：**现状文档**，不是提案。代码基线是本地 `main@22b5324`，这一章和它之后的文档提交没有改过任何 Rust 或前端代码。重构前的 `origin/main` 是 `cb453d2`；它之上有作者的功能提交 `581f7fa` 和 42 个重构的提交，都在本地，没推送。
-> [01](01-current-architecture.md)、[02](02-core-flows-and-dependencies.md) 写的是重构前的样子。03、05、09 和 ADR-0002 引用它们的基线数字，所以那两章不覆盖。两边不一致时以本章为准；本章和代码不一致时以代码为准，并顺手改本章。
-> 数字来自 `python3 docs/architecture/tools/module_graph.py`、`python3 scripts/ci/check_module_boundaries.py` 和 `git ls-files`。行号会漂移，找代码请搜符号名。
+> 状态：**重组前现状（历史基线）**。开源分层重组（R0–R9，workspace 多 crate、领域去掉 Tauri、`ToolAdapter` trait、前端分层）已完成，**当前架构现状请直接读 [12 开源分层重组与架构现状](12-open-source-restructure.md)**。
+> 本章记录的是单 crate 阶段（本地 `main@22b5324`）的完整细节：启动顺序、数据目录、安全不变量与行为细节大多仍然适用，文件路径按 12 章的 crate/前端对照表映射。
+> [01](01-current-architecture.md)、[02](02-core-flows-and-dependencies.md) 写的是第一轮重构前的样子。03、05、09 和 ADR-0002 引用它们的基线数字，所以那两章不覆盖。
+> 数字来自当时实测的 `module_graph.py`、`scripts/ci/check_module_boundaries.py` 和 `git ls-files`。行号会漂移，找代码请搜符号名。
 > 每条结论都读过源码或跑过命令。没验证的集中写在 [11.15](#1115-没有验证的部分)。
 
 ## 11.1 一页总览
