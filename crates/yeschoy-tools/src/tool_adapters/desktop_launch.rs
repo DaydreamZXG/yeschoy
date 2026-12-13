@@ -11,12 +11,14 @@ use crate::desktop_app_discovery_core::{DesktopLaunchTarget, WindowsPackageAppli
 use super::AdapterFailure;
 
 pub(crate) fn launch(app_id: &str, path: &Path) -> Result<(), AdapterFailure> {
-    let target = crate::desktop_app_discovery::resolve_launch_target(app_id, path)
+    let spec = super::desktop_spec(app_id)
+        .ok_or_else(|| launch_error("resolve", "desktop_launch_target_changed", None))?;
+    let target = crate::desktop_app_discovery::resolve_launch_target_for(spec, path)
         .ok_or_else(|| launch_error("resolve", "desktop_launch_target_changed", None))?;
     dispatch(
         &target,
         &mut NativeLauncher {
-            loopback_no_proxy: app_id == "codex_desktop",
+            loopback_no_proxy: spec.loopback_no_proxy,
         },
     )
 }
@@ -259,7 +261,7 @@ mod tests {
     #[test]
     fn package_dispatch_never_spawns_its_executable_or_guesses_application_id() {
         let app = WindowsPackageApplication::from_installed_package(
-            "codex_desktop",
+            &super::super::codex_desktop::DESKTOP,
             "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0",
             "OpenAI.Codex_2p2nqsd0c76g0",
             "OpenAI.Codex_2p2nqsd0c76g0!CodexDesktop",
@@ -285,7 +287,7 @@ mod tests {
     #[test]
     fn dispatch_failure_is_preserved_without_executable_fallback() {
         let app = WindowsPackageApplication::from_installed_package(
-            "claude_desktop",
+            &super::super::claude_desktop::DESKTOP,
             "Claude_1.2.3.4_x64__123456789abcd",
             "Claude_123456789abcd",
             "Claude_123456789abcd!Claude",

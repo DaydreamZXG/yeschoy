@@ -34,8 +34,6 @@ pub const PROVIDER_ID: &str = "yeschoy";
 const ALLOW_ENTRY: &str = "yeschoy/*";
 
 /// OpenClaw 用来决定配置文件在哪的四个变量，先后顺序见 `config_path_from`。
-/// 测试拿它核对：登录 shell 的探测有没有把这四个都问到。
-#[cfg(test)]
 pub(crate) const PATH_VARIABLES: [&str; 4] = [
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_STATE_DIR",
@@ -704,6 +702,96 @@ impl super::recovery::ToolRecovery for Recovery {
             }
         }
         Ok(LegacyOutcome::Edited)
+    }
+}
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+static RUNTIME: super::GlobalBridgeRuntime = super::GlobalBridgeRuntime {
+    port: 15735,
+    needs_shell: true,
+    bridge: crate::openclaw_bridge::global,
+    resume: || Box::pin(resume_if_configured()),
+};
+
+static INSTALL_GUIDE: super::InstallGuide =
+    super::InstallGuide::hub("https://docs.openclaw.ai/install");
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::Openclaw
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let models = input.credential.model_ids();
+        // OpenClaw 和 OpenCode 一样能在自己的界面里换型号：整份名单都写进去。
+        prepare_catalog(
+            input.home,
+            &input.credential.model_id,
+            &models,
+            input.credential.local_gateway_token.as_deref(),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn prepare_legacy(
+        &self,
+        home: &Path,
+        credential: &crate::tool_credentials::ToolCredential,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare_catalog(
+            home,
+            &credential.model_id,
+            std::slice::from_ref(&credential.model_id),
+            credential.local_gateway_token.as_deref(),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&RUNTIME)
+    }
+
+    /// 终端界面默认连 Gateway，Gateway 没开就发不出消息；`--local` 不用 Gateway，
+    /// 但 Gateway 开着时会拒绝并让人去掉 `--local`（2026.11.6 两种情况都实测过）。
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::Terminal(super::terminal_launch::TerminalHandoff {
+            attempts: &[&["tui", "--local"], &["tui"]],
+            loopback_no_proxy: false,
+        })
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &PATH_VARIABLES
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
     }
 }
 

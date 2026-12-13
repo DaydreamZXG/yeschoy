@@ -784,7 +784,7 @@ pub(crate) const CLI_EXECUTABLE: &str = "codex";
 /// 这条安装是不是命令行版（决定打开方式：终端，而不是退出重开桌面应用）。
 pub fn is_cli_installation(path: &Path) -> bool {
     path_looks_like_cli(path)
-        && !crate::desktop_app_discovery::activation_candidates("codex_desktop")
+        && !crate::desktop_app_discovery::activation_candidates_for(&DESKTOP)
             .iter()
             .any(|candidate| candidate.path == path)
 }
@@ -823,6 +823,46 @@ fn points_at_relay_directly(file: &FileChange) -> bool {
     )
 }
 
+/// `config.toml` 里每家供应商的 `auth.command`，只改参数是我们的那几条。
+fn follow_helper(
+    path: &Path,
+    bytes: &[u8],
+    current: &Path,
+    _quote: fn(&str) -> String,
+) -> Option<Vec<u8>> {
+    if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut document: DocumentMut = text.parse().ok()?;
+    let providers = document.get_mut("model_providers")?.as_table_like_mut()?;
+    let mut changed = false;
+    for (_, provider) in providers.iter_mut() {
+        let Some(auth) = provider.get_mut("auth") else {
+            continue;
+        };
+        let ours = auth
+            .get("args")
+            .and_then(Item::as_array)
+            .is_some_and(|args| {
+                args.iter().map(|arg| arg.as_str()).collect::<Vec<_>>()
+                    == [
+                        Some("credential-helper"),
+                        Some(crate::tool_registry::ToolId::CodexDesktop.slug()),
+                    ]
+            });
+        let Some(old) = auth.get("command").and_then(Item::as_str) else {
+            continue;
+        };
+        if !ours || !crate::legacy::should_follow(Path::new(old), current) {
+            continue;
+        }
+        auth["command"] = value(current.to_str()?);
+        changed = true;
+    }
+    changed.then(|| document.to_string().into_bytes())
+}
+
 /// 还原引擎向 Codex 要的东西（见 `recovery`）。
 pub(crate) struct Recovery;
 
@@ -831,45 +871,8 @@ impl super::recovery::ToolRecovery for Recovery {
         refreshed_catalog(path, bytes)
     }
 
-    /// `config.toml` 里每家供应商的 `auth.command`，只改参数是我们的那几条。
-    fn followed(
-        &self,
-        path: &Path,
-        bytes: &[u8],
-        current: &Path,
-        _quote: fn(&str) -> String,
-    ) -> Option<Vec<u8>> {
-        if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
-            return None;
-        }
-        let text = std::str::from_utf8(bytes).ok()?;
-        let mut document: DocumentMut = text.parse().ok()?;
-        let providers = document.get_mut("model_providers")?.as_table_like_mut()?;
-        let mut changed = false;
-        for (_, provider) in providers.iter_mut() {
-            let Some(auth) = provider.get_mut("auth") else {
-                continue;
-            };
-            let ours = auth
-                .get("args")
-                .and_then(Item::as_array)
-                .is_some_and(|args| {
-                    args.iter().map(|arg| arg.as_str()).collect::<Vec<_>>()
-                        == [
-                            Some("credential-helper"),
-                            Some(crate::tool_registry::ToolId::CodexDesktop.slug()),
-                        ]
-                });
-            let Some(old) = auth.get("command").and_then(Item::as_str) else {
-                continue;
-            };
-            if !ours || !crate::legacy::should_follow(Path::new(old), current) {
-                continue;
-            }
-            auth["command"] = value(current.to_str()?);
-            changed = true;
-        }
-        changed.then(|| document.to_string().into_bytes())
+    fn follower(&self) -> Option<super::recovery::FollowedFn> {
+        Some(follow_helper)
     }
 
     fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
@@ -908,6 +911,244 @@ impl super::recovery::ToolRecovery for Recovery {
 
     fn keeps_rollback_checkpoint(&self) -> bool {
         true
+    }
+}
+
+pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
+    crate::desktop_app_discovery_core::DesktopSpec {
+        tool: crate::tool_registry::ToolId::CodexDesktop,
+        primary_v1: true,
+        requires_reload: true,
+        loopback_no_proxy: true,
+        macos_app_names: &["ChatGPT.app", "Codex.app"],
+        windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
+            executables: &["codex.exe", "chatgpt.exe"],
+            picker_filter: "Codex.exe;ChatGPT.exe",
+            app_paths_names: &["Codex.exe", "ChatGPT.exe"],
+            relative_executables: &[
+                "Codex.exe",
+                "ChatGPT.exe",
+                "app\\Codex.exe",
+                "app\\ChatGPT.exe",
+                "OpenAI\\Codex\\Codex.exe",
+                "OpenAI\\ChatGPT\\ChatGPT.exe",
+                "VFS\\ProgramFilesX64\\OpenAI\\ChatGPT\\ChatGPT.exe",
+            ],
+            local_app_data_paths: &[
+                "Programs\\Codex\\Codex.exe",
+                "Programs\\OpenAI\\Codex\\Codex.exe",
+                "Codex\\Codex.exe",
+                "Programs\\ChatGPT\\ChatGPT.exe",
+                "Programs\\OpenAI\\ChatGPT.exe",
+                "Programs\\OpenAI\\ChatGPT\\ChatGPT.exe",
+                "ChatGPT\\ChatGPT.exe",
+            ],
+            program_files_paths: &[
+                "Codex\\Codex.exe",
+                "OpenAI\\Codex\\Codex.exe",
+                "ChatGPT\\ChatGPT.exe",
+                "OpenAI\\ChatGPT\\ChatGPT.exe",
+            ],
+            protocol_schemes: &["codex", "chatgpt"],
+            package_names: &[
+                "codex",
+                "chatgpt",
+                "openai.codex",
+                "openaicodex",
+                "openai.chatgpt",
+                "openaichatgpt",
+            ],
+            matches_file_identity: |product, company, _| {
+                matches!(
+                    product,
+                    "codex" | "codexdesktop" | "chatgpt" | "chatgptdesktop"
+                ) && matches!(company, "openai" | "openaillc" | "openaiopcollc")
+            },
+            matches_registered_name: |name, compact_publisher, _| {
+                name == "codex"
+                    || name == "codexdesktop"
+                    || ((name == "chatgpt" || name == "chatgptdesktop")
+                        && (compact_publisher.is_empty() || compact_publisher.contains("openai")))
+            },
+        },
+        linux: None,
+    };
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn codex_provider_id(&self) -> Option<&str> {
+        Some(self.provider_id())
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+struct Runtime;
+
+impl super::LocalRuntime for Runtime {
+    fn port(&self) -> Option<u16> {
+        Some(15731)
+    }
+
+    fn needs_shell_environment(&self) -> bool {
+        true
+    }
+
+    fn needed_for(&self, credential: &crate::tool_credentials::ToolCredential) -> bool {
+        credential.has_model_set() || credential.codex_transport.as_deref() == Some("chat_bridge")
+    }
+
+    fn start<'a>(
+        &'a self,
+        credential: &'a crate::tool_credentials::ToolCredential,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let credential = credential.clone();
+        let state = handles.codex.clone();
+        Box::pin(async move { state.start(credential).await.map(|_| ()) })
+    }
+
+    fn stop<'a>(&'a self, handles: super::RuntimeHandles<'a>) -> super::BoxFuture<'a, ()> {
+        let state = handles.codex.clone();
+        Box::pin(async move {
+            state.stop().await;
+        })
+    }
+
+    fn restore<'a>(
+        &'a self,
+        previous: Option<&'a crate::tool_credentials::ToolCredential>,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let previous = previous.cloned();
+        let state = handles.codex.clone();
+        Box::pin(async move {
+            state.stop().await;
+            if let Some(previous) = previous {
+                state.start(previous).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn resume_if_configured<'a>(
+        &'a self,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, ()> {
+        let state = handles.codex.clone();
+        Box::pin(resume_if_configured(state))
+    }
+}
+
+static INSTALL_GUIDE: super::InstallGuide = super::InstallGuide {
+    packages: &[
+        super::PlatformPackage {
+            os: "macos",
+            arch: Some("arm64"),
+            url: "https://persistent.oaistatic.com/codex-app-prod/Codex.dmg",
+        },
+        super::PlatformPackage {
+            os: "windows",
+            arch: Some("x64"),
+            url: "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix",
+        },
+        super::PlatformPackage {
+            os: "windows",
+            arch: Some("arm64"),
+            url: "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-arm64.msix",
+        },
+    ],
+    hub: "https://chatgpt.com/codex",
+};
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::CodexDesktop
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let transport = match input.transport {
+            Some(super::ModelTransport::Codex(v)) => v,
+            _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
+        };
+        let models = input.credential.model_ids();
+        prepare_catalog_with_provider_hint(
+            input.home,
+            &input.credential.origin,
+            &input.credential.model_id,
+            transport,
+            Some(input.credential.upstream_key()),
+            &models,
+            input.codex_provider_hint,
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn prepare_legacy(
+        &self,
+        home: &Path,
+        credential: &crate::tool_credentials::ToolCredential,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let transport = if credential.codex_transport.as_deref() == Some("chat_bridge") {
+            CodexTransport::ChatBridge
+        } else {
+            CodexTransport::DirectResponses
+        };
+        prepare(home, &credential.origin, &credential.model_id, transport)
+            .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&Runtime)
+    }
+
+    fn desktop(&self) -> Option<&'static crate::desktop_app_discovery_core::DesktopSpec> {
+        Some(&DESKTOP)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::DesktopOrTerminal(super::terminal_launch::TerminalHandoff {
+            attempts: &[&[]],
+            loopback_no_proxy: true,
+        })
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &["CODEX_HOME"]
+    }
+
+    fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
+        let config_dir = config_dir(home)?;
+        Ok(vec![
+            config_dir.join("config.toml"),
+            config_dir.join("yeschoy-model-catalog.json"),
+        ])
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
     }
 }
 

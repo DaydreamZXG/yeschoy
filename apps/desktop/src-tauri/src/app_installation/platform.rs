@@ -1,5 +1,5 @@
 use super::{cache, catalog::Source, Result, Worker};
-use crate::{desktop_app_discovery, tool_adapters::common::run_bounded};
+use crate::tool_adapters::{self, common::run_bounded};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -28,7 +28,7 @@ async fn run(
 }
 
 pub(super) async fn present(source: Source) -> Result<bool> {
-    let identity_found = !desktop_app_discovery::activation_candidates(source.tool).is_empty();
+    let identity_found = !tool_adapters::activation_candidates(source.tool).is_empty();
     #[cfg(target_os = "macos")]
     {
         let home = crate::platform::user_home().ok_or("home_unavailable")?;
@@ -124,10 +124,10 @@ pub(super) async fn confirmed(source: Source, file: &Path, hash: &str) -> Result
         if !result.present || result.path.is_empty() {
             return Err("installation_not_detected");
         }
-        let candidates: Vec<_> = desktop_app_discovery::activation_candidates(source.tool)
+        let candidates: Vec<_> = tool_adapters::activation_candidates(source.tool)
             .into_iter()
             .filter_map(|candidate| {
-                desktop_app_discovery::resolve_launch_target(source.tool, &candidate.path)
+                tool_adapters::resolve_launch_target(source.tool, &candidate.path)
                     .map(|launch| (candidate.path, launch))
             })
             .collect();
@@ -161,9 +161,10 @@ pub(super) fn confirmed_executable(
     {
         return Err("installation_unconfirmed");
     }
+    let spec = tool_adapters::desktop_spec(tool).ok_or("installation_unconfirmed")?;
     let bytes = std::fs::read(&manifest).map_err(|_| "installation_unconfirmed")?;
     let applications =
-        windows_manifest_applications(tool, &bytes).ok_or("installation_unconfirmed")?;
+        windows_manifest_applications(spec, &bytes).ok_or("installation_unconfirmed")?;
     let mut matches = Vec::new();
     for (candidate, launch) in candidates {
         let DesktopLaunchTarget::WindowsPackage(identity) = launch else {

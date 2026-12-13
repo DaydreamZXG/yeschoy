@@ -648,6 +648,204 @@ impl super::recovery::ToolRecovery for Recovery {
     }
 }
 
+pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
+    crate::desktop_app_discovery_core::DesktopSpec {
+        tool: crate::tool_registry::ToolId::ClaudeDesktop,
+        primary_v1: true,
+        requires_reload: true,
+        loopback_no_proxy: false,
+        macos_app_names: &["Claude.app"],
+        windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
+            executables: &["claude.exe"],
+            picker_filter: "Claude.exe",
+            app_paths_names: &["Claude.exe"],
+            relative_executables: &[
+                "Claude.exe",
+                "app\\Claude.exe",
+                "Claude\\Claude.exe",
+                "VFS\\ProgramFilesX64\\Anthropic\\Claude\\Claude.exe",
+            ],
+            local_app_data_paths: &[
+                "AnthropicClaude\\Claude.exe",
+                "Programs\\Claude\\Claude.exe",
+                "Programs\\Claude Desktop\\Claude.exe",
+                "Programs\\Anthropic\\Claude\\Claude.exe",
+                "Claude\\Claude.exe",
+            ],
+            program_files_paths: &[
+                "Claude\\Claude.exe",
+                "Claude Desktop\\Claude.exe",
+                "Anthropic\\Claude\\Claude.exe",
+            ],
+            protocol_schemes: &["claude"],
+            package_names: &[
+                "claude",
+                "claudedesktop",
+                "anthropic.claude",
+                "anthropicclaude",
+                "anthropic.claudedesktop",
+                "anthropicclaudedesktop",
+            ],
+            matches_file_identity: |product, company, _| {
+                matches!(product, "claude" | "claudedesktop")
+                    && matches!(company, "anthropic" | "anthropicpbc")
+            },
+            matches_registered_name: |name, compact_publisher, _| {
+                name == "claude"
+                    || name == "claudedesktop"
+                    || ((name == "anthropicclaude" || name == "anthropicclaudedesktop")
+                        && compact_publisher.contains("anthropic"))
+            },
+        },
+        linux: None,
+    };
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+struct Runtime;
+
+impl super::LocalRuntime for Runtime {
+    fn port(&self) -> Option<u16> {
+        Some(15729)
+    }
+
+    fn start<'a>(
+        &'a self,
+        credential: &'a ToolCredential,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let credential = credential.clone();
+        let state = handles.claude_desktop.clone();
+        Box::pin(async move { state.start(credential).await.map(|_| ()) })
+    }
+
+    fn stop<'a>(&'a self, handles: super::RuntimeHandles<'a>) -> super::BoxFuture<'a, ()> {
+        let state = handles.claude_desktop.clone();
+        Box::pin(async move {
+            state.stop().await;
+        })
+    }
+
+    fn restore<'a>(
+        &'a self,
+        previous: Option<&'a ToolCredential>,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let previous = previous.cloned();
+        let state = handles.claude_desktop.clone();
+        Box::pin(async move {
+            state.stop().await;
+            if let Some(previous) = previous {
+                state.start(previous).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn resume_if_configured<'a>(
+        &'a self,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, ()> {
+        let state = handles.claude_desktop.clone();
+        Box::pin(resume_if_configured(state))
+    }
+}
+
+static INSTALL_GUIDE: super::InstallGuide = super::InstallGuide {
+    packages: &[
+        super::PlatformPackage {
+            os: "windows",
+            arch: Some("x64"),
+            url: "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect",
+        },
+        super::PlatformPackage {
+            os: "windows",
+            arch: Some("arm64"),
+            url: "https://claude.ai/api/desktop/win32/arm64/msix/latest/redirect",
+        },
+    ],
+    hub: "https://claude.com/download",
+};
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::ClaudeDesktop
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let models = input.credential.model_ids();
+        prepare_catalog(
+            input.home,
+            &input.credential.model_id,
+            input.credential.local_gateway_token.as_deref(),
+            &models,
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn prepare_legacy(
+        &self,
+        home: &Path,
+        credential: &ToolCredential,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        if credential.local_gateway_token.is_none() {
+            return Err(AdapterFailure::SecureStorageUnavailable);
+        }
+        prepare(
+            home,
+            &credential.model_id,
+            credential.local_gateway_token.as_deref(),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&Runtime)
+    }
+
+    fn desktop(&self) -> Option<&'static crate::desktop_app_discovery_core::DesktopSpec> {
+        Some(&DESKTOP)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::DesktopApp
+    }
+
+    fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
+        let (a, b, c, d) = current_paths(home)?;
+        Ok(vec![a, b, c, d])
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -482,6 +482,25 @@ fn configured_credential() -> Option<ToolCredential> {
     active.then_some(credential)
 }
 
+/// `apiKeyHelper` 里的命令。
+fn follow_helper(
+    _path: &Path,
+    bytes: &[u8],
+    current: &Path,
+    quote: fn(&str) -> String,
+) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let root: Value = serde_json::from_str(text).ok()?;
+    let commands: Vec<&str> = root["apiKeyHelper"].as_str().into_iter().collect();
+    super::recovery::follow_commands_in_json(
+        text,
+        &commands,
+        crate::tool_registry::ToolId::ClaudeCode,
+        current,
+        quote,
+    )
+}
+
 /// 还原引擎向 Claude Code 要的东西（见 `recovery`）。
 pub(crate) struct Recovery;
 
@@ -490,24 +509,8 @@ impl super::recovery::ToolRecovery for Recovery {
         refreshed(bytes)
     }
 
-    /// `apiKeyHelper` 里的命令。
-    fn followed(
-        &self,
-        _path: &Path,
-        bytes: &[u8],
-        current: &Path,
-        quote: fn(&str) -> String,
-    ) -> Option<Vec<u8>> {
-        let text = std::str::from_utf8(bytes).ok()?;
-        let root: Value = serde_json::from_str(text).ok()?;
-        let commands: Vec<&str> = root["apiKeyHelper"].as_str().into_iter().collect();
-        super::recovery::follow_commands_in_json(
-            text,
-            &commands,
-            crate::tool_registry::ToolId::ClaudeCode,
-            current,
-            quote,
-        )
+    fn follower(&self) -> Option<super::recovery::FollowedFn> {
+        Some(follow_helper)
     }
 
     fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
@@ -554,6 +557,158 @@ impl super::recovery::ToolRecovery for Recovery {
                     )
                 })
         })
+    }
+}
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+struct Runtime;
+
+impl super::LocalRuntime for Runtime {
+    fn port(&self) -> Option<u16> {
+        Some(15728)
+    }
+
+    fn needed_for(&self, credential: &ToolCredential) -> bool {
+        credential.has_model_set() || credential.claude_transport.as_deref() == Some("chat_bridge")
+    }
+
+    fn start<'a>(
+        &'a self,
+        credential: &'a ToolCredential,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let credential = credential.clone();
+        let state = handles.claude_code.clone();
+        Box::pin(async move { state.start(credential).await })
+    }
+
+    fn stop<'a>(&'a self, handles: super::RuntimeHandles<'a>) -> super::BoxFuture<'a, ()> {
+        let state = handles.claude_code.clone();
+        Box::pin(async move {
+            state.stop().await;
+        })
+    }
+
+    fn restore<'a>(
+        &'a self,
+        previous: Option<&'a ToolCredential>,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let previous = previous.filter(|c| c.has_model_set()).cloned();
+        let state = handles.claude_code.clone();
+        Box::pin(async move {
+            state.stop().await;
+            if let Some(previous) = previous {
+                state.start(previous).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn resume_if_configured<'a>(
+        &'a self,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, ()> {
+        let state = handles.claude_code.clone();
+        Box::pin(resume_if_configured(state))
+    }
+}
+
+static INSTALL_GUIDE: super::InstallGuide = super::InstallGuide::hub("https://claude.com/download");
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::ClaudeCode
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let transport = match input.transport {
+            Some(super::ModelTransport::Claude(v)) => v,
+            _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
+        };
+        let models = input.credential.model_ids();
+        prepare_catalog(
+            input.home,
+            &input.credential.origin,
+            &input.credential.model_id,
+            transport,
+            input.credential.local_gateway_token.as_deref(),
+            &models,
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn prepare_legacy(
+        &self,
+        home: &Path,
+        credential: &ToolCredential,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let transport = if credential.claude_transport.as_deref() == Some("chat_bridge") {
+            if credential.local_gateway_token.is_none() {
+                return Err(AdapterFailure::SecureStorageUnavailable);
+            }
+            ClaudeTransport::ChatBridge
+        } else {
+            ClaudeTransport::DirectAnthropic
+        };
+        prepare(
+            home,
+            &credential.origin,
+            &credential.model_id,
+            transport,
+            credential.local_gateway_token.as_deref(),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&Runtime)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::Terminal(super::terminal_launch::TerminalHandoff::PLAIN)
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &[
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+        ]
+    }
+
+    fn legacy_paths(&self, home: &Path) -> Result<Vec<std::path::PathBuf>, AdapterFailure> {
+        Ok(vec![home.join(".claude/settings.json")])
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
     }
 }
 

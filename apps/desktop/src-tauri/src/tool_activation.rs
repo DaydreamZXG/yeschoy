@@ -25,8 +25,8 @@ use crate::{
     events::{self, EventSink},
     shutdown_coordinator,
     tool_adapters::{
-        self, claude_code, claude_desktop, codex_desktop, desktop_lifecycle, dsh_web,
-        AdapterFailure, ModelTransport, PreparedAdapter, ResolvedInstallation,
+        self, codex_desktop, desktop_lifecycle, dsh_web, AdapterFailure, ModelTransport,
+        PreparedChange, ResolvedInstallation,
     },
     tool_credentials::{self, CredentialFailure, ToolCredential, ToolModelRoute},
     tool_registry::{ToolId, SLUGS, TOKEN_NAME_PREFIX},
@@ -424,13 +424,7 @@ fn valid_model_bindings(models: &[ModelBinding], default: &str, group: &str) -> 
 }
 
 /// 本机转发和桥各自的运行状态。Tauri 分别注入，接入、打开和回滚用的是同一组。
-#[derive(Clone, Copy)]
-pub(crate) struct Runtimes<'a> {
-    pub(crate) claude_code: &'a claude_code::ClaudeCodeRuntimeState,
-    pub(crate) claude_desktop: &'a claude_desktop::ClaudeDesktopRuntimeState,
-    pub(crate) codex: &'a codex_desktop::CodexRuntimeState,
-    pub(crate) dsh: &'a dsh_web::DshRuntimeState,
-}
+pub(crate) use tool_adapters::RuntimeHandles as Runtimes;
 
 /// 起这个应用要连的本机转发，没有就什么都不做。接入在配置落盘之后调，
 /// 「打开使用」在拉起应用之前调：应用发出第一个请求时，监听必须已经在了。
@@ -439,66 +433,10 @@ pub(crate) async fn start_runtime(
     credential: &ToolCredential,
     runtimes: Runtimes<'_>,
 ) -> Result<(), AdapterFailure> {
-    let bridge = |runtime: &'static crate::local_bridge::LocalBridgeRuntime| async move {
-        runtime
-            .start(credential.clone())
-            .await
-            .map(|_| ())
-            .map_err(AdapterFailure::from)
-    };
-    match tool {
-        ToolId::ClaudeCode => runtimes.claude_code.start(credential.clone()).await,
-        ToolId::ClaudeDesktop => runtimes
-            .claude_desktop
-            .start(credential.clone())
-            .await
-            .map(|_| ()),
-        // 桥要先在监听，Codex 才有地方可发 —— 它的 config.toml 指向
-        // `127.0.0.1:15731/codex/v1`。
-        ToolId::CodexDesktop => runtimes.codex.start(credential.clone()).await.map(|_| ()),
-        ToolId::Opencode => bridge(crate::opencode_bridge::global()).await,
-        ToolId::Cline => bridge(crate::cline_bridge::global()).await,
-        ToolId::Hermes => bridge(crate::hermes_bridge::global()).await,
-        ToolId::Openclaw => bridge(crate::openclaw_bridge::global()).await,
-        ToolId::Pi
-        | ToolId::DshWeb
-        | ToolId::Workbuddy
-        | ToolId::DshDesktop
-        | ToolId::Cursorpp
-        | ToolId::Zcode => Ok(()),
+    if let Some(runtime) = tool_adapters::adapter(tool).runtime() {
+        runtime.start(credential, runtimes).await?;
     }
-}
-
-/// 接好的应用怎么交到用户手上。抽成纯函数，才能不真开终端就核对每个应用走哪条路。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Handoff {
-    /// 命令行工具在终端里打开，带 `terminal_launch` 认的名字。
-    Terminal(&'static str),
-    ClaudeDesktopApp,
-    CodexApp,
-    DshWeb,
-    /// 没在跑才打开；在跑的自己会重读配置。
-    OpenUnlessRunning,
-    /// Cursor++ 活在 Cursor 里，自己会重读配置；接好就行，不替用户开 Cursor。
-    Nothing,
-}
-
-fn handoff(tool: ToolId, codex_cli: bool) -> Handoff {
-    match tool {
-        ToolId::ClaudeCode
-        | ToolId::Pi
-        | ToolId::Opencode
-        | ToolId::Cline
-        | ToolId::Hermes
-        | ToolId::Openclaw => Handoff::Terminal(tool.slug()),
-        // Codex CLI 和桌面版共用这份配置：CLI 就在终端里打开。
-        ToolId::CodexDesktop if codex_cli => Handoff::Terminal("codex_cli"),
-        ToolId::CodexDesktop => Handoff::CodexApp,
-        ToolId::ClaudeDesktop => Handoff::ClaudeDesktopApp,
-        ToolId::DshWeb => Handoff::DshWeb,
-        ToolId::Workbuddy | ToolId::DshDesktop | ToolId::Zcode => Handoff::OpenUnlessRunning,
-        ToolId::Cursorpp => Handoff::Nothing,
-    }
+    Ok(())
 }
 
 /// 把接好的应用打开。接入的最后一步和「打开使用」按钮共用这一个入口。
@@ -508,36 +446,37 @@ pub(crate) async fn open_configured_adapter(
     credential: &ToolCredential,
     dsh_runtime: &dsh_web::DshRuntimeState,
 ) -> Result<(), AdapterFailure> {
-    let codex_cli =
-        tool == ToolId::CodexDesktop && codex_desktop::is_cli_installation(&installation.path);
-    match handoff(tool, codex_cli) {
-        Handoff::Terminal(profile) => {
+    match tool_adapters::adapter(tool).handoff() {
+        tool_adapters::Handoff::Terminal(spec) => {
             let home = crate::platform::user_home()
                 .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
-            tool_adapters::terminal_launch::launch_async(installation, profile, &home).await
+            tool_adapters::terminal_launch::launch_async(installation, spec, &home).await
         }
-        Handoff::ClaudeDesktopApp => claude_desktop::launch(&installation.path),
-        Handoff::CodexApp => codex_desktop::launch(&installation.path),
-        Handoff::DshWeb => dsh_web::open_existing(dsh_runtime, installation, credential).await,
-        Handoff::OpenUnlessRunning => {
+        tool_adapters::Handoff::DesktopOrTerminal(spec)
+            if codex_desktop::is_cli_installation(&installation.path) =>
+        {
+            let home = crate::platform::user_home()
+                .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
+            tool_adapters::terminal_launch::launch_async(installation, spec, &home).await
+        }
+        tool_adapters::Handoff::DesktopApp | tool_adapters::Handoff::DesktopOrTerminal(_) => {
+            tool_adapters::launch_desktop(tool.slug(), &installation.path)
+        }
+        tool_adapters::Handoff::DshWeb => {
+            dsh_web::open_existing(dsh_runtime, installation, credential).await
+        }
+        tool_adapters::Handoff::OpenUnlessRunning => {
             desktop_lifecycle::open_unless_running(tool.slug(), &installation.path).await
         }
-        Handoff::Nothing => Ok(()),
+        tool_adapters::Handoff::Nothing => Ok(()),
     }
 }
 
 async fn stop_helper_runtime(tool: &str, runtimes: Runtimes<'_>) {
-    match tool {
-        "claude_code" => runtimes.claude_code.stop().await,
-        "claude_desktop" => runtimes.claude_desktop.stop().await,
-        "dsh_web" => runtimes.dsh.stop().await,
-        "codex_desktop" => runtimes.codex.stop().await,
-        "opencode" => crate::opencode_bridge::global().stop().await,
-        "cline" => crate::cline_bridge::global().stop().await,
-        "hermes" => crate::hermes_bridge::global().stop().await,
-        "openclaw" => crate::openclaw_bridge::global().stop().await,
-        // Pi connects straight to the relay origin.
-        _ => {}
+    if let Some(runtime) =
+        ToolId::from_slug(tool).and_then(|id| tool_adapters::adapter(id).runtime())
+    {
+        runtime.stop(runtimes).await;
     }
 }
 
@@ -2859,16 +2798,24 @@ mod tests {
     /// 接入对 Claude Code 和 Pi 什么都不做，用户点完「接入」看不到任何东西。
     #[test]
     fn command_line_tools_open_in_a_terminal_and_apps_open_themselves() {
-        use Handoff::*;
+        use tool_adapters::{terminal_launch::TerminalHandoff, Handoff::*};
+        let openclaw_terminal = TerminalHandoff {
+            attempts: &[&["tui", "--local"], &["tui"]],
+            loopback_no_proxy: false,
+        };
+        let codex_terminal = TerminalHandoff {
+            attempts: &[&[]],
+            loopback_no_proxy: true,
+        };
         let expected = [
-            (ToolId::ClaudeCode, Terminal("claude_code")),
-            (ToolId::Pi, Terminal("pi")),
-            (ToolId::Opencode, Terminal("opencode")),
-            (ToolId::Cline, Terminal("cline")),
-            (ToolId::Hermes, Terminal("hermes")),
-            (ToolId::Openclaw, Terminal("openclaw")),
-            (ToolId::ClaudeDesktop, ClaudeDesktopApp),
-            (ToolId::CodexDesktop, CodexApp),
+            (ToolId::ClaudeCode, Terminal(TerminalHandoff::PLAIN)),
+            (ToolId::Pi, Terminal(TerminalHandoff::PLAIN)),
+            (ToolId::Opencode, Terminal(TerminalHandoff::PLAIN)),
+            (ToolId::Cline, Terminal(TerminalHandoff::PLAIN)),
+            (ToolId::Hermes, Terminal(TerminalHandoff::PLAIN)),
+            (ToolId::Openclaw, Terminal(openclaw_terminal)),
+            (ToolId::ClaudeDesktop, DesktopApp),
+            (ToolId::CodexDesktop, DesktopOrTerminal(codex_terminal)),
             (ToolId::DshWeb, DshWeb),
             (ToolId::Workbuddy, OpenUnlessRunning),
             (ToolId::DshDesktop, OpenUnlessRunning),
@@ -2877,9 +2824,12 @@ mod tests {
         ];
         assert_eq!(expected.len(), SLUGS.len());
         for (tool, handoff_for_app) in expected {
-            assert_eq!(handoff(tool, false), handoff_for_app, "{tool:?}");
+            assert_eq!(
+                tool_adapters::adapter(tool).handoff(),
+                handoff_for_app,
+                "{tool:?}"
+            );
         }
-        assert_eq!(handoff(ToolId::CodexDesktop, true), Terminal("codex_cli"));
     }
 
     #[test]

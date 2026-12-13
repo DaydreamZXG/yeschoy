@@ -12,9 +12,9 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 
 // 已经搬进独立 crate 的模块在这里取个同名的别名，crate 里其余代码照旧写
 // `crate::legacy::…`；后续阶段搬走调用方时再逐个换成直接引用。
-use yeschoy_bridges::{
-    claude_bridge, cline_bridge, hermes_bridge, local_bridge, openclaw_bridge, opencode_bridge,
-};
+use yeschoy_bridges::{claude_bridge, local_bridge};
+#[cfg(test)]
+use yeschoy_bridges::{openclaw_bridge, opencode_bridge};
 use yeschoy_catalog::{model_catalog, provider_presets};
 use yeschoy_credentials::tool_credentials;
 use yeschoy_net as net_route;
@@ -26,9 +26,7 @@ use yeschoy_station::{
     account_v2, connectivity, connectivity_core, probe_marks, request_diagnostics, station_connect,
     station_connect_loopback, station_probe, station_trust, upstream_auth,
 };
-use yeschoy_tools::{
-    desktop_app_discovery, manual_locations, shell_environment, tool_adapters, tool_discovery,
-};
+use yeschoy_tools::{desktop_app_discovery, manual_locations, tool_adapters, tool_discovery};
 
 mod app_installation;
 mod app_update;
@@ -81,12 +79,8 @@ pub fn run() {
     // 缓存在数据目录里，所以在搬目录之后；在恢复转发、改写已接应用之前，它们都要查型号。
     model_catalog::adopt_cached();
     log::info!("{FRONTEND_MODE_MARKER} selected={FRONTEND_MODE}");
-    let claude_code_runtime = tool_adapters::claude_code::ClaudeCodeRuntimeState::default();
-    let resume_claude_code_runtime = claude_code_runtime.clone();
-    let claude_runtime = tool_adapters::claude_desktop::ClaudeDesktopRuntimeState::default();
-    let resume_claude_runtime = claude_runtime.clone();
-    let codex_runtime = tool_adapters::codex_desktop::CodexRuntimeState::default();
-    let resume_codex_runtime = codex_runtime.clone();
+    let adapter_runtimes = tool_adapters::AdapterRuntimes::default();
+    let resume_runtimes = adapter_runtimes.clone();
     let mut builder = tauri::Builder::default();
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
@@ -108,10 +102,7 @@ pub fn run() {
         .manage(app_installation::AppInstallationState::default())
         .manage(app_update::AppUpdateState::default())
         .manage(tool_activation::ActivationOperationState::default())
-        .manage(claude_code_runtime)
-        .manage(claude_runtime)
-        .manage(codex_runtime)
-        .manage(tool_adapters::dsh_web::DshRuntimeState::default())
+        .manage(adapter_runtimes)
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -176,45 +167,11 @@ pub fn run() {
                     connection_recovery::refresh_model_profiles,
                 )
                 .await;
-                // Resolve the user's login-shell environment (a macOS app
-                // launched from the Dock cannot see the exports a Terminal
-                // window would; see shell_environment for what that broke).
-                //
-                // Concurrently with the Claude resumes, not before: sourcing an
-                // interactive rc can take seconds, and neither Claude resume
-                // reads that environment. Awaiting it first would have delayed
-                // the loopback bridges by exactly as long as the user's shell
-                // takes to start — so someone who opened the app and went
-                // straight to their terminal would find Claude Code pointing at
-                // a port nothing was listening on yet.
-                //
-                // The Codex resume is the exception: it locates `config.toml`
-                // through `CODEX_HOME`, which `shell_environment::var_os` only
-                // answers correctly once the probe has finished — before that
-                // it falls back to this process's (Dock-launched, rc-less)
-                // environment and reads `~/.codex` while the user's Codex
-                // loads another directory. So that one waits for the probe.
-                tokio::join!(
-                    async {
-                        shell_environment::initialize().await;
-                        tool_adapters::codex_desktop::resume_if_configured(resume_codex_runtime)
-                            .await;
-                        // Hermes 也靠 `HERMES_HOME` 找它的设置，同样要等。
-                        tool_adapters::hermes::resume_if_configured().await;
-                        // OpenClaw 的四个 `OPENCLAW_*` 变量也一样。
-                        tool_adapters::openclaw::resume_if_configured().await;
-                    },
-                    // Claude clients use small local pass-throughs for native
-                    // model-ID compatibility. Resume only when their managed
-                    // settings still point to the corresponding loopback
-                    // endpoint.
-                    tool_adapters::claude_code::resume_if_configured(resume_claude_code_runtime),
-                    tool_adapters::claude_desktop::resume_if_configured(resume_claude_runtime),
-                    // OpenCode 的配置里只有本地令牌，桥不在它就发不出请求。
-                    tool_adapters::opencode::resume_if_configured(),
-                    // Cline 也一样。
-                    tool_adapters::cline::resume_if_configured(),
-                );
+                // Resolve the user's login-shell environment and resume all
+                // adapters whose managed settings still point to our loopback
+                // endpoints; adapters that declare `needs_shell_environment()`
+                // wait for the probe while the rest resume concurrently.
+                tool_adapters::resume_runtimes(resume_runtimes).await;
             });
             // Launched by the installer or Explorer, the first window can land
             // behind the window that started it; ask for the foreground once.
@@ -278,49 +235,18 @@ fn focus_main_webview<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 fn register_runtime_stops(app: &tauri::AppHandle) -> Result<(), std::io::Error> {
     // Only closures for helper-owned runtimes are registered. There is no
     // process ID/name supplied by the renderer or third-party app termination.
-    macro_rules! register {
-        ($id:literal, $state:ty) => {{
-            let app = app.clone();
-            shutdown()
-                .register_stop($id, move || async move {
-                    app.state::<$state>().stop().await;
-                })
-                .map_err(|_| std::io::Error::other("shutdown_registration_failed"))?;
-        }};
+    for item in tool_adapters::all_adapters() {
+        let Some(runtime) = item.runtime() else {
+            continue;
+        };
+        let app = app.clone();
+        shutdown()
+            .register_stop(item.id().slug(), move || async move {
+                let runtimes = app.state::<tool_adapters::AdapterRuntimes>();
+                runtime.stop(runtimes.handles()).await;
+            })
+            .map_err(|_| std::io::Error::other("shutdown_registration_failed"))?;
     }
-    register!(
-        "claude_code",
-        tool_adapters::claude_code::ClaudeCodeRuntimeState
-    );
-    register!(
-        "claude_desktop",
-        tool_adapters::claude_desktop::ClaudeDesktopRuntimeState
-    );
-    register!(
-        "codex_desktop",
-        tool_adapters::codex_desktop::CodexRuntimeState
-    );
-    register!("dsh_web", tool_adapters::dsh_web::DshRuntimeState);
-    shutdown()
-        .register_stop("opencode", || async {
-            opencode_bridge::global().stop().await;
-        })
-        .map_err(|_| std::io::Error::other("shutdown_registration_failed"))?;
-    shutdown()
-        .register_stop("cline", || async {
-            cline_bridge::global().stop().await;
-        })
-        .map_err(|_| std::io::Error::other("shutdown_registration_failed"))?;
-    shutdown()
-        .register_stop("hermes", || async {
-            hermes_bridge::global().stop().await;
-        })
-        .map_err(|_| std::io::Error::other("shutdown_registration_failed"))?;
-    shutdown()
-        .register_stop("openclaw", || async {
-            openclaw_bridge::global().stop().await;
-        })
-        .map_err(|_| std::io::Error::other("shutdown_registration_failed"))?;
     Ok(())
 }
 

@@ -7,10 +7,10 @@ use crate::app_installation::AppInstallationState;
 use crate::tauri_events::TauriEvents;
 use crate::tool_activation::{
     self, ActivationCancelRequest, ActivationCancelResponse, ActivationOperationState,
-    ActivationTargetScanRequest, ActivationTargetScanResponse, Runtimes, ToolActivationProjection,
+    ActivationTargetScanRequest, ActivationTargetScanResponse, ToolActivationProjection,
     ToolActivationRequest,
 };
-use crate::tool_adapters::{claude_code, claude_desktop, codex_desktop, dsh_web};
+use crate::tool_adapters::AdapterRuntimes;
 
 #[tauri::command]
 pub(crate) async fn activation_targets_scan(
@@ -20,30 +20,20 @@ pub(crate) async fn activation_targets_scan(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)] // Tauri 把各自独立管理的运行状态逐个注入。
 pub(crate) async fn activation_configure(
     app: AppHandle,
     activation_state: State<'_, ActivationOperationState>,
     account_state: State<'_, AccountV2State>,
     installation_state: State<'_, AppInstallationState>,
-    claude_code_runtime: State<'_, claude_code::ClaudeCodeRuntimeState>,
-    claude_runtime: State<'_, claude_desktop::ClaudeDesktopRuntimeState>,
-    codex_runtime: State<'_, codex_desktop::CodexRuntimeState>,
-    dsh_runtime: State<'_, dsh_web::DshRuntimeState>,
+    runtimes: State<'_, AdapterRuntimes>,
     request: ToolActivationRequest,
 ) -> Result<ToolActivationProjection, String> {
-    let runtimes = Runtimes {
-        claude_code: claude_code_runtime.inner(),
-        claude_desktop: claude_runtime.inner(),
-        codex: codex_runtime.inner(),
-        dsh: dsh_runtime.inner(),
-    };
     tool_activation::activation_configure(
         &TauriEvents::to_main(app),
         &activation_state,
         &account_state,
         &installation_state,
-        runtimes,
+        runtimes.handles(),
         request,
     )
     .await

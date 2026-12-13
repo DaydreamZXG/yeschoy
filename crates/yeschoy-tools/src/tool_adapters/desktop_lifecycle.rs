@@ -65,7 +65,7 @@ where
 }
 
 pub fn requires_reload(tool_id: &str) -> bool {
-    matches!(tool_id, "claude_desktop" | "codex_desktop")
+    super::desktop_spec(tool_id).is_some_and(|spec| spec.requires_reload)
 }
 
 /// 这一条安装要不要「退出、重开」。Codex 记录下装的若是命令行版（它和桌面版

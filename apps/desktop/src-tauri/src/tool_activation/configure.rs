@@ -493,7 +493,7 @@ async fn authenticate(ctx: &Context<'_>, epoch: NativeSessionEpoch) -> Step<Auth
             (origin, access_token, None)
         }
     };
-    if !crate::provider_presets::allows_tool(&origin, &request.tool_id) {
+    if !tool_adapters::preset_allows_tool(&origin, &request.tool_id) {
         return Err(failed("provider_tool_unsupported"));
     }
     let bindings = request.bindings();
@@ -641,7 +641,7 @@ async fn probe_transports(
 /// 暂存好、等着提交的东西。
 struct Staged {
     journal: Journal,
-    prepared: PreparedAdapter,
+    prepared: Box<dyn PreparedChange>,
     credential: ToolCredential,
     /// 真正写进去的型号：铸不出密钥的分组已经剔掉。
     bindings: Vec<ModelBinding>,
@@ -749,10 +749,10 @@ async fn stage(
         hint.as_deref(),
     )?;
     ctx.mark("prepared");
-    let journal = begin_journal(ctx, auth, store, &prepared, &credential)?;
+    let journal = begin_journal(ctx, auth, store, prepared.as_ref(), &credential)?;
     // 日志记下之后的步骤都在 `take_over_existing` 里：它停下时日志交给 footprint，
     // 由 `discard` 最后一起撤。
-    if let Err(refused) = take_over_existing(ctx, &prepared, footprint).await {
+    if let Err(refused) = take_over_existing(ctx, prepared.as_ref(), footprint).await {
         footprint.journal = Some(journal);
         return Err(refused);
     }
@@ -793,7 +793,7 @@ fn begin_journal(
     ctx: &Context<'_>,
     auth: &Authenticated,
     store: Store,
-    prepared: &PreparedAdapter,
+    prepared: &dyn PreparedChange,
     credential: &ToolCredential,
 ) -> Step<Journal> {
     let request = ctx.request;
@@ -815,7 +815,7 @@ fn begin_journal(
 /// 日志记下之后、提交之前：挪走 claude.ai 登录态、接管 Codex 历史，最后看一次是否取消。
 async fn take_over_existing(
     ctx: &Context<'_>,
-    prepared: &PreparedAdapter,
+    prepared: &dyn PreparedChange,
     footprint: &mut Footprint,
 ) -> Step<()> {
     use crate::claude_login_takeover::{Failure, Outcome};
@@ -855,7 +855,7 @@ fn publish(
     journal: &connection_recovery::Record,
     tool_id: &str,
     credential: &ToolCredential,
-    prepared: &mut PreparedAdapter,
+    prepared: &mut Box<dyn PreparedChange>,
 ) -> Result<(), AdapterFailure> {
     debug_assert!(journal.pending, "publish needs a pending journal");
     tool_credentials::store(tool_id, credential)
@@ -1016,7 +1016,7 @@ async fn roll_back(
 async fn restore_after_failure(
     ctx: &Context<'_>,
     auth: &Authenticated,
-    prepared: &mut PreparedAdapter,
+    prepared: &mut Box<dyn PreparedChange>,
     journal: &connection_recovery::Record,
     footprint: &mut Footprint,
 ) -> Option<AdapterFailure> {
@@ -1044,57 +1044,16 @@ async fn restore_after_failure(
     // 文件和凭据都还原了，登录态也要还。放在这两步之后：它们失败时回执仍是
     // pending，用户之后点 restore 会连登录态一起搬回去。
     restore_displaced_login(footprint.login_displaced).await;
-    let previous_record = &auth.previous_record;
+    let previous_record = auth
+        .previous_record
+        .as_ref()
+        .filter(|_| !shutdown_coordinator::global().is_shutting_down());
     let runtimes = ctx.runtimes;
     let runtime_result = ctx
         .permit
         .cancel_safe(async {
-            if request.tool_id == "dsh_web" {
-                runtimes.dsh.stop().await;
-            }
-            if request.tool_id == "claude_code" {
-                runtimes.claude_code.stop().await;
-                if let Some(previous) = previous_record.clone().filter(|credential| {
-                    credential.has_model_set() && !shutdown_coordinator::global().is_shutting_down()
-                }) {
-                    runtimes.claude_code.start(previous).await?;
-                }
-            }
-            if request.tool_id == "codex_desktop" {
-                runtimes.codex.stop().await;
-                if let Some(previous) = previous_record
-                    .clone()
-                    .filter(|_| !shutdown_coordinator::global().is_shutting_down())
-                {
-                    runtimes.codex.start(previous).await?;
-                }
-            }
-            if request.tool_id == "claude_desktop" {
-                runtimes.claude_desktop.stop().await;
-                if let Some(previous) = previous_record
-                    .clone()
-                    .filter(|_| !shutdown_coordinator::global().is_shutting_down())
-                {
-                    runtimes.claude_desktop.start(previous).await?;
-                }
-            }
-            // 设置已经还回去了，仍指着这座桥、用的还是同一把本机令牌；桥里装的
-            // 却是这次没成的站点和型号。换回上一次的，没有上一次就停掉。
-            let bridge = match request.tool_id.as_str() {
-                "opencode" => Some(crate::opencode_bridge::global()),
-                "cline" => Some(crate::cline_bridge::global()),
-                "hermes" => Some(crate::hermes_bridge::global()),
-                "openclaw" => Some(crate::openclaw_bridge::global()),
-                _ => None,
-            };
-            if let Some(bridge) = bridge {
-                restore_bridge(
-                    bridge,
-                    previous_record
-                        .clone()
-                        .filter(|_| !shutdown_coordinator::global().is_shutting_down()),
-                )
-                .await;
+            if let Some(runtime) = tool_adapters::adapter(ctx.tool).runtime() {
+                runtime.restore(previous_record, runtimes).await?;
             }
             Ok::<(), AdapterFailure>(())
         })
@@ -1318,7 +1277,7 @@ fn prepare_adapter(
     credential: &ToolCredential,
     model_transport: Option<ModelTransport>,
     codex_provider_hint: Option<&str>,
-) -> Result<PreparedAdapter, AdapterFailure> {
+) -> Result<Box<dyn PreparedChange>, AdapterFailure> {
     let home = home
         .filter(|path| path.is_absolute() && path.is_dir())
         .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
@@ -1392,10 +1351,10 @@ impl Drop for DesktopReloadGuard {
         if !self.closed {
             return;
         }
-        let result = match self.tool_id.as_str() {
-            "claude_desktop" => claude_desktop::launch(&self.path),
-            "codex_desktop" => codex_desktop::launch(&self.path),
-            _ => Ok(()),
+        let result = if desktop_lifecycle::requires_reload(&self.tool_id) {
+            tool_adapters::launch_desktop(&self.tool_id, &self.path)
+        } else {
+            Ok(())
         };
         if result.is_err() {
             log::warn!("desktop_reload stage=rollback_reopen result=failed");
@@ -1441,6 +1400,7 @@ async fn restore_displaced_login(displaced: bool) {
 /// 桥起不来是接入之前就有的状况，下次打开应用时照常再起。要是算失败，
 /// 这次接入会一直挂着，再点一次就把原来好好的那份接入清掉了。
 /// 只保证一件事：桥里不留这次没成的线路。
+#[cfg(test)]
 pub(super) async fn restore_bridge(
     bridge: &crate::local_bridge::LocalBridgeRuntime,
     previous: Option<ToolCredential>,

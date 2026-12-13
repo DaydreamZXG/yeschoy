@@ -3003,19 +3003,7 @@ mod tests {
     /// 这些应用的目录取自环境变量。开发机上设了的，对应应用跳过，免得写到真目录里。
     #[cfg(unix)]
     fn recovery_env_overrides(tool: crate::tool_registry::ToolId) -> &'static [&'static str] {
-        use crate::tool_registry::ToolId;
-        match tool {
-            ToolId::CodexDesktop => &["CODEX_HOME"],
-            ToolId::Hermes => &["HERMES_HOME"],
-            ToolId::Openclaw => &[
-                "OPENCLAW_CONFIG_PATH",
-                "OPENCLAW_STATE_DIR",
-                "OPENCLAW_HOME",
-                "OPENCLAW_PROFILE",
-            ],
-            ToolId::DshWeb | ToolId::DshDesktop => &["DSH_HOME"],
-            _ => &[],
-        }
+        crate::tool_adapters::adapter(tool).env_vars()
     }
 
     /// 只有 Claude Code 和 Codex 要按默认型号的格式写。

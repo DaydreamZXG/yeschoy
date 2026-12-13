@@ -80,9 +80,9 @@ impl Drop for DshRuntime {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DshRuntimeState {
-    runtime: Mutex<Option<DshRuntime>>,
+    runtime: std::sync::Arc<Mutex<Option<DshRuntime>>>,
 }
 
 impl DshRuntimeState {
@@ -1706,6 +1706,234 @@ impl super::recovery::ToolRecovery for DesktopRecovery {
 
     fn without_imported_copy(&self, path: &Path, bytes: &[u8]) -> Option<Result<Vec<u8>, ()>> {
         without_imported_copy(path, bytes)
+    }
+}
+
+pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
+    crate::desktop_app_discovery_core::DesktopSpec {
+        tool: crate::tool_registry::ToolId::DshDesktop,
+        primary_v1: false,
+        requires_reload: false,
+        loopback_no_proxy: false,
+        macos_app_names: &["DeepSeek Harness.app"],
+        windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
+            executables: &["deepseek harness.exe", "deepseekharness.exe"],
+            picker_filter: "DeepSeek Harness.exe",
+            app_paths_names: &["DeepSeek Harness.exe", "DeepSeekHarness.exe"],
+            relative_executables: &["DeepSeek Harness.exe", "DeepSeekHarness.exe"],
+            local_app_data_paths: &[
+                "Programs\\DeepSeek Harness\\DeepSeek Harness.exe",
+                "Programs\\DeepSeekHarness\\DeepSeekHarness.exe",
+                "DeepSeekHarness\\DeepSeekHarness.exe",
+                "DeepSeek Harness\\DeepSeek Harness.exe",
+            ],
+            program_files_paths: &[
+                "DeepSeek Harness\\DeepSeek Harness.exe",
+                "DeepSeekHarness\\DeepSeekHarness.exe",
+            ],
+            // Electron's setAsDefaultProtocolClient records the exe for `dsh://`
+            // wherever the user installed it, even when the uninstall entry lost
+            // its InstallLocation.
+            protocol_schemes: &["dsh"],
+            package_names: &[
+                "deepseekharness",
+                "deepseek.harness",
+                "com.deepseek.harness",
+            ],
+            // The upstream package declares no author, so the shipped exe keeps
+            // Electron's default CompanyName "GitHub, Inc." (verified on a real
+            // 0.2.0-rc.2 install). Authenticode (DeepSeek-signed) still applies.
+            matches_file_identity: |product, company, raw_company| {
+                product == "deepseekharness"
+                    && (company.is_empty()
+                        || company == "githubinc"
+                        || company.contains("deepseek")
+                        || raw_company.contains("深度求索"))
+            },
+            matches_registered_name: |name, compact_publisher, raw_publisher| {
+                name == "deepseekharness"
+                    && (compact_publisher.is_empty()
+                        || compact_publisher.contains("deepseek")
+                        || raw_publisher.contains("深度求索"))
+            },
+        },
+        linux: None,
+    };
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+struct WebRuntime;
+
+impl super::LocalRuntime for WebRuntime {
+    fn port(&self) -> Option<u16> {
+        None
+    }
+
+    fn start<'a>(
+        &'a self,
+        _credential: &'a crate::tool_credentials::ToolCredential,
+        _handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stop<'a>(&'a self, handles: super::RuntimeHandles<'a>) -> super::BoxFuture<'a, ()> {
+        let state = handles.dsh.clone();
+        Box::pin(async move {
+            state.stop().await;
+        })
+    }
+
+    fn restore<'a>(
+        &'a self,
+        _previous: Option<&'a crate::tool_credentials::ToolCredential>,
+        handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
+        let state = handles.dsh.clone();
+        Box::pin(async move {
+            state.stop().await;
+            Ok(())
+        })
+    }
+
+    fn resume_if_configured<'a>(
+        &'a self,
+        _handles: super::RuntimeHandles<'a>,
+    ) -> super::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+static WEB_INSTALL_GUIDE: super::InstallGuide =
+    super::InstallGuide::hub("https://github.com/deepseek-ai/deepseek-harness");
+
+static DESKTOP_INSTALL_GUIDE: super::InstallGuide = super::InstallGuide {
+    packages: &[
+        super::PlatformPackage {
+            os: "macos",
+            arch: Some("arm64"),
+            url: "https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg",
+        },
+        super::PlatformPackage {
+            os: "macos",
+            arch: Some("x64"),
+            url: "https://download.deepseek.com/desktop/dsh-latest-macos-x64.dmg",
+        },
+        super::PlatformPackage {
+            os: "windows",
+            arch: None,
+            url: "https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe",
+        },
+    ],
+    hub: "https://www.deepseek.com/harness/",
+};
+
+pub(crate) struct WebAdapter;
+
+impl super::ToolAdapter for WebAdapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::DshWeb
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare_catalog(
+            input.home,
+            &input.credential.origin,
+            &input.credential.model_id,
+            &routes(input.credential),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &WebRecovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&WebRuntime)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::DshWeb
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &["DSH_HOME"]
+    }
+
+    fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
+        // DSH 0.2 moves `settings.yaml` into the web profile's patch and
+        // renames it, so a connection from before the journal may now live
+        // there instead. Only files that exist are taken.
+        let root = dsh_home(home, std::env::var_os("DSH_HOME"))?;
+        Ok(vec![
+            root.join("settings.yaml"),
+            root.join("profiles/web/cordis.patch.yml"),
+        ])
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&WEB_INSTALL_GUIDE)
+    }
+}
+
+pub(crate) struct DesktopAdapter;
+
+impl super::ToolAdapter for DesktopAdapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::DshDesktop
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare_desktop_catalog(
+            input.home,
+            &input.credential.origin,
+            &input.credential.model_id,
+            &routes(input.credential),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &DesktopRecovery
+    }
+
+    fn desktop(&self) -> Option<&'static crate::desktop_app_discovery_core::DesktopSpec> {
+        Some(&DESKTOP)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::OpenUnlessRunning
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &["DSH_HOME"]
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&DESKTOP_INSTALL_GUIDE)
     }
 }
 

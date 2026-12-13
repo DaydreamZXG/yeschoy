@@ -403,6 +403,99 @@ impl super::recovery::ToolRecovery for Recovery {
     }
 }
 
+pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
+    crate::desktop_app_discovery_core::DesktopSpec {
+        tool: crate::tool_registry::ToolId::Workbuddy,
+        primary_v1: false,
+        requires_reload: false,
+        loopback_no_proxy: false,
+        macos_app_names: &["WorkBuddy.app"],
+        windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
+            executables: &["workbuddy.exe"],
+            picker_filter: "WorkBuddy.exe",
+            app_paths_names: &["WorkBuddy.exe"],
+            relative_executables: &[
+                "WorkBuddy.exe",
+                "app\\WorkBuddy.exe",
+                "WorkBuddy\\WorkBuddy.exe",
+            ],
+            local_app_data_paths: &[
+                "Programs\\WorkBuddy\\WorkBuddy.exe",
+                "WorkBuddy\\WorkBuddy.exe",
+            ],
+            program_files_paths: &["WorkBuddy\\WorkBuddy.exe"],
+            protocol_schemes: &[],
+            package_names: &["workbuddy", "tencent.workbuddy", "tencentworkbuddy"],
+            matches_file_identity: |product, company, raw_company| {
+                matches!(product, "workbuddy" | "tencentworkbuddy")
+                    && (company.contains("tencent") || raw_company.contains("腾讯"))
+            },
+            matches_registered_name: |name, compact_publisher, raw_publisher| {
+                (name == "workbuddy" || name == "tencentworkbuddy")
+                    && (compact_publisher.is_empty()
+                        || compact_publisher.contains("tencent")
+                        || raw_publisher.contains("腾讯"))
+            },
+        },
+        linux: None,
+    };
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+static INSTALL_GUIDE: super::InstallGuide = super::InstallGuide::hub("https://www.workbuddy.cn/");
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::Workbuddy
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare_catalog(input.home, input.credential)
+            .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn desktop(&self) -> Option<&'static crate::desktop_app_discovery_core::DesktopSpec> {
+        Some(&DESKTOP)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::OpenUnlessRunning
+    }
+
+    fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
+        Ok(vec![home.join(".workbuddy/models.json")])
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

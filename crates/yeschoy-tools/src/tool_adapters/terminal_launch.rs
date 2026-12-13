@@ -87,15 +87,20 @@ fn path_text(path: &Path, platform: Platform) -> Result<String, AdapterFailure> 
     Ok(value)
 }
 
-/// 在终端里开这个应用时要跟在程序后面的固定参数，按先后试：前一种退出码不是 0
-/// 才试后一种。别的应用都是直接开，只有 OpenClaw 不是——它的终端界面默认去连
-/// Gateway，Gateway 没开就发不出消息；`--local` 不用 Gateway，但 Gateway 开着时
-/// 它会拒绝并让人去掉 `--local`（2026.11.6 两种情况都实测过）。
-fn launch_attempts(tool_id: &str) -> &'static [&'static [&'static str]] {
-    match tool_id {
-        "openclaw" => &[&["tui", "--local"], &["tui"]],
-        _ => &[&[]],
-    }
+/// 在终端里打开命令行工具的规格，由各适配器通过 `ToolAdapter::handoff()` 声明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalHandoff {
+    /// 跟在程序后面的固定参数，按先后试：前一种退出码不是 0 才试后一种。
+    pub attempts: &'static [&'static [&'static str]],
+    /// 是否在终端脚本里为回环地址补 `NO_PROXY`（只给 Codex CLI）。
+    pub loopback_no_proxy: bool,
+}
+
+impl TerminalHandoff {
+    pub const PLAIN: Self = Self {
+        attempts: &[&[]],
+        loopback_no_proxy: false,
+    };
 }
 
 fn with_arguments(program: String, arguments: &[&str]) -> String {
@@ -235,21 +240,17 @@ pub(crate) fn select_cli_workspace(home: &Path) -> Result<PathBuf, AdapterFailur
 fn build_plan(
     platform: Platform,
     installation: &ResolvedInstallation,
-    tool_id: &str,
+    spec: TerminalHandoff,
     workspace: &Path,
     windows_root: Option<&Path>,
 ) -> Result<LaunchPlan, AdapterFailure> {
-    // `codex_cli`：Codex 接入记录仍是 `codex_desktop`，装的是命令行版时在终端里开。
-    if !matches!(
-        tool_id,
-        "claude_code" | "pi" | "opencode" | "cline" | "hermes" | "openclaw" | "codex_cli"
-    ) {
+    if spec.attempts.is_empty() {
         return Err(failure("invalid_launch_target"));
     }
     let executable = path_text(&installation.path, platform)?;
     let workspace = path_text(workspace, platform)?;
-    let attempts = launch_attempts(tool_id);
-    let loopback_no_proxy = tool_id == "codex_cli";
+    let attempts = spec.attempts;
+    let loopback_no_proxy = spec.loopback_no_proxy;
     match platform {
         Platform::MacOs => {
             let runtime_directories = common::cli_runtime_directories(&installation.path)
@@ -498,20 +499,19 @@ fn execute(plan: &LaunchPlan) -> Result<(), AdapterFailure> {
 /// Run bounded native terminal handoff away from the async command executor.
 pub async fn launch_async(
     installation: &ResolvedInstallation,
-    tool_id: &str,
+    spec: TerminalHandoff,
     home: &Path,
 ) -> Result<(), AdapterFailure> {
     let installation = installation.clone();
-    let tool_id = tool_id.to_owned();
     let home = home.to_owned();
-    tokio::task::spawn_blocking(move || launch(&installation, &tool_id, &home))
+    tokio::task::spawn_blocking(move || launch(&installation, spec, &home))
         .await
         .map_err(|_| failure("terminal_launch_failed"))?
 }
 
 pub(crate) fn launch(
     installation: &ResolvedInstallation,
-    tool_id: &str,
+    spec: TerminalHandoff,
     home: &Path,
 ) -> Result<(), AdapterFailure> {
     #[cfg(target_os = "macos")]
@@ -520,7 +520,7 @@ pub(crate) fn launch(
     let platform = Platform::Windows;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (installation, tool_id, home);
+        let _ = (installation, spec, home);
         return Err(AdapterFailure::UnsupportedProfile);
     }
 
@@ -534,7 +534,7 @@ pub(crate) fn launch(
         let plan = build_plan(
             platform,
             installation,
-            tool_id,
+            spec,
             &workspace,
             system_root.as_deref(),
         )?;
@@ -548,6 +548,15 @@ pub(crate) fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_adapters::{adapter, Handoff};
+    use crate::tool_registry::ToolId;
+
+    fn terminal_spec(tool: ToolId) -> TerminalHandoff {
+        match adapter(tool).handoff() {
+            Handoff::Terminal(spec) | Handoff::DesktopOrTerminal(spec) => spec,
+            other => panic!("expected terminal handoff for {tool:?}, got {other:?}"),
+        }
+    }
 
     #[tokio::test]
     async fn terminal_async_handoff_preserves_validation_failure_without_launching() {
@@ -555,7 +564,10 @@ mod tests {
             &ResolvedInstallation {
                 path: "/synthetic/nonexistent/pi".into(),
             },
-            "not-a-supported-tool",
+            TerminalHandoff {
+                attempts: &[],
+                loopback_no_proxy: false,
+            },
             Path::new("/synthetic"),
         )
         .await;
@@ -564,11 +576,11 @@ mod tests {
 
     #[test]
     fn only_codex_gets_the_loopback_proxy_bypass() {
-        let plan = |platform, path: &str, tool| {
+        let plan = |platform, path: &str, tool: ToolId| {
             build_plan(
                 platform,
                 &ResolvedInstallation { path: path.into() },
-                tool,
+                terminal_spec(tool),
                 Path::new(if platform == Platform::Windows {
                     r"C:\native"
                 } else {
@@ -578,15 +590,24 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(plan(Platform::Windows, r"C:\native\codex.exe", "codex_cli").loopback_no_proxy);
-        assert!(!plan(Platform::Windows, r"C:\native\hermes.exe", "hermes").loopback_no_proxy);
+        assert!(
+            plan(
+                Platform::Windows,
+                r"C:\native\codex.exe",
+                ToolId::CodexDesktop
+            )
+            .loopback_no_proxy
+        );
+        assert!(
+            !plan(Platform::Windows, r"C:\native\hermes.exe", ToolId::Hermes).loopback_no_proxy
+        );
         let mac = |tool| {
             plan(Platform::MacOs, "/native/bin/tool", tool)
                 .mac_command
                 .unwrap()
         };
-        assert!(mac("codex_cli").contains("export NO_PROXY no_proxy"));
-        assert!(!mac("hermes").contains("NO_PROXY"));
+        assert!(mac(ToolId::CodexDesktop).contains("export NO_PROXY no_proxy"));
+        assert!(!mac(ToolId::Hermes).contains("NO_PROXY"));
     }
 
     #[test]
@@ -594,10 +615,11 @@ mod tests {
         let installation = ResolvedInstallation {
             path: "/native/含 空格 O'Brian;$()&`/pi".into(),
         };
+        let pi_spec = terminal_spec(ToolId::Pi);
         let plan = build_plan(
             Platform::MacOs,
             &installation,
-            "pi",
+            pi_spec,
             Path::new("/native/我的项目"),
             None,
         )
@@ -623,7 +645,7 @@ mod tests {
             &ResolvedInstallation {
                 path: r"C:\native\pi.exe".into(),
             },
-            "pi",
+            pi_spec,
             Path::new(r"C:\native"),
             Some(Path::new(r"C:\Windows")),
         )
@@ -638,21 +660,22 @@ mod tests {
             Err(AdapterFailure::LaunchError("terminal_launch_failed"))
         ));
         assert!(called);
-        for tool in ["dsh_web", "codex_desktop", "pi;id", "../../pi"] {
-            assert!(build_plan(
-                Platform::MacOs,
-                &installation,
-                tool,
-                Path::new("/native"),
-                None
-            )
-            .is_err());
-        }
+        assert!(build_plan(
+            Platform::MacOs,
+            &installation,
+            TerminalHandoff {
+                attempts: &[],
+                loopback_no_proxy: false,
+            },
+            Path::new("/native"),
+            None
+        )
+        .is_err());
         for path in ["relative/pi", "/native/pi\ncommand"] {
             assert!(build_plan(
                 Platform::MacOs,
                 &ResolvedInstallation { path: path.into() },
-                "pi",
+                pi_spec,
                 Path::new("/native"),
                 None
             )
@@ -673,12 +696,13 @@ mod tests {
 
     #[test]
     fn openclaw_opens_its_local_chat_and_falls_back_to_the_gateway_one() {
+        let openclaw = terminal_spec(ToolId::Openclaw);
         let mac = build_plan(
             Platform::MacOs,
             &ResolvedInstallation {
                 path: "/native/bin/openclaw".into(),
             },
-            "openclaw",
+            openclaw,
             Path::new("/native/work"),
             None,
         )
@@ -695,7 +719,7 @@ mod tests {
                 &ResolvedInstallation {
                     path: r"C:\native\openclaw.cmd".into(),
                 },
-                "openclaw",
+                openclaw,
                 Path::new(r"C:\native"),
                 Some(Path::new(r"C:\Windows")),
             )
@@ -711,7 +735,7 @@ mod tests {
                 &ResolvedInstallation {
                     path: r"C:\native\openclaw.exe".into(),
                 },
-                "openclaw",
+                openclaw,
                 Path::new(r"C:\native"),
                 Some(Path::new(r"C:\Windows")),
             )
@@ -741,7 +765,7 @@ mod tests {
             executable.to_str().unwrap(),
             directory.to_str().unwrap(),
             &[],
-            launch_attempts("openclaw"),
+            terminal_spec(ToolId::Openclaw).attempts,
             false,
         );
         let calls = directory.join("openclaw.calls");
@@ -762,13 +786,14 @@ mod tests {
 
     #[test]
     fn windows_terminal_plan_preserves_literal_unicode_and_shell_metacharacters() {
+        let pi_spec = terminal_spec(ToolId::Pi);
         let target = r"C:\Users\用户 O'Brian ‘smart’ & %NAME% ! $() `;\pi.cmd";
         let plan = build_plan(
             Platform::Windows,
             &ResolvedInstallation {
                 path: target.into(),
             },
-            "pi",
+            pi_spec,
             Path::new(r"C:\Users\用户 O'Brian"),
             Some(Path::new(r"C:\Windows")),
         )
@@ -820,7 +845,7 @@ mod tests {
                 &ResolvedInstallation {
                     path: invalid.into()
                 },
-                "pi",
+                pi_spec,
                 Path::new(r"C:\Users\example"),
                 Some(Path::new(r"C:\Windows"))
             )
@@ -842,7 +867,7 @@ mod tests {
         let plan = build_plan(
             Platform::MacOs,
             &ResolvedInstallation { path: executable },
-            "pi",
+            terminal_spec(ToolId::Pi),
             &home,
             None,
         )
@@ -913,7 +938,7 @@ mod tests {
         let plan = build_plan(
             Platform::MacOs,
             &launcher.installation(),
-            "pi",
+            terminal_spec(ToolId::Pi),
             launcher.path.parent().unwrap(),
             None,
         )

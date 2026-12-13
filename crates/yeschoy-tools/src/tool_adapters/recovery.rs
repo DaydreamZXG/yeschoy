@@ -18,11 +18,12 @@ use std::{
 use serde_json::Value;
 
 use super::common::FileChange;
-use super::{
-    claude_code, claude_desktop, cline, codex_desktop, cursorpp, dsh_web, hermes, openclaw,
-    opencode, pi, workbuddy, zcode,
-};
+use super::{dsh_web, workbuddy};
 use crate::{tool_credentials::ToolCredential, tool_registry::ToolId};
+
+/// 取密钥命令跟随客户端新位置的纯函数类型。
+pub type FollowedFn =
+    fn(path: &Path, bytes: &[u8], current: &Path, quote: fn(&str) -> String) -> Option<Vec<u8>>;
 
 /// 整份文件由应用自己还原之后的样子。
 pub enum WholeFile {
@@ -70,7 +71,7 @@ impl Legacy<'_> {
     }
 }
 
-pub trait ToolRecovery {
+pub trait ToolRecovery: Sync {
     /// 文件是不是还是接入时写下的样子。有的应用自己和用户平时就会改这份文件，只看
     /// 我们写的那一块还在不在、还是不是那个样子。`None`：这份文件不归我管，按字节比。
     fn still_ours(&self, _path: &Path, _ours: &[u8], _now: &[u8]) -> Option<bool> {
@@ -83,16 +84,23 @@ pub trait ToolRecovery {
         None
     }
 
+    /// 只有 `ToolSpec.helper_served` 的应用返回 `Some`：声明如何把配置里的取密钥命令
+    /// 换到客户端的新位置。`adapter_declarations_are_consistent` 双向核对它与 `helper_served`。
+    fn follower(&self) -> Option<FollowedFn> {
+        None
+    }
+
     /// 配置里写的取密钥命令换成客户端现在的位置之后的样子。不用换、认不出都是
     /// `None`。除了那条路径，一个字节都不动。只有 `ToolSpec.helper_served` 的应用要填。
     fn followed(
         &self,
-        _path: &Path,
-        _bytes: &[u8],
-        _current: &Path,
-        _quote: fn(&str) -> String,
+        path: &Path,
+        bytes: &[u8],
+        current: &Path,
+        quote: fn(&str) -> String,
     ) -> Option<Vec<u8>> {
-        None
+        self.follower()
+            .and_then(|follow| follow(path, bytes, current, quote))
     }
 
     /// 文件有应用自己的还法，通用的三方合并还不对：整份交给应用。`None`：这份文件走
@@ -187,21 +195,7 @@ pub fn is_list_document(path: &Path) -> bool {
 }
 
 pub fn rules(tool: ToolId) -> &'static dyn ToolRecovery {
-    match tool {
-        ToolId::ClaudeCode => &claude_code::Recovery,
-        ToolId::ClaudeDesktop => &claude_desktop::Recovery,
-        ToolId::CodexDesktop => &codex_desktop::Recovery,
-        ToolId::Pi => &pi::Recovery,
-        ToolId::Opencode => &opencode::Recovery,
-        ToolId::DshWeb => &dsh_web::WebRecovery,
-        ToolId::Workbuddy => &workbuddy::Recovery,
-        ToolId::DshDesktop => &dsh_web::DesktopRecovery,
-        ToolId::Cline => &cline::Recovery,
-        ToolId::Hermes => &hermes::Recovery,
-        ToolId::Openclaw => &openclaw::Recovery,
-        ToolId::Cursorpp => &cursorpp::Recovery,
-        ToolId::Zcode => &zcode::Recovery,
-    }
+    super::adapter(tool).recovery()
 }
 
 /// JSON 配置里的取密钥命令跟着客户端换位置：按 JSON 里实际写的样子（转义后）整段

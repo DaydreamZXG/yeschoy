@@ -268,6 +268,30 @@ impl Prepared {
     }
 }
 
+/// 每家供应商的 `apiKey` 写成 `!<命令>`。
+fn follow_helper(
+    _path: &Path,
+    bytes: &[u8],
+    current: &Path,
+    quote: fn(&str) -> String,
+) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let root: Value = serde_json::from_str(text).ok()?;
+    let commands: Vec<&str> = root["providers"]
+        .as_object()
+        .into_iter()
+        .flat_map(|providers| providers.values())
+        .filter_map(|provider| provider["apiKey"].as_str()?.strip_prefix('!'))
+        .collect();
+    super::recovery::follow_commands_in_json(
+        text,
+        &commands,
+        crate::tool_registry::ToolId::Pi,
+        current,
+        quote,
+    )
+}
+
 /// 还原引擎向 Pi 要的东西（见 `recovery`）。
 pub(crate) struct Recovery;
 
@@ -276,29 +300,8 @@ impl super::recovery::ToolRecovery for Recovery {
         refreshed(bytes)
     }
 
-    /// 每家供应商的 `apiKey` 写成 `!<命令>`。
-    fn followed(
-        &self,
-        _path: &Path,
-        bytes: &[u8],
-        current: &Path,
-        quote: fn(&str) -> String,
-    ) -> Option<Vec<u8>> {
-        let text = std::str::from_utf8(bytes).ok()?;
-        let root: Value = serde_json::from_str(text).ok()?;
-        let commands: Vec<&str> = root["providers"]
-            .as_object()
-            .into_iter()
-            .flat_map(|providers| providers.values())
-            .filter_map(|provider| provider["apiKey"].as_str()?.strip_prefix('!'))
-            .collect();
-        super::recovery::follow_commands_in_json(
-            text,
-            &commands,
-            crate::tool_registry::ToolId::Pi,
-            current,
-            quote,
-        )
+    fn follower(&self) -> Option<super::recovery::FollowedFn> {
+        Some(follow_helper)
     }
 
     fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
@@ -318,6 +321,119 @@ impl super::recovery::ToolRecovery for Recovery {
     /// 退役的旧网关端口 15730。
     fn outdated_gateway(&self, files: &[FileChange]) -> bool {
         any_file_mentions(files, "127.0.0.1:15730")
+    }
+}
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+static INSTALL_GUIDE: super::InstallGuide = super::InstallGuide {
+    packages: &[
+        super::PlatformPackage {
+            os: "macos",
+            arch: Some("arm64"),
+            url: "https://github.com/earendil-works/pi/releases/latest/download/pi-darwin-arm64.tar.gz",
+        },
+        super::PlatformPackage {
+            os: "macos",
+            arch: Some("x64"),
+            url: "https://github.com/earendil-works/pi/releases/latest/download/pi-darwin-x64.tar.gz",
+        },
+        super::PlatformPackage {
+            os: "linux",
+            arch: Some("arm64"),
+            url: "https://github.com/earendil-works/pi/releases/latest/download/pi-linux-arm64.tar.gz",
+        },
+        super::PlatformPackage {
+            os: "linux",
+            arch: Some("x64"),
+            url: "https://github.com/earendil-works/pi/releases/latest/download/pi-linux-x64.tar.gz",
+        },
+        super::PlatformPackage {
+            os: "windows",
+            arch: Some("arm64"),
+            url: "https://github.com/earendil-works/pi/releases/latest/download/pi-windows-arm64.zip",
+        },
+        super::PlatformPackage {
+            os: "windows",
+            arch: Some("x64"),
+            url: "https://github.com/earendil-works/pi/releases/latest/download/pi-windows-x64.zip",
+        },
+    ],
+    hub: "https://github.com/earendil-works/pi/releases/latest",
+};
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::Pi
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        let models = input.credential.model_ids();
+        prepare_catalog(
+            input.home,
+            &input.credential.origin,
+            &input.credential.model_id,
+            &models,
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn prepare_legacy(
+        &self,
+        home: &Path,
+        credential: &crate::tool_credentials::ToolCredential,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare(home, &credential.origin, &credential.model_id)
+            .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::Terminal(super::terminal_launch::TerminalHandoff::PLAIN)
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &["PI_CODING_AGENT_DIR"]
+    }
+
+    fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
+        Ok(vec![
+            home.join(".pi/agent/models.json"),
+            home.join(".pi/agent/settings.json"),
+        ])
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
+    }
+
+    /// Pi 直连厂商，但在配置 `headers` 里写上了会话标记。
+    fn supports_session_header(&self) -> bool {
+        true
     }
 }
 

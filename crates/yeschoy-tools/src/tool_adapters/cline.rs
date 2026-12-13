@@ -425,6 +425,75 @@ impl super::recovery::ToolRecovery for Recovery {
     }
 }
 
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+static RUNTIME: super::GlobalBridgeRuntime = super::GlobalBridgeRuntime {
+    port: 15733,
+    needs_shell: false,
+    bridge: crate::cline_bridge::global,
+    resume: || Box::pin(resume_if_configured()),
+};
+
+static INSTALL_GUIDE: super::InstallGuide =
+    super::InstallGuide::hub("https://docs.cline.bot/getting-started/installing-cline");
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::Cline
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        // Cline 一次只用一个型号，同样只写本地令牌。
+        prepare(
+            input.home,
+            &input.credential.model_id,
+            input.credential.local_gateway_token.as_deref(),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&RUNTIME)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::Terminal(super::terminal_launch::TerminalHandoff::PLAIN)
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &RELOCATING_VARIABLES
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

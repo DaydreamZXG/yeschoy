@@ -1,3 +1,4 @@
+pub mod adapter;
 pub(crate) mod catalog_rules;
 pub mod claude_code;
 pub mod claude_desktop;
@@ -18,17 +19,154 @@ pub mod terminal_launch;
 pub(crate) mod workbuddy;
 pub(crate) mod zcode;
 
+pub(crate) use adapter::GlobalBridgeRuntime;
+pub use adapter::{
+    AdapterRuntimes, BoxFuture, Handoff, InstallGuide, LocalRuntime, PlatformPackage, PrepareInput,
+    PreparedChange, RuntimeHandles, ToolAdapter,
+};
+
 use std::path::{Path, PathBuf};
 
 use futures::{stream, StreamExt};
 use serde::Serialize;
 
 use crate::claude_bridge::ClaudeTransport;
+use crate::desktop_app_discovery::{
+    DesktopActivationCandidate, DesktopAppScanRequest, DesktopAppScanResponse,
+};
+use crate::desktop_app_discovery_core::{DesktopLaunchTarget, DesktopSpec};
 use crate::local_bridge::BridgeFailure;
+use crate::manual_locations::{ManualLocationRequest, ManualLocationResult};
 use crate::platform::user_home;
 use crate::tool_credentials::{self, ToolCredential};
 use crate::tool_registry::{Install, ToolId, TOOLS};
-use crate::{desktop_app_discovery, tool_discovery};
+use crate::{desktop_app_discovery, manual_locations, shell_environment, tool_discovery};
+
+/// 全仓库唯一的按应用穷尽匹配：新增应用不在这里注册适配器就编译不过。
+pub fn adapter(tool: ToolId) -> &'static dyn ToolAdapter {
+    match tool {
+        ToolId::ClaudeCode => &claude_code::Adapter,
+        ToolId::ClaudeDesktop => &claude_desktop::Adapter,
+        ToolId::CodexDesktop => &codex_desktop::Adapter,
+        ToolId::Pi => &pi::Adapter,
+        ToolId::Opencode => &opencode::Adapter,
+        ToolId::Cline => &cline::Adapter,
+        ToolId::Hermes => &hermes::Adapter,
+        ToolId::Openclaw => &openclaw::Adapter,
+        ToolId::DshWeb => &dsh_web::WebAdapter,
+        ToolId::DshDesktop => &dsh_web::DesktopAdapter,
+        ToolId::Workbuddy => &workbuddy::Adapter,
+        ToolId::Cursorpp => &cursorpp::Adapter,
+        ToolId::Zcode => &zcode::Adapter,
+    }
+}
+
+pub fn all_adapters() -> impl Iterator<Item = &'static dyn ToolAdapter> {
+    TOOLS.iter().map(|spec| adapter(spec.id))
+}
+
+pub fn desktop_spec(tool_id: &str) -> Option<&'static DesktopSpec> {
+    ToolId::from_slug(tool_id).and_then(|tool| adapter(tool).desktop())
+}
+
+pub fn desktop_specs() -> Vec<&'static DesktopSpec> {
+    all_adapters().filter_map(ToolAdapter::desktop).collect()
+}
+
+pub fn primary_desktop_specs() -> Vec<&'static DesktopSpec> {
+    all_adapters()
+        .filter_map(ToolAdapter::desktop)
+        .filter(|spec| spec.primary_v1)
+        .collect()
+}
+
+pub fn adapter_env_vars() -> Vec<&'static str> {
+    let mut vars = Vec::new();
+    for item in all_adapters() {
+        for &key in item.env_vars() {
+            if !vars.contains(&key) {
+                vars.push(key);
+            }
+        }
+    }
+    vars
+}
+
+/// 用所有适配器声明的环境变量并集初始化登录 shell 探测。
+pub async fn initialize_shell_environment() {
+    let vars = adapter_env_vars();
+    shell_environment::initialize_with(&vars).await;
+}
+
+/// 启动时恢复所有已配置的本地转发。
+///
+/// 不依赖登录 shell 环境变量的转发和 `initialize_shell_environment()` 并行启动，
+/// 避免慢速 `.zshrc` 拖慢 Claude / OpenCode / Cline 监听；依赖环境变量（如
+/// `CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_*`）的等探测结束再依次恢复。
+pub async fn resume_runtimes(runtimes: AdapterRuntimes) {
+    let handles = runtimes.handles();
+    tokio::join!(
+        async {
+            initialize_shell_environment().await;
+            for item in all_adapters() {
+                if let Some(runtime) = item.runtime() {
+                    if runtime.needs_shell_environment() {
+                        runtime.resume_if_configured(handles).await;
+                    }
+                }
+            }
+        },
+        async {
+            let resumes: Vec<_> = all_adapters()
+                .filter_map(ToolAdapter::runtime)
+                .filter(|runtime| !runtime.needs_shell_environment())
+                .map(|runtime| runtime.resume_if_configured(handles))
+                .collect();
+            futures::future::join_all(resumes).await;
+        },
+    );
+}
+
+pub fn activation_candidates(tool_id: &str) -> Vec<DesktopActivationCandidate> {
+    desktop_spec(tool_id)
+        .map(desktop_app_discovery::activation_candidates_for)
+        .unwrap_or_default()
+}
+
+pub fn resolve_launch_target(tool_id: &str, path: &Path) -> Option<DesktopLaunchTarget> {
+    let spec = desktop_spec(tool_id)?;
+    desktop_app_discovery::resolve_launch_target_for(spec, path)
+}
+
+pub fn discovery_desktop_apps_scan(
+    request: DesktopAppScanRequest,
+) -> Result<DesktopAppScanResponse, String> {
+    let specs = primary_desktop_specs();
+    desktop_app_discovery::scan_desktop_apps_for(&specs, request)
+}
+
+pub async fn location_pick(
+    owner_window: isize,
+    request: ManualLocationRequest,
+) -> Result<ManualLocationResult, String> {
+    manual_locations::location_pick_with(owner_window, request, desktop_spec).await
+}
+
+pub fn launch_desktop(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
+    desktop_launch::launch(tool_id, path)
+}
+
+/// 这一家厂商的预设能不能接这个应用：表里没有的站点照常放行；要求固定会话标记的
+/// 厂商，只放行声明自己能补上该标记的适配器（过桥的或自己写进配置的）。
+pub fn preset_allows_tool(origin: &str, tool_id: &str) -> bool {
+    let Some(preset) = crate::provider_presets::for_origin(origin) else {
+        return true;
+    };
+    if !preset.requires_session_header() {
+        return true;
+    }
+    ToolId::from_slug(tool_id).is_some_and(|tool| adapter(tool).supports_session_header())
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdapterFailure {
@@ -265,15 +403,14 @@ async fn observe(tool_id: &str) -> Vec<ObservedInstallation> {
     if !tool.is_desktop() {
         return Vec::new();
     }
-    let observed: Vec<ObservedInstallation> =
-        desktop_app_discovery::activation_candidates(tool.slug())
-            .into_iter()
-            .map(|candidate| ObservedInstallation {
-                path: candidate.path,
-                version: candidate.version,
-                location: candidate.location_hint,
-            })
-            .collect();
+    let observed: Vec<ObservedInstallation> = activation_candidates(tool.slug())
+        .into_iter()
+        .map(|candidate| ObservedInstallation {
+            path: candidate.path,
+            version: candidate.version,
+            location: candidate.location_hint,
+        })
+        .collect();
     if tool == ToolId::CodexDesktop {
         let cli = observe_cli(codex_desktop::CLI_EXECUTABLE).await;
         return with_codex_cli(observed, cli);
@@ -472,100 +609,6 @@ pub enum ModelTransport {
     Codex(tool_credentials::CodexTransport),
 }
 
-/// 一个应用拼好、还没落盘的配置改动。
-pub enum PreparedAdapter {
-    ClaudeCode(claude_code::Prepared),
-    ClaudeDesktop(claude_desktop::Prepared),
-    CodexDesktop(codex_desktop::Prepared),
-    Pi(pi::Prepared),
-    OpenCode(opencode::Prepared),
-    Cline(cline::Prepared),
-    Hermes(hermes::Prepared),
-    OpenClaw(openclaw::Prepared),
-    /// Both DSH profiles: `dsh_web` and `dsh_desktop`.
-    Dsh(dsh_web::Prepared),
-    WorkBuddy(workbuddy::Prepared),
-    CursorPP(cursorpp::Prepared),
-    ZCode(zcode::Prepared),
-}
-
-impl PreparedAdapter {
-    pub fn changes(&self) -> &[common::FileChange] {
-        match self {
-            Self::ClaudeCode(v) => v.changes(),
-            Self::ClaudeDesktop(v) => v.changes(),
-            Self::CodexDesktop(v) => v.changes(),
-            Self::Pi(v) => v.changes(),
-            Self::OpenCode(v) => v.changes(),
-            Self::Cline(v) => v.changes(),
-            Self::Hermes(v) => v.changes(),
-            Self::OpenClaw(v) => v.changes(),
-            Self::Dsh(v) => v.changes(),
-            Self::WorkBuddy(v) => v.changes(),
-            Self::CursorPP(v) => v.changes(),
-            Self::ZCode(v) => v.changes(),
-        }
-    }
-
-    pub fn codex_provider_id(&self) -> Option<&str> {
-        match self {
-            Self::CodexDesktop(value) => Some(value.provider_id()),
-            _ => None,
-        }
-    }
-
-    pub fn commit(&mut self) -> Result<(), AdapterFailure> {
-        match self {
-            Self::ClaudeCode(value) => value.commit(),
-            Self::ClaudeDesktop(value) => value.commit(),
-            Self::CodexDesktop(value) => value.commit(),
-            Self::Pi(value) => value.commit(),
-            Self::OpenCode(value) => value.commit(),
-            Self::Cline(value) => value.commit(),
-            Self::Hermes(value) => value.commit(),
-            Self::OpenClaw(value) => value.commit(),
-            Self::Dsh(value) => value.commit(),
-            Self::WorkBuddy(value) => value.commit(),
-            Self::CursorPP(value) => value.commit(),
-            Self::ZCode(value) => value.commit(),
-        }
-    }
-
-    pub fn rollback(&mut self) -> Result<(), AdapterFailure> {
-        match self {
-            Self::ClaudeCode(value) => value.rollback(),
-            Self::ClaudeDesktop(value) => value.rollback(),
-            Self::CodexDesktop(value) => value.rollback(),
-            Self::Pi(value) => value.rollback(),
-            Self::OpenCode(value) => value.rollback(),
-            Self::Cline(value) => value.rollback(),
-            Self::Hermes(value) => value.rollback(),
-            Self::OpenClaw(value) => value.rollback(),
-            Self::Dsh(value) => value.rollback(),
-            Self::WorkBuddy(value) => value.rollback(),
-            Self::CursorPP(value) => value.rollback(),
-            Self::ZCode(value) => value.rollback(),
-        }
-    }
-
-    fn validate_existing(&self) -> Result<(), AdapterFailure> {
-        match self {
-            Self::ClaudeCode(value) => value.validate_existing(),
-            Self::ClaudeDesktop(value) => value.validate_existing(),
-            Self::CodexDesktop(value) => value.validate_existing(),
-            Self::Pi(value) => value.validate_existing(),
-            Self::OpenCode(value) => value.validate_existing(),
-            Self::Cline(value) => value.validate_existing(),
-            Self::Hermes(value) => value.validate_existing(),
-            Self::OpenClaw(value) => value.validate_existing(),
-            Self::Dsh(value) => value.validate_existing(),
-            Self::WorkBuddy(value) => value.validate_existing(),
-            Self::CursorPP(value) => value.validate_existing(),
-            Self::ZCode(value) => value.validate_existing(),
-        }
-    }
-}
-
 /// 按凭据里的型号名单拼出应用该有的配置，只在内存里，不碰盘。接入写盘前、
 /// 「打开使用」和连接列表检查设置有没有被改过，都走这一处分派。
 ///
@@ -577,67 +620,13 @@ pub fn prepare_catalog(
     credential: &ToolCredential,
     transport: Option<ModelTransport>,
     codex_provider_hint: Option<&str>,
-) -> Result<PreparedAdapter, AdapterFailure> {
-    let models = credential.model_ids();
-    let model = credential.model_id.as_str();
-    let origin = credential.origin.as_str();
-    let local = credential.local_gateway_token.as_deref();
-    // 穷尽匹配：新增应用不写明怎么拼配置就编译不过。
-    match tool {
-        ToolId::ClaudeCode => claude_code::prepare_catalog(
-            home,
-            origin,
-            model,
-            match transport {
-                Some(ModelTransport::Claude(v)) => v,
-                _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
-            },
-            local,
-            &models,
-        )
-        .map(PreparedAdapter::ClaudeCode),
-        ToolId::ClaudeDesktop => claude_desktop::prepare_catalog(home, model, local, &models)
-            .map(PreparedAdapter::ClaudeDesktop),
-        ToolId::CodexDesktop => codex_desktop::prepare_catalog_with_provider_hint(
-            home,
-            origin,
-            model,
-            match transport {
-                Some(ModelTransport::Codex(v)) => v,
-                _ => return Err(AdapterFailure::ConfigurationFailed("invalid_request")),
-            },
-            Some(credential.upstream_key()),
-            &models,
-            codex_provider_hint,
-        )
-        .map(PreparedAdapter::CodexDesktop),
-        ToolId::Pi => pi::prepare_catalog(home, origin, model, &models).map(PreparedAdapter::Pi),
-        // 只写本地令牌：中转站 key 留在钥匙串里，由 opencode_bridge 转发时取。
-        ToolId::Opencode => {
-            opencode::prepare_catalog(home, model, &models, local).map(PreparedAdapter::OpenCode)
-        }
-        // Cline 一次只用一个型号，同样只写本地令牌。
-        ToolId::Cline => cline::prepare(home, model, local).map(PreparedAdapter::Cline),
-        ToolId::Hermes => hermes::prepare(home, model, local).map(PreparedAdapter::Hermes),
-        // OpenClaw 和 OpenCode 一样能在自己的界面里换型号：整份名单都写进去。
-        ToolId::Openclaw => {
-            openclaw::prepare_catalog(home, model, &models, local).map(PreparedAdapter::OpenClaw)
-        }
-        // One DSH provider per billing group, each with its own scoped key.
-        ToolId::DshWeb => {
-            dsh_web::prepare_catalog(home, origin, model, &dsh_web::routes(credential))
-                .map(PreparedAdapter::Dsh)
-        }
-        ToolId::DshDesktop => {
-            dsh_web::prepare_desktop_catalog(home, origin, model, &dsh_web::routes(credential))
-                .map(PreparedAdapter::Dsh)
-        }
-        ToolId::Workbuddy => {
-            workbuddy::prepare_catalog(home, credential).map(PreparedAdapter::WorkBuddy)
-        }
-        ToolId::Cursorpp => cursorpp::prepare(home, credential).map(PreparedAdapter::CursorPP),
-        ToolId::Zcode => zcode::prepare(home, credential).map(PreparedAdapter::ZCode),
-    }
+) -> Result<Box<dyn PreparedChange>, AdapterFailure> {
+    adapter(tool).prepare(&PrepareInput {
+        home,
+        credential,
+        transport,
+        codex_provider_hint,
+    })
 }
 
 /// 已接好的应用，配置还是不是这份凭据该有的样子。只读：`prepare` 只在内存里拼出该写的
@@ -648,8 +637,8 @@ pub fn validate_settings(
     tool: &str,
     credential: &ToolCredential,
 ) -> Result<(), AdapterFailure> {
+    let tool = ToolId::from_slug(tool).ok_or(AdapterFailure::UnsupportedProfile)?;
     if credential.has_model_set() {
-        let tool = ToolId::from_slug(tool).ok_or(AdapterFailure::UnsupportedProfile)?;
         let transport = match tool {
             ToolId::ClaudeCode => Some(ModelTransport::Claude(
                 if credential.claude_transport.as_deref() == Some("chat_bridge") {
@@ -671,91 +660,9 @@ pub fn validate_settings(
     }
     // Preparation stages bytes in memory only. Validation is read-only and
     // shared with post-write readback, so it tolerates unrelated user settings.
-    match tool {
-        "claude_code" => {
-            let transport = if credential.claude_transport.as_deref() == Some("chat_bridge") {
-                if credential.local_gateway_token.is_none() {
-                    return Err(AdapterFailure::SecureStorageUnavailable);
-                }
-                ClaudeTransport::ChatBridge
-            } else {
-                ClaudeTransport::DirectAnthropic
-            };
-            claude_code::prepare(
-                home,
-                &credential.origin,
-                &credential.model_id,
-                transport,
-                credential.local_gateway_token.as_deref(),
-            )?
-            .validate_existing()
-        }
-        "pi" => pi::prepare(home, &credential.origin, &credential.model_id)?.validate_existing(),
-        "opencode" => opencode::prepare_catalog(
-            home,
-            &credential.model_id,
-            std::slice::from_ref(&credential.model_id),
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "cline" => cline::prepare(
-            home,
-            &credential.model_id,
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "hermes" => hermes::prepare(
-            home,
-            &credential.model_id,
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "openclaw" => openclaw::prepare_catalog(
-            home,
-            &credential.model_id,
-            std::slice::from_ref(&credential.model_id),
-            credential.local_gateway_token.as_deref(),
-        )?
-        .validate_existing(),
-        "claude_desktop" => {
-            if credential.local_gateway_token.is_none() {
-                return Err(AdapterFailure::SecureStorageUnavailable);
-            }
-            claude_desktop::prepare(
-                home,
-                &credential.model_id,
-                credential.local_gateway_token.as_deref(),
-            )?
-            .validate_existing()
-        }
-        "codex_desktop" => {
-            let transport = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-                tool_credentials::CodexTransport::ChatBridge
-            } else {
-                tool_credentials::CodexTransport::DirectResponses
-            };
-            codex_desktop::prepare(home, &credential.origin, &credential.model_id, transport)?
-                .validate_existing()
-        }
-        "dsh_web" => dsh_web::prepare_catalog(
-            home,
-            &credential.origin,
-            &credential.model_id,
-            &dsh_web::routes(credential),
-        )?
-        .validate_existing(),
-        "dsh_desktop" => dsh_web::prepare_desktop_catalog(
-            home,
-            &credential.origin,
-            &credential.model_id,
-            &dsh_web::routes(credential),
-        )?
-        .validate_existing(),
-        "workbuddy" => workbuddy::prepare_catalog(home, credential)?.validate_existing(),
-        "cursorpp" => cursorpp::prepare(home, credential)?.validate_existing(),
-        "zcode" => zcode::prepare(home, credential)?.validate_existing(),
-        _ => Err(AdapterFailure::UnsupportedProfile),
-    }
+    adapter(tool)
+        .prepare_legacy(home, credential)?
+        .validate_existing()
 }
 
 // 假 CLI 在 crate 根的 common 里；它装成哪个安装位置是适配器层的类型，所以方法挂在这边。
@@ -1188,5 +1095,150 @@ mod tests {
         other.local_gateway_token = Some(format!("ycg-{}", "b".repeat(64)));
         assert!(validate_settings(&home, "claude_desktop", &other).is_err());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// 守卫：每个适配器的声明与 `tool_registry` 互相一致。
+    /// - 转发桥端口落在 15728..=15739、互不重复、不是退役端口 15722 / 15730
+    /// - `desktop()` 与注册表的桌面属性、macOS bundle id 双向一致
+    /// - `helper_served` 与 `recovery().follower()` 双向一致
+    /// - 环境变量都是合法的大写 ASCII 键且不包含 `PATH`
+    /// - 交付方式、安装引导链接均合法
+    #[test]
+    fn adapter_declarations_are_consistent() {
+        let mut used_ports = std::collections::BTreeMap::<u16, ToolId>::new();
+        for spec in TOOLS {
+            let item = adapter(spec.id);
+            assert_eq!(item.id(), spec.id, "adapter id mismatch for {}", spec.slug);
+
+            if let Some(runtime) = item.runtime() {
+                if let Some(port) = runtime.port() {
+                    assert!(
+                        (15728..=15739).contains(&port),
+                        "{}: port {port} outside 15728..=15739",
+                        spec.slug
+                    );
+                    assert!(
+                        !matches!(port, 15722 | 15730),
+                        "{}: port {port} is a retired gateway port",
+                        spec.slug
+                    );
+                    assert!(
+                        used_ports.insert(port, spec.id).is_none(),
+                        "{}: duplicate port {port}",
+                        spec.slug
+                    );
+                }
+            }
+
+            assert_eq!(
+                item.desktop().is_some(),
+                spec.id.is_desktop(),
+                "{}: desktop() must match Install::Desktop",
+                spec.slug
+            );
+            if let Some(desktop) = item.desktop() {
+                assert_eq!(desktop.tool, spec.id, "{}", spec.slug);
+                assert_eq!(
+                    desktop.macos_bundle_id(),
+                    match spec.install {
+                        Install::Desktop { macos_bundle_id } => macos_bundle_id,
+                        _ => unreachable!(),
+                    },
+                    "{}: macOS bundle id mismatch",
+                    spec.slug
+                );
+                assert!(!desktop.macos_app_names.is_empty(), "{}", spec.slug);
+                assert!(!desktop.windows.executables.is_empty(), "{}", spec.slug);
+                assert!(!desktop.windows.picker_filter.is_empty(), "{}", spec.slug);
+            }
+
+            assert_eq!(
+                item.recovery().follower().is_some(),
+                spec.helper_served,
+                "{}: recovery().follower() must match ToolSpec.helper_served",
+                spec.slug
+            );
+
+            for &var in item.env_vars() {
+                assert_ne!(var, "PATH", "{}: PATH is always probed by base", spec.slug);
+                assert!(
+                    !var.is_empty()
+                        && var
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                    "{}: invalid env var {var:?}",
+                    spec.slug
+                );
+            }
+
+            match item.handoff() {
+                Handoff::Terminal(terminal) => {
+                    assert!(
+                        matches!(spec.install, Install::Cli { .. }),
+                        "{}: Terminal handoff requires Install::Cli",
+                        spec.slug
+                    );
+                    assert!(!terminal.attempts.is_empty(), "{}", spec.slug);
+                }
+                Handoff::DesktopApp | Handoff::OpenUnlessRunning => {
+                    assert!(item.desktop().is_some(), "{}", spec.slug);
+                }
+                Handoff::DesktopOrTerminal(terminal) => {
+                    assert!(item.desktop().is_some(), "{}", spec.slug);
+                    assert!(!terminal.attempts.is_empty(), "{}", spec.slug);
+                }
+                Handoff::DshWeb => {
+                    assert_eq!(spec.id, ToolId::DshWeb);
+                }
+                Handoff::Nothing => {
+                    assert!(
+                        matches!(spec.install, Install::ConfigFolder),
+                        "{}",
+                        spec.slug
+                    );
+                }
+            }
+
+            if let Some(guide) = item.install_guide() {
+                assert!(guide.hub.starts_with("https://"), "{}", spec.slug);
+                for pkg in guide.packages {
+                    assert!(
+                        matches!(pkg.os, "macos" | "windows" | "linux"),
+                        "{}: invalid package os {}",
+                        spec.slug,
+                        pkg.os
+                    );
+                    assert!(pkg.url.starts_with("https://"), "{}", spec.slug);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opencode_go_is_offered_where_the_session_mark_can_be_sent() {
+        for tool in [
+            "opencode",
+            "codex_desktop",
+            "claude_desktop",
+            "claude_code",
+            "pi",
+            "cline",
+            "hermes",
+            "openclaw",
+        ] {
+            assert!(preset_allows_tool("https://opencode.ai", tool), "{tool}");
+        }
+        // 直连厂商且没有自定义请求头的应用，桥补不上会话标记。
+        for tool in ["workbuddy", "dsh_desktop", "dsh_web", "cursorpp", "zcode"] {
+            assert!(!preset_allows_tool("https://opencode.ai", tool), "{tool}");
+        }
+        assert!(preset_allows_tool(
+            "https://api.deepseek.com",
+            "claude_code"
+        ));
+        assert!(preset_allows_tool(
+            "https://relay.example.com",
+            "codex_desktop"
+        ));
     }
 }

@@ -12,6 +12,7 @@
 //! external drive that is not plugged in) is skipped, not deleted, so the
 //! automatic scan takes over and the entry works again once the drive is back.
 
+use crate::desktop_app_discovery_core::DesktopSpec;
 use crate::manual_store::{forget, remember, stored, Rejection};
 use crate::tool_discovery::{executable_filenames, is_executable_candidate, validate_request_id};
 use crate::tool_registry::{Install, ToolId};
@@ -22,15 +23,18 @@ use std::path::{Path, PathBuf};
 pub(crate) enum Kind {
     /// A command-line tool, by executable name.
     Cli(&'static str),
-    /// A desktop application, by discovery app id.
-    Desktop(&'static str),
+    /// A desktop application, by its adapter-declared discovery spec.
+    Desktop(&'static DesktopSpec),
 }
 
-pub(crate) fn kind(tool_id: &str) -> Option<Kind> {
+pub(crate) fn kind(
+    tool_id: &str,
+    desktop_spec: fn(&str) -> Option<&'static DesktopSpec>,
+) -> Option<Kind> {
     let tool = ToolId::from_slug(tool_id)?;
     match tool.spec().install {
         Install::Cli { executable } => Some(Kind::Cli(executable)),
-        Install::Desktop { .. } => Some(Kind::Desktop(tool.slug())),
+        Install::Desktop { .. } => desktop_spec(tool.slug()).map(Kind::Desktop),
         Install::ConfigFolder => None,
     }
 }
@@ -76,7 +80,7 @@ pub(crate) fn cli_location(executable: &str) -> Option<PathBuf> {
 fn validate(kind: Kind, path: &Path) -> Result<PathBuf, Rejection> {
     match kind {
         Kind::Cli(executable) => validate_cli(executable, path),
-        Kind::Desktop(app_id) => crate::desktop_app_discovery::validate_manual(app_id, path),
+        Kind::Desktop(spec) => crate::desktop_app_discovery::validate_manual_for(spec, path),
     }
 }
 
@@ -95,9 +99,20 @@ pub struct ManualLocationResult {
     outcome: &'static str,
 }
 
-fn checked(request: &ManualLocationRequest) -> Result<Kind, String> {
+fn checked(
+    request: &ManualLocationRequest,
+    desktop_spec: fn(&str) -> Option<&'static DesktopSpec>,
+) -> Result<Kind, String> {
     validate_request_id(&request.request_id)?;
-    kind(&request.tool_id).ok_or_else(|| "invalid_tool".to_owned())
+    kind(&request.tool_id, desktop_spec).ok_or_else(|| "invalid_tool".to_owned())
+}
+
+fn checked_locatable(request: &ManualLocationRequest) -> Result<(), String> {
+    validate_request_id(&request.request_id)?;
+    match ToolId::from_slug(&request.tool_id).map(|tool| tool.spec().install) {
+        Some(Install::Cli { .. } | Install::Desktop { .. }) => Ok(()),
+        _ => Err("invalid_tool".to_owned()),
+    }
 }
 
 fn result(request: ManualLocationRequest, outcome: &'static str) -> ManualLocationResult {
@@ -112,11 +127,12 @@ fn result(request: ManualLocationRequest, outcome: &'static str) -> ManualLocati
 /// `owner_window` is the native handle of the window the dialog belongs to
 /// (an HWND on Windows, where the dialog must stay in front of it); 0 when
 /// there is none. Other platforms run a separate chooser process and ignore it.
-pub async fn location_pick(
+pub(crate) async fn location_pick_with(
     owner_window: isize,
     request: ManualLocationRequest,
+    desktop_spec: fn(&str) -> Option<&'static DesktopSpec>,
 ) -> Result<ManualLocationResult, String> {
-    let kind = checked(&request)?;
+    let kind = checked(&request, desktop_spec)?;
     let display_name = crate::tool_registry::display_name(&request.tool_id).unwrap_or_default();
     let picked = match picker::pick(owner_window, kind, display_name).await {
         Ok(Some(path)) => path,
@@ -154,7 +170,7 @@ pub async fn location_pick(
 pub async fn location_clear(
     request: ManualLocationRequest,
 ) -> Result<ManualLocationResult, String> {
-    checked(&request)?;
+    checked_locatable(&request)?;
     let tool_id = request.tool_id.clone();
     let cleared = tokio::task::spawn_blocking(move || forget(&tool_id))
         .await
@@ -212,15 +228,8 @@ mod picker {
             }
         };
         let (filter_name, filter) = match kind {
-            Kind::Desktop(app_id) => {
-                let name = match app_id {
-                    "claude_desktop" => "Claude.exe",
-                    "codex_desktop" => "Codex.exe;ChatGPT.exe",
-                    "workbuddy" => "WorkBuddy.exe",
-                    "dsh_desktop" => "DeepSeek Harness.exe",
-                    "zcode" => "ZCode.exe",
-                    _ => "*.exe",
-                };
+            Kind::Desktop(spec) => {
+                let name = spec.windows.picker_filter;
                 (name.replace(';', ", "), name.to_owned())
             }
             Kind::Cli(executable) => {
@@ -462,10 +471,14 @@ mod tests {
 
     #[test]
     fn only_activation_tools_can_be_located() {
-        assert_eq!(kind("dsh_web"), Some(Kind::Cli("dsh")));
-        assert_eq!(kind("dsh_desktop"), Some(Kind::Desktop("dsh_desktop")));
-        assert_eq!(kind("opencode"), Some(Kind::Cli("opencode")));
-        assert_eq!(kind("aider"), None);
-        assert_eq!(kind("../../etc"), None);
+        let lookup = crate::tool_adapters::desktop_spec;
+        assert_eq!(kind("dsh_web", lookup), Some(Kind::Cli("dsh")));
+        assert_eq!(
+            kind("dsh_desktop", lookup),
+            Some(Kind::Desktop(lookup("dsh_desktop").unwrap()))
+        );
+        assert_eq!(kind("opencode", lookup), Some(Kind::Cli("opencode")));
+        assert_eq!(kind("aider", lookup), None);
+        assert_eq!(kind("../../etc", lookup), None);
     }
 }

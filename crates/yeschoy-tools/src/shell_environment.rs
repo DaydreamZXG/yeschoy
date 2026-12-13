@@ -33,53 +33,10 @@
 
 use std::{collections::BTreeMap, ffi::OsString, sync::OnceLock};
 
-/// Variables worth asking the login shell about. Keeping this closed means the
-/// probe prints a handful of known-shaped lines instead of a whole environment,
-/// so shell banners, MOTD noise and values containing `=` cannot confuse it.
+/// Base variables always asked of the login shell. Adapter-specific variables
+/// come from `ToolAdapter::env_vars()` via [`initialize_with`].
 #[cfg(not(target_os = "windows"))]
-const WANTED: [&str; 16] = [
-    "PATH",
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_API_KEY",
-    "CODEX_HOME",
-    "DSH_HOME",
-    "PI_CODING_AGENT_DIR",
-    "CLINE_PROVIDER_SETTINGS_PATH",
-    "CLINE_DATA_DIR",
-    "CLINE_DIR",
-    "HERMES_HOME",
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_STATE_DIR",
-    "OPENCLAW_HOME",
-    "OPENCLAW_PROFILE",
-    "OPENCODE_CONFIG",
-];
-
-/// The subset of [`WANTED`] the probe clears before spawning, so a development
-/// build started from an already-configured terminal cannot read its own values
-/// back and mistake them for the user's rc files. `PATH` is deliberately not in
-/// this list: unsetting it would leave rc lines of the form
-/// `export PATH="$PATH:/foo"` producing a leading empty entry, which means the
-/// current directory.
-#[cfg(not(target_os = "windows"))]
-const CLEARED_BEFORE_PROBE: [&str; 15] = [
-    "ANTHROPIC_BASE_URL",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_API_KEY",
-    "CODEX_HOME",
-    "DSH_HOME",
-    "PI_CODING_AGENT_DIR",
-    "CLINE_PROVIDER_SETTINGS_PATH",
-    "CLINE_DATA_DIR",
-    "CLINE_DIR",
-    "HERMES_HOME",
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_STATE_DIR",
-    "OPENCLAW_HOME",
-    "OPENCLAW_PROFILE",
-    "OPENCODE_CONFIG",
-];
+const BASE_WANTED: &[&str] = &["PATH"];
 
 #[cfg(not(target_os = "windows"))]
 const BEGIN: &str = "__YESCHOY_ENV_BEGIN__";
@@ -88,17 +45,46 @@ const END: &str = "__YESCHOY_ENV_END__";
 
 static RESOLVED: OnceLock<BTreeMap<String, OsString>> = OnceLock::new();
 
-/// Resolve the login shell's environment once. Safe to call more than once;
-/// later calls are ignored. Never panics and never reports failure: an
-/// unresolved environment is a supported state, not an error.
-pub async fn initialize() {
+/// Resolve the login shell's environment once for `PATH` plus `extra` variables
+/// declared by adapters. Safe to call more than once; later calls are ignored.
+/// Never panics and never reports failure: an unresolved environment is a
+/// supported state, not an error.
+pub(crate) async fn initialize_with(extra: &[&str]) {
     if RESOLVED.get().is_some() {
         return;
     }
-    let resolved = probe().await.unwrap_or_default();
+    let resolved = probe(extra).await.unwrap_or_default();
     // A probe that came back empty still gets stored, so a slow or broken shell
     // is not re-run on every scan.
     let _ = RESOLVED.set(resolved);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wanted_keys<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut keys: Vec<&'a str> = BASE_WANTED.to_vec();
+    for &key in extra {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// The subset of wanted keys the probe clears before spawning, so a development
+/// build started from an already-configured terminal cannot read its own values
+/// back and mistake them for the user's rc files. `PATH` is deliberately not in
+/// this list: unsetting it would leave rc lines of the form
+/// `export PATH="$PATH:/foo"` producing a leading empty entry, which means the
+/// current directory.
+#[cfg(not(target_os = "windows"))]
+fn cleared_before_probe<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut keys = Vec::new();
+    for &key in extra {
+        if !BASE_WANTED.contains(&key) && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
 }
 
 /// The value a terminal-launched tool would see for `key`.
@@ -172,17 +158,18 @@ pub(crate) fn search_directories() -> Vec<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "windows")]
-async fn probe() -> Option<BTreeMap<String, OsString>> {
+async fn probe(_extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
     // A Windows GUI process already carries the user and system environment a
     // freshly opened console would get. There is nothing to recover.
     None
 }
 
 #[cfg(not(target_os = "windows"))]
-async fn probe() -> Option<BTreeMap<String, OsString>> {
+async fn probe(extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
     use std::{process::Stdio, time::Duration};
     use tokio::{process::Command, time::timeout};
 
+    let wanted = wanted_keys(extra);
     // Interactive (`-i`) as well as login (`-l`): plenty of people export these
     // from `.zshrc`/`.bashrc`, which a non-interactive shell never reads.
     // An interactive rc can also be slow (oh-my-zsh, lazy nvm) or print
@@ -191,12 +178,12 @@ async fn probe() -> Option<BTreeMap<String, OsString>> {
     let mut command = Command::new(&shell);
     command
         .arg("-lic")
-        .arg(script())
+        .arg(script(&wanted))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    for key in CLEARED_BEFORE_PROBE {
+    for key in cleared_before_probe(extra) {
         command.env_remove(key);
     }
     let output = timeout(Duration::from_secs(10), command.output())
@@ -206,17 +193,17 @@ async fn probe() -> Option<BTreeMap<String, OsString>> {
     // The exit status is deliberately ignored. An interactive rc that ends on a
     // failing command is common and says nothing about whether the block below
     // printed. The sentinels are the success condition.
-    let values = parse(&String::from_utf8_lossy(&output.stdout));
+    let values = parse(&String::from_utf8_lossy(&output.stdout), &wanted);
     (!values.is_empty()).then_some(values)
 }
 
 #[cfg(not(target_os = "windows"))]
-fn script() -> String {
+fn script(wanted: &[&str]) -> String {
     // Built from a fixed, uppercase-ASCII key list, so no quoting hazard and no
     // `eval`. `${KEY-}` keeps an unset variable from aborting a shell running
     // under `set -u` from the user's rc.
     let mut script = format!("printf '%s\\n' '{BEGIN}'\n");
-    for key in WANTED {
+    for key in wanted {
         script.push_str(&format!("printf '{key}=%s\\n' \"${{{key}-}}\"\n"));
     }
     script.push_str(&format!("printf '%s\\n' '{END}'\n"));
@@ -226,7 +213,7 @@ fn script() -> String {
 /// Read only what sits between the sentinels, so anything an rc file prints on
 /// startup is discarded rather than parsed as a variable.
 #[cfg(not(target_os = "windows"))]
-fn parse(output: &str) -> BTreeMap<String, OsString> {
+fn parse(output: &str, wanted: &[&str]) -> BTreeMap<String, OsString> {
     let mut values = BTreeMap::new();
     let mut inside = false;
     for line in output.lines() {
@@ -250,7 +237,7 @@ fn parse(output: &str) -> BTreeMap<String, OsString> {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if WANTED.contains(&key) {
+        if wanted.contains(&key) {
             values.insert(key.to_owned(), OsString::from(value));
         }
     }
@@ -261,14 +248,20 @@ fn parse(output: &str) -> BTreeMap<String, OsString> {
 mod tests {
     use super::*;
 
+    fn adapter_extra() -> Vec<&'static str> {
+        crate::tool_adapters::adapter_env_vars()
+    }
+
     #[test]
     fn reads_only_what_sits_between_the_sentinels() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
         let noisy = format!(
             "Welcome to your shell!\nMOTD=not-a-variable\n{BEGIN}\n\
              PATH=/opt/homebrew/bin:/usr/bin\nANTHROPIC_BASE_URL=https://old-relay.example\n\
              {END}\nPI_CODING_AGENT_DIR=/after/the/end\n"
         );
-        let values = parse(&noisy);
+        let values = parse(&noisy, &wanted);
         assert_eq!(
             values.get("PATH").unwrap(),
             &OsString::from("/opt/homebrew/bin:/usr/bin")
@@ -284,32 +277,40 @@ mod tests {
 
     #[test]
     fn an_unset_variable_reads_as_empty_rather_than_missing_the_block() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
         let output = format!("{BEGIN}\nPATH=/usr/bin\nCODEX_HOME=\nDSH_HOME=\n{END}\n");
-        let values = parse(&output);
+        let values = parse(&output, &wanted);
         assert_eq!(values.get("CODEX_HOME").unwrap(), &OsString::from(""));
         assert_eq!(values.get("PATH").unwrap(), &OsString::from("/usr/bin"));
     }
 
     #[test]
     fn values_containing_equals_signs_survive_intact() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
         let output = format!("{BEGIN}\nANTHROPIC_AUTH_TOKEN=sk-a=b=c\n{END}\n");
         assert_eq!(
-            parse(&output).get("ANTHROPIC_AUTH_TOKEN").unwrap(),
+            parse(&output, &wanted).get("ANTHROPIC_AUTH_TOKEN").unwrap(),
             &OsString::from("sk-a=b=c")
         );
     }
 
     #[test]
     fn a_probe_that_never_reaches_the_block_yields_nothing() {
-        assert!(parse("command not found\n").is_empty());
-        assert!(parse("").is_empty());
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
+        assert!(parse("command not found\n", &wanted).is_empty());
+        assert!(parse("", &wanted).is_empty());
     }
 
     #[test]
     fn the_script_quotes_every_wanted_key_and_never_evaluates() {
-        let script = script();
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
+        let script = script(&wanted);
         assert!(!script.contains("eval"));
-        for key in WANTED {
+        for key in wanted {
             assert!(script.contains(&format!("\"${{{key}-}}\"")), "{key}");
         }
     }
@@ -318,34 +319,46 @@ mod tests {
     /// 适配器拿来判断「设置被挪走了」的变量，一个都不能漏问。
     #[test]
     fn the_probe_asks_for_every_variable_that_relocates_cline_settings() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
+        let cleared = cleared_before_probe(&extra);
         for key in crate::tool_adapters::cline::RELOCATING_VARIABLES {
-            assert!(WANTED.contains(&key), "{key}");
-            assert!(CLEARED_BEFORE_PROBE.contains(&key), "{key}");
+            assert!(wanted.contains(&key), "{key}");
+            assert!(cleared.contains(&key), "{key}");
         }
     }
 
     /// Hermes 也一样：家挪到了哪，要问登录 shell。
     #[test]
     fn the_probe_asks_for_the_variable_the_hermes_adapter_reads() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
+        let cleared = cleared_before_probe(&extra);
         let key = crate::tool_adapters::hermes::HOME_VARIABLE;
-        assert!(WANTED.contains(&key), "{key}");
-        assert!(CLEARED_BEFORE_PROBE.contains(&key), "{key}");
+        assert!(wanted.contains(&key), "{key}");
+        assert!(cleared.contains(&key), "{key}");
     }
 
     /// OpenCode 被这个变量指到别处时要拒绝接入；只写在 rc 文件里也得看得到。
     #[test]
     fn the_probe_asks_for_the_variable_that_relocates_opencode_settings() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
+        let cleared = cleared_before_probe(&extra);
         let key = crate::tool_adapters::opencode::CONFIG_VARIABLE;
-        assert!(WANTED.contains(&key), "{key}");
-        assert!(CLEARED_BEFORE_PROBE.contains(&key), "{key}");
+        assert!(wanted.contains(&key), "{key}");
+        assert!(cleared.contains(&key), "{key}");
     }
 
     /// OpenClaw 的设置文件在哪由四个变量定，同样要问登录 shell。
     #[test]
     fn the_probe_asks_for_every_variable_the_openclaw_adapter_reads() {
+        let extra = adapter_extra();
+        let wanted = wanted_keys(&extra);
+        let cleared = cleared_before_probe(&extra);
         for key in crate::tool_adapters::openclaw::PATH_VARIABLES {
-            assert!(WANTED.contains(&key), "{key}");
-            assert!(CLEARED_BEFORE_PROBE.contains(&key), "{key}");
+            assert!(wanted.contains(&key), "{key}");
+            assert!(cleared.contains(&key), "{key}");
         }
     }
 
@@ -354,8 +367,9 @@ mod tests {
         // Runs the actual probe against this machine's shell. It asserts only
         // what must hold anywhere a POSIX shell exists; a sandbox without one
         // resolves to None and the test still passes.
+        let extra = adapter_extra();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let Some(values) = runtime.block_on(probe()) else {
+        let Some(values) = runtime.block_on(probe(&extra)) else {
             return;
         };
         let path = values.get("PATH").cloned().unwrap_or_default();

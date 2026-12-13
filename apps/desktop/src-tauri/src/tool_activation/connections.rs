@@ -220,56 +220,16 @@ pub(super) fn inspect_connections_with(
 }
 
 pub(crate) fn needs_background(tool: &str, credential: &ToolCredential) -> bool {
-    // Nothing of ours has to keep running: both read their key from a file.
-    if matches!(tool, "workbuddy" | "dsh_desktop" | "cursorpp" | "zcode") {
-        return false;
-    }
-    credential.has_model_set()
-        || matches!(
-            tool,
-            "claude_desktop" | "dsh_web" | "opencode" | "cline" | "hermes" | "openclaw"
-        )
-        || credential.claude_transport.as_deref() == Some("chat_bridge")
-        || credential.codex_transport.as_deref() == Some("chat_bridge")
+    ToolId::from_slug(tool)
+        .and_then(|id| tool_adapters::adapter(id).runtime())
+        .is_some_and(|runtime| runtime.needed_for(credential))
 }
 
 pub(super) fn legacy_paths(tool: &str) -> Result<Vec<std::path::PathBuf>, AdapterFailure> {
+    let tool = ToolId::from_slug(tool).ok_or(AdapterFailure::UnsupportedProfile)?;
     let home = crate::platform::user_home()
         .ok_or(AdapterFailure::ConfigurationFailed("home_unavailable"))?;
-    Ok(match tool {
-        "claude_code" => vec![home.join(".claude/settings.json")],
-        "codex_desktop" => {
-            let config_dir = codex_desktop::config_dir(&home)?;
-            vec![
-                config_dir.join("config.toml"),
-                config_dir.join("yeschoy-model-catalog.json"),
-            ]
-        }
-        "claude_desktop" => {
-            let (a, b, c, d) = claude_desktop::current_paths(&home)?;
-            vec![a, b, c, d]
-        }
-        "pi" => vec![
-            home.join(".pi/agent/models.json"),
-            home.join(".pi/agent/settings.json"),
-        ],
-        // DSH 0.2 moves `settings.yaml` into the web profile's patch and
-        // renames it, so a connection from before the journal may now live
-        // there instead. Only files that exist are taken.
-        "dsh_web" => {
-            let root = dsh_web::dsh_home(&home, std::env::var_os("DSH_HOME"))?;
-            vec![
-                root.join("settings.yaml"),
-                root.join("profiles/web/cordis.patch.yml"),
-            ]
-        }
-        "workbuddy" => vec![home.join(".workbuddy/models.json")],
-        // Support began with the recovery journal: nothing legacy.
-        "opencode" | "cline" | "hermes" | "openclaw" | "cursorpp" | "zcode" => Vec::new(),
-        // Desktop support began with the recovery journal: nothing legacy.
-        "dsh_desktop" => Vec::new(),
-        _ => return Err(AdapterFailure::UnsupportedProfile),
-    })
+    tool_adapters::adapter(tool).legacy_paths(&home)
 }
 
 pub(super) fn legacy_recovery(

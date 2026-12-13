@@ -530,6 +530,75 @@ impl super::recovery::ToolRecovery for Recovery {
     }
 }
 
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+static RUNTIME: super::GlobalBridgeRuntime = super::GlobalBridgeRuntime {
+    port: 15734,
+    needs_shell: true,
+    bridge: crate::hermes_bridge::global,
+    resume: || Box::pin(resume_if_configured()),
+};
+
+static INSTALL_GUIDE: super::InstallGuide = super::InstallGuide::hub(
+    "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
+);
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::Hermes
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare(
+            input.home,
+            &input.credential.model_id,
+            input.credential.local_gateway_token.as_deref(),
+        )
+        .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn runtime(&self) -> Option<&'static dyn super::LocalRuntime> {
+        Some(&RUNTIME)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::Terminal(super::terminal_launch::TerminalHandoff::PLAIN)
+    }
+
+    fn env_vars(&self) -> &'static [&'static str] {
+        &[HOME_VARIABLE]
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

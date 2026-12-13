@@ -1,6 +1,6 @@
 use crate::desktop_app_discovery_core::{
-    classify, DesktopAppObservation, DesktopAppResult, DesktopAppSpec, DesktopLaunchTarget,
-    LocationHint, DESKTOP_APP_SPECS, PRIMARY_DESKTOP_APP_SPECS,
+    classify, DesktopAppObservation, DesktopAppResult, DesktopLaunchTarget, DesktopSpec,
+    LocationHint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -82,11 +82,7 @@ pub struct DesktopActivationCandidate {
     pub(crate) version: String,
 }
 
-pub fn activation_candidates(app_id: &str) -> Vec<DesktopActivationCandidate> {
-    let Some(spec) = DESKTOP_APP_SPECS.into_iter().find(|spec| spec.id == app_id) else {
-        return Vec::new();
-    };
-
+pub(crate) fn activation_candidates_for(spec: &DesktopSpec) -> Vec<DesktopActivationCandidate> {
     #[cfg(target_os = "macos")]
     let candidates = discover_macos_candidates(spec);
     #[cfg(target_os = "windows")]
@@ -107,10 +103,10 @@ pub fn activation_candidates(app_id: &str) -> Vec<DesktopActivationCandidate> {
 
 /// Recheck the exact native-discovered installation when opening. In
 /// particular a failed/stale package lookup must not become an EXE fallback.
-pub fn resolve_launch_target(app_id: &str, path: &Path) -> Option<DesktopLaunchTarget> {
-    let spec = DESKTOP_APP_SPECS
-        .into_iter()
-        .find(|spec| spec.id == app_id)?;
+pub(crate) fn resolve_launch_target_for(
+    spec: &DesktopSpec,
+    path: &Path,
+) -> Option<DesktopLaunchTarget> {
     if !path.is_absolute() {
         return None;
     }
@@ -148,14 +144,15 @@ fn activation_path_exists(path: &Path) -> bool {
 }
 
 /// Implements the frozen `desktop-app-discovery@v1` query.
-pub fn discovery_desktop_apps_scan(
+pub(crate) fn scan_desktop_apps_for(
+    specs: &[&DesktopSpec],
     request: DesktopAppScanRequest,
 ) -> Result<DesktopAppScanResponse, String> {
     validate_request_id(&request.request_id)?;
     let started_at_epoch_ms = unix_epoch_ms();
-    let apps = PRIMARY_DESKTOP_APP_SPECS
-        .into_iter()
-        .map(|spec| DesktopAppProjection::from(classify(spec, observe_app(spec))))
+    let apps = specs
+        .iter()
+        .map(|spec| DesktopAppProjection::from(classify(spec.app_spec(), observe_app(spec))))
         .collect();
 
     Ok(DesktopAppScanResponse {
@@ -167,7 +164,7 @@ pub fn discovery_desktop_apps_scan(
     })
 }
 
-fn observe_app(spec: DesktopAppSpec) -> DesktopAppObservation {
+fn observe_app(spec: &DesktopSpec) -> DesktopAppObservation {
     #[cfg(target_os = "macos")]
     {
         let candidates = discover_macos_candidates(spec);
@@ -203,38 +200,34 @@ fn classify_candidates(candidates: Vec<Candidate>) -> DesktopAppObservation {
 
 /// Check a location the user picked by hand with the identity rules applied
 /// to everything discovery finds itself.
-pub(crate) fn validate_manual(
-    app_id: &str,
+pub(crate) fn validate_manual_for(
+    spec: &DesktopSpec,
     path: &Path,
 ) -> Result<PathBuf, crate::manual_store::Rejection> {
-    manual_candidate_at(app_id, path).map(|candidate| candidate.path)
+    manual_candidate_at(spec, path).map(|candidate| candidate.path)
 }
 
 /// The application at the remembered location, if it still checks out. It
 /// replaces the scan rather than joining it: the user picked it because the
 /// scan found nothing, or the wrong copy.
-fn manual_candidate(spec: DesktopAppSpec) -> Option<Candidate> {
-    let path = crate::manual_store::desktop_location(spec.id)?;
-    manual_candidate_at(spec.id, &path).ok()
+fn manual_candidate(spec: &DesktopSpec) -> Option<Candidate> {
+    let path = crate::manual_store::desktop_location(spec.slug())?;
+    manual_candidate_at(spec, &path).ok()
 }
 
 #[cfg(target_os = "macos")]
 fn manual_candidate_at(
-    app_id: &str,
+    spec: &DesktopSpec,
     path: &Path,
 ) -> Result<Candidate, crate::manual_store::Rejection> {
     use crate::manual_store::Rejection;
-    let spec = DESKTOP_APP_SPECS
-        .into_iter()
-        .find(|spec| spec.id == app_id)
-        .ok_or(Rejection::WrongFile)?;
     if !path.is_absolute() || !activation_path_exists(path) {
         return Err(Rejection::WrongFile);
     }
     let canonical = std::fs::canonicalize(path).map_err(|_| Rejection::WrongFile)?;
     let (bundle_identifier, version) =
         read_macos_bundle_metadata(&canonical).ok_or(Rejection::WrongFile)?;
-    if bundle_identifier != spec.expected_bundle_id {
+    if bundle_identifier != spec.macos_bundle_id() {
         return Err(Rejection::NotGenuine);
     }
     Ok(Candidate {
@@ -248,7 +241,7 @@ fn manual_candidate_at(
 
 #[cfg(target_os = "windows")]
 fn manual_candidate_at(
-    app_id: &str,
+    spec: &DesktopSpec,
     path: &Path,
 ) -> Result<Candidate, crate::manual_store::Rejection> {
     use crate::manual_store::Rejection;
@@ -256,10 +249,10 @@ fn manual_candidate_at(
         return Err(Rejection::WrongFile);
     }
     let canonical = std::fs::canonicalize(path).map_err(|_| Rejection::WrongFile)?;
-    if !crate::desktop_app_discovery_core::windows_desktop_filename_matches(app_id, &canonical) {
+    if !crate::desktop_app_discovery_core::windows_desktop_filename_matches(spec, &canonical) {
         return Err(Rejection::WrongFile);
     }
-    if !windows_standalone_identity_matches(app_id, &canonical) {
+    if !windows_standalone_identity_matches(spec, &canonical) {
         return Err(Rejection::NotGenuine);
     }
     let version = windows_file_version(&canonical).unwrap_or_default();
@@ -272,18 +265,15 @@ fn manual_candidate_at(
     })
 }
 
-/// Linux 上只有 ZCode 出了桌面版：deb/rpm 装在 /opt/ZCode，AppImage 放哪都行，
-/// 所以 AppImage 要用户自己指一下。其余桌面应用没有 Linux 版，返回 None。
+/// Linux 上只探测在适配器里声明了 `linux` 规格的桌面应用；没有 Linux 版的返回 None。
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn discover_linux_candidates(spec: DesktopAppSpec) -> Option<Vec<Candidate>> {
-    if !LINUX_DESKTOP_APPS.contains(&spec.id) {
-        return None;
-    }
+fn discover_linux_candidates(spec: &DesktopSpec) -> Option<Vec<Candidate>> {
+    let linux = spec.linux?;
     if let Some(candidate) = manual_candidate(spec) {
         return Some(vec![candidate]);
     }
     let mut found: Vec<Candidate> = Vec::new();
-    for path in ["/opt/ZCode/zcode"] {
+    for path in linux.fixed_paths {
         let Ok(canonical) = std::fs::canonicalize(path) else {
             continue;
         };
@@ -293,9 +283,6 @@ fn discover_linux_candidates(spec: DesktopAppSpec) -> Option<Vec<Candidate>> {
     }
     Some(found)
 }
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const LINUX_DESKTOP_APPS: [&str; 1] = ["zcode"];
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn linux_candidate(path: PathBuf, location_hint: LocationHint) -> Candidate {
@@ -310,18 +297,18 @@ fn linux_candidate(path: PathBuf, location_hint: LocationHint) -> Candidate {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn manual_candidate_at(
-    app_id: &str,
+    spec: &DesktopSpec,
     path: &Path,
 ) -> Result<Candidate, crate::manual_store::Rejection> {
     use crate::manual_store::Rejection;
-    if !LINUX_DESKTOP_APPS.contains(&app_id) {
+    if spec.linux.is_none() {
         return Err(Rejection::Unsupported);
     }
     if !path.is_absolute() || !path.is_file() {
         return Err(Rejection::WrongFile);
     }
     let canonical = std::fs::canonicalize(path).map_err(|_| Rejection::WrongFile)?;
-    if !linux_desktop_filename_matches(app_id, &canonical) {
+    if !linux_desktop_filename_matches(spec, &canonical) {
         return Err(Rejection::WrongFile);
     }
     // 刚下载的 AppImage 通常没有可执行权限；用户既然选了它来打开，就替他补上。
@@ -339,30 +326,22 @@ fn manual_candidate_at(
 }
 
 #[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
-fn linux_desktop_filename_matches(app_id: &str, path: &Path) -> bool {
+fn linux_desktop_filename_matches(spec: &DesktopSpec, path: &Path) -> bool {
+    let Some(linux) = spec.linux else {
+        return false;
+    };
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    match app_id {
-        "zcode" => lower == "zcode" || (lower.starts_with("zcode") && lower.ends_with(".appimage")),
-        _ => false,
-    }
+    (linux.matches_filename)(&lower)
 }
 
 #[cfg(target_os = "macos")]
-fn discover_macos_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
+fn discover_macos_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     if let Some(candidate) = manual_candidate(spec) {
         return vec![candidate];
     }
-    let app_names: &[&str] = match spec.id {
-        "claude_desktop" => &["Claude.app"],
-        "codex_desktop" => &["ChatGPT.app", "Codex.app"],
-        "workbuddy" => &["WorkBuddy.app"],
-        "dsh_desktop" => &["DeepSeek Harness.app"],
-        "zcode" => &["ZCode.app"],
-        _ => &[],
-    };
     let mut roots = vec![(PathBuf::from("/Applications"), LocationHint::Applications)];
     if let Some(home) = env::var_os("HOME") {
         roots.push((
@@ -373,12 +352,12 @@ fn discover_macos_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
 
     let mut accepted = HashMap::new();
     for (root, location_hint) in roots {
-        for app_name in app_names {
+        for app_name in spec.macos_app_names {
             let path = root.join(app_name);
             let Some((bundle_identifier, version)) = read_macos_bundle_metadata(&path) else {
                 continue;
             };
-            if bundle_identifier != spec.expected_bundle_id {
+            if bundle_identifier != spec.macos_bundle_id() {
                 continue;
             }
             let canonical = std::fs::canonicalize(&path).unwrap_or(path);
@@ -423,7 +402,7 @@ fn plist_string(source: &str, key: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn discover_windows_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
+fn discover_windows_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     if let Some(candidate) = manual_candidate(spec) {
         return vec![candidate];
     }
@@ -441,7 +420,7 @@ fn discover_windows_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
             spec,
             PathBuf::from(root),
             LocationHint::LocalAppData,
-            windows_relative_paths(spec.id, false),
+            spec.windows.local_app_data_paths,
         );
     }
     for variable in ["ProgramFiles", "ProgramW6432"] {
@@ -451,7 +430,7 @@ fn discover_windows_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
                 spec,
                 PathBuf::from(root),
                 LocationHint::ProgramFiles,
-                windows_relative_paths(spec.id, true),
+                spec.windows.program_files_paths,
             );
         }
     }
@@ -465,46 +444,17 @@ fn discover_windows_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
     discover_windows_protocol_candidate(spec)
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn windows_app_relative_executables(app_id: &str) -> &'static [&'static str] {
-    match app_id {
-        "claude_desktop" => &[
-            "Claude.exe",
-            "app\\Claude.exe",
-            "Claude\\Claude.exe",
-            "VFS\\ProgramFilesX64\\Anthropic\\Claude\\Claude.exe",
-        ],
-        "codex_desktop" => &[
-            "Codex.exe",
-            "ChatGPT.exe",
-            "app\\Codex.exe",
-            "app\\ChatGPT.exe",
-            "OpenAI\\Codex\\Codex.exe",
-            "OpenAI\\ChatGPT\\ChatGPT.exe",
-            "VFS\\ProgramFilesX64\\OpenAI\\ChatGPT\\ChatGPT.exe",
-        ],
-        "workbuddy" => &[
-            "WorkBuddy.exe",
-            "app\\WorkBuddy.exe",
-            "WorkBuddy\\WorkBuddy.exe",
-        ],
-        "dsh_desktop" => &["DeepSeek Harness.exe", "DeepSeekHarness.exe"],
-        "zcode" => &["ZCode.exe", "ZCode\\ZCode.exe"],
-        _ => &[],
-    }
-}
-
 #[cfg(target_os = "windows")]
-fn executable_below(root: &Path, app_id: &str) -> Option<PathBuf> {
-    windows_program_below(root, app_id, |path| {
-        windows_standalone_identity_matches(app_id, path)
+fn executable_below(root: &Path, spec: &DesktopSpec) -> Option<PathBuf> {
+    windows_program_below(root, spec, |path| {
+        windows_standalone_identity_matches(spec, path)
     })
 }
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_program_below(
     root: &Path,
-    app_id: &str,
+    spec: &DesktopSpec,
     verify: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     if !root.is_absolute() {
@@ -512,7 +462,8 @@ fn windows_program_below(
     }
     let canonical_root = std::fs::canonicalize(root).ok()?;
     let resolve = |root: &Path| {
-        windows_app_relative_executables(app_id)
+        spec.windows
+            .relative_executables
             .iter()
             .map(|relative| {
                 relative
@@ -665,7 +616,7 @@ fn windows_version_string(
 }
 
 #[cfg(target_os = "windows")]
-fn windows_standalone_identity_matches(app_id: &str, path: &Path) -> bool {
+fn windows_standalone_identity_matches(spec: &DesktopSpec, path: &Path) -> bool {
     if is_windows_packaged_path(path) || !windows_gui_executable(path) {
         return false;
     }
@@ -687,7 +638,7 @@ fn windows_standalone_identity_matches(app_id: &str, path: &Path) -> bool {
         let company =
             windows_version_string(&buffer, language, code_page, "CompanyName").unwrap_or_default();
         crate::desktop_app_discovery_core::windows_desktop_file_identity_matches(
-            app_id, path, &product, &company, true,
+            spec, path, &product, &company, true,
         )
     })
 }
@@ -880,61 +831,10 @@ fn installed_windows_package(full_name: &str) -> Option<(PathBuf, String, Vec<St
     Some((root, family, ids))
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn windows_relative_paths(app_id: &str, program_files: bool) -> &'static [&'static str] {
-    match (app_id, program_files) {
-        ("claude_desktop", false) => &[
-            "AnthropicClaude\\Claude.exe",
-            "Programs\\Claude\\Claude.exe",
-            "Programs\\Claude Desktop\\Claude.exe",
-            "Programs\\Anthropic\\Claude\\Claude.exe",
-            "Claude\\Claude.exe",
-        ],
-        ("claude_desktop", true) => &[
-            "Claude\\Claude.exe",
-            "Claude Desktop\\Claude.exe",
-            "Anthropic\\Claude\\Claude.exe",
-        ],
-        ("codex_desktop", false) => &[
-            "Programs\\Codex\\Codex.exe",
-            "Programs\\OpenAI\\Codex\\Codex.exe",
-            "Codex\\Codex.exe",
-            "Programs\\ChatGPT\\ChatGPT.exe",
-            "Programs\\OpenAI\\ChatGPT.exe",
-            "Programs\\OpenAI\\ChatGPT\\ChatGPT.exe",
-            "ChatGPT\\ChatGPT.exe",
-        ],
-        ("codex_desktop", true) => &[
-            "Codex\\Codex.exe",
-            "OpenAI\\Codex\\Codex.exe",
-            "ChatGPT\\ChatGPT.exe",
-            "OpenAI\\ChatGPT\\ChatGPT.exe",
-        ],
-        ("workbuddy", false) => &[
-            "Programs\\WorkBuddy\\WorkBuddy.exe",
-            "WorkBuddy\\WorkBuddy.exe",
-        ],
-        ("workbuddy", true) => &["WorkBuddy\\WorkBuddy.exe"],
-        ("dsh_desktop", false) => &[
-            "Programs\\DeepSeek Harness\\DeepSeek Harness.exe",
-            "Programs\\DeepSeekHarness\\DeepSeekHarness.exe",
-            "DeepSeekHarness\\DeepSeekHarness.exe",
-            "DeepSeek Harness\\DeepSeek Harness.exe",
-        ],
-        ("zcode", false) => &["Programs\\ZCode\\ZCode.exe", "ZCode\\ZCode.exe"],
-        ("zcode", true) => &["ZCode\\ZCode.exe"],
-        ("dsh_desktop", true) => &[
-            "DeepSeek Harness\\DeepSeek Harness.exe",
-            "DeepSeekHarness\\DeepSeekHarness.exe",
-        ],
-        _ => &[],
-    }
-}
-
 #[cfg(target_os = "windows")]
 fn collect_windows_path_candidates(
     accepted: &mut HashMap<PathBuf, Candidate>,
-    spec: DesktopAppSpec,
+    spec: &DesktopSpec,
     root: PathBuf,
     location_hint: LocationHint,
     relative_paths: &[&str],
@@ -946,10 +846,10 @@ fn collect_windows_path_candidates(
         }
         let canonical = std::fs::canonicalize(&path)
             .ok()
-            .filter(|path| windows_standalone_identity_matches(spec.id, path))
+            .filter(|path| windows_standalone_identity_matches(spec, path))
             .or_else(|| {
                 path.parent()
-                    .and_then(|parent| executable_below(parent, spec.id))
+                    .and_then(|parent| executable_below(parent, spec))
             });
         let Some(canonical) = canonical else {
             continue;
@@ -975,46 +875,17 @@ fn compact_windows_name(raw: &str) -> String {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_package_identity_matches(app_id: &str, identity: &str) -> bool {
-    crate::desktop_app_discovery_core::windows_package_name_matches(app_id, identity)
+fn windows_package_identity_matches(spec: &DesktopSpec, identity: &str) -> bool {
+    crate::desktop_app_discovery_core::windows_package_name_matches(spec, identity)
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_registered_name_matches(app_id: &str, name: &str, publisher: &str) -> bool {
+fn windows_registered_name_matches(spec: &DesktopSpec, name: &str, publisher: &str) -> bool {
     // NSIS installers built by electron-builder register "<Product> <version>"
     // unless told otherwise; comparing the whole string missed all of them.
     let name = compact_windows_name(crate::windows_cli_locations::without_version_suffix(name));
     let compact_publisher = compact_windows_name(publisher);
-    match app_id {
-        "claude_desktop" => {
-            name == "claude"
-                || name == "claudedesktop"
-                || ((name == "anthropicclaude" || name == "anthropicclaudedesktop")
-                    && compact_publisher.contains("anthropic"))
-        }
-        "codex_desktop" => {
-            name == "codex"
-                || name == "codexdesktop"
-                || ((name == "chatgpt" || name == "chatgptdesktop")
-                    && (compact_publisher.is_empty() || compact_publisher.contains("openai")))
-        }
-        "workbuddy" => {
-            (name == "workbuddy" || name == "tencentworkbuddy")
-                && (compact_publisher.is_empty()
-                    || compact_publisher.contains("tencent")
-                    || publisher.contains("腾讯"))
-        }
-        "zcode" => {
-            name == "zcode" && (compact_publisher.is_empty() || compact_publisher.contains("zcode"))
-        }
-        "dsh_desktop" => {
-            name == "deepseekharness"
-                && (compact_publisher.is_empty()
-                    || compact_publisher.contains("deepseek")
-                    || publisher.contains("深度求索"))
-        }
-        _ => false,
-    }
+    (spec.windows.matches_registered_name)(&name, &compact_publisher, publisher)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1060,7 +931,7 @@ fn preferred_windows_package_version(
 }
 
 #[cfg(target_os = "windows")]
-fn discover_windows_package_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
+fn discover_windows_package_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     const REPOSITORY: &str = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
     let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
     let Ok(packages) = HKCU.open_subkey_with_flags(REPOSITORY, KEY_READ) else {
@@ -1071,7 +942,7 @@ fn discover_windows_package_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
         else {
             continue;
         };
-        if !windows_package_identity_matches(spec.id, &identity) {
+        if !windows_package_identity_matches(spec, &identity) {
             continue;
         }
         // Registry names are enumeration hints only. Path, family and AUMIDs
@@ -1084,7 +955,7 @@ fn discover_windows_package_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
             continue;
         };
         let mapped = windows_package_launch_candidates(
-            spec.id,
+            spec,
             &package_full_name,
             &root,
             &family,
@@ -1116,7 +987,7 @@ fn discover_windows_package_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_package_launch_candidates(
-    app_id: &str,
+    spec: &DesktopSpec,
     full_name: &str,
     root: &Path,
     family: &str,
@@ -1127,7 +998,7 @@ fn windows_package_launch_candidates(
     crate::desktop_app_discovery_core::WindowsPackageApplication,
 )> {
     let Some(applications) =
-        crate::desktop_app_discovery_core::windows_manifest_applications(app_id, manifest)
+        crate::desktop_app_discovery_core::windows_manifest_applications(spec, manifest)
     else {
         return Vec::new();
     };
@@ -1142,7 +1013,7 @@ fn windows_package_launch_candidates(
         }
         let Some(identity) =
             crate::desktop_app_discovery_core::WindowsPackageApplication::from_installed_package(
-                app_id, full_name, family, &aumid,
+                spec, full_name, family, &aumid,
             )
         else {
             continue;
@@ -1168,7 +1039,7 @@ fn windows_package_launch_candidates(
 }
 
 #[cfg(target_os = "windows")]
-fn discover_windows_uninstall_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
+fn discover_windows_uninstall_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
     for (hive_name, hive) in [("hkcu", &HKCU), ("hklm", &HKLM)] {
         for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
@@ -1184,7 +1055,7 @@ fn discover_windows_uninstall_candidates(spec: DesktopAppSpec) -> Vec<Candidate>
 #[cfg(target_os = "windows")]
 fn collect_windows_uninstall_candidates(
     accepted: &mut HashMap<PathBuf, Candidate>,
-    spec: DesktopAppSpec,
+    spec: &DesktopSpec,
     hive_name: &str,
     hive: &RegKey,
     view: u32,
@@ -1199,7 +1070,7 @@ fn collect_windows_uninstall_candidates(
         };
         let display_name: String = item.get_value("DisplayName").unwrap_or_default();
         let publisher: String = item.get_value("Publisher").unwrap_or_default();
-        if !windows_registered_name_matches(spec.id, &display_name, &publisher) {
+        if !windows_registered_name_matches(spec, &display_name, &publisher) {
             continue;
         }
         let version: String = item.get_value("DisplayVersion").unwrap_or_default();
@@ -1209,9 +1080,9 @@ fn collect_windows_uninstall_candidates(
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_file())
             .and_then(|path| std::fs::canonicalize(&path).ok())
-            .filter(|path| windows_standalone_identity_matches(spec.id, path));
+            .filter(|path| windows_standalone_identity_matches(spec, path));
         let install_path = (!install_location.is_empty())
-            .then(|| executable_below(Path::new(&install_location), spec.id))
+            .then(|| executable_below(Path::new(&install_location), spec))
             .flatten();
         let Some(path) = preferred_windows_program(install_path, icon_path) else {
             continue;
@@ -1241,30 +1112,16 @@ fn collect_windows_uninstall_candidates(
     }
 }
 
-/// Executables an installer may register under `App Paths`. Only GUI names:
-/// the identity check below rejects anything that is not the product anyway.
-#[cfg(any(target_os = "windows", test))]
-fn windows_app_paths_names(app_id: &str) -> &'static [&'static str] {
-    match app_id {
-        "claude_desktop" => &["Claude.exe"],
-        "codex_desktop" => &["Codex.exe", "ChatGPT.exe"],
-        "workbuddy" => &["WorkBuddy.exe"],
-        "dsh_desktop" => &["DeepSeek Harness.exe", "DeepSeekHarness.exe"],
-        "zcode" => &["ZCode.exe"],
-        _ => &[],
-    }
-}
-
 /// `App Paths` maps an executable name to its absolute path wherever it was
 /// installed, so it finds a program on D:\ that no fixed folder list covers
 /// and whose uninstall entry is named in a way we do not recognise.
 #[cfg(target_os = "windows")]
-fn discover_windows_app_paths_candidates(spec: DesktopAppSpec) -> Vec<Candidate> {
+fn discover_windows_app_paths_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     const APP_PATHS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths";
     let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
     for (hive_name, hive) in [("hkcu", &HKCU), ("hklm", &HKLM)] {
         for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
-            for name in windows_app_paths_names(spec.id) {
+            for name in spec.windows.app_paths_names {
                 let Ok(key) =
                     hive.open_subkey_with_flags(format!("{APP_PATHS}\\{name}"), KEY_READ | view)
                 else {
@@ -1275,7 +1132,7 @@ fn discover_windows_app_paths_candidates(spec: DesktopAppSpec) -> Vec<Candidate>
                     .map(PathBuf::from)
                     .filter(|path| path.is_absolute() && path.is_file())
                     .and_then(|path| std::fs::canonicalize(&path).ok())
-                    .filter(|path| windows_standalone_identity_matches(spec.id, path));
+                    .filter(|path| windows_standalone_identity_matches(spec, path));
                 let Some(path) = path else {
                     continue;
                 };
@@ -1358,17 +1215,8 @@ fn parse_windows_protocol_command(raw: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn discover_windows_protocol_candidate(spec: DesktopAppSpec) -> Vec<Candidate> {
-    let protocols: &[&str] = match spec.id {
-        "claude_desktop" => &["claude"],
-        "codex_desktop" => &["codex", "chatgpt"],
-        // Electron's setAsDefaultProtocolClient records the exe for `dsh://`
-        // wherever the user installed it, even when the uninstall entry lost
-        // its InstallLocation.
-        "dsh_desktop" => &["dsh"],
-        _ => &[],
-    };
-    for protocol in protocols {
+fn discover_windows_protocol_candidate(spec: &DesktopSpec) -> Vec<Candidate> {
+    for protocol in spec.windows.protocol_schemes {
         let user_path = format!("Software\\Classes\\{protocol}\\shell\\open\\command");
         let command = HKCU
             .open_subkey_with_flags(&user_path, KEY_READ)
@@ -1385,7 +1233,7 @@ fn discover_windows_protocol_candidate(spec: DesktopAppSpec) -> Vec<Candidate> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_file())
             .and_then(|path| std::fs::canonicalize(&path).ok())
-            .filter(|path| windows_standalone_identity_matches(spec.id, path));
+            .filter(|path| windows_standalone_identity_matches(spec, path));
         if let Some(path) = path {
             let version = windows_file_version(&path).unwrap_or_default();
             return vec![Candidate {
@@ -1436,16 +1284,18 @@ const fn platform_name() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_adapters::{activation_candidates, desktop_spec, desktop_specs};
+
+    fn spec(id: &str) -> &'static DesktopSpec {
+        desktop_spec(id).unwrap()
+    }
 
     /// End-to-end check against a real WorkBuddy macOS install (CI only).
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn e2e_macos_workbuddy_is_discovered() {
-        let spec = DESKTOP_APP_SPECS
-            .into_iter()
-            .find(|spec| spec.id == "workbuddy")
-            .unwrap();
+        let spec = spec("workbuddy");
         println!("all: {:?}", discover_macos_candidates(spec));
         let activation = activation_candidates("workbuddy");
         println!("activation: {activation:?}");
@@ -1457,10 +1307,7 @@ mod tests {
     #[test]
     #[ignore]
     fn e2e_windows_workbuddy_is_discovered() {
-        let spec = DESKTOP_APP_SPECS
-            .into_iter()
-            .find(|spec| spec.id == "workbuddy")
-            .unwrap();
+        let spec = spec("workbuddy");
         println!("package: {:?}", discover_windows_package_candidates(spec));
         println!(
             "uninstall: {:?}",
@@ -1481,10 +1328,7 @@ mod tests {
     #[test]
     #[ignore]
     fn e2e_macos_dsh_desktop_is_discovered() {
-        let spec = DESKTOP_APP_SPECS
-            .into_iter()
-            .find(|spec| spec.id == "dsh_desktop")
-            .unwrap();
+        let spec = spec("dsh_desktop");
         println!("all: {:?}", discover_macos_candidates(spec));
         let activation = activation_candidates("dsh_desktop");
         println!("activation: {activation:?}");
@@ -1499,10 +1343,7 @@ mod tests {
     #[test]
     #[ignore]
     fn e2e_windows_dsh_desktop_is_discovered() {
-        let spec = DESKTOP_APP_SPECS
-            .into_iter()
-            .find(|spec| spec.id == "dsh_desktop")
-            .unwrap();
+        let spec = spec("dsh_desktop");
         println!("package: {:?}", discover_windows_package_candidates(spec));
         println!(
             "uninstall: {:?}",
@@ -1585,123 +1426,124 @@ mod tests {
             preferred_windows_package_version("", Some("1.2.3.4".into())),
             "1.2.3.4"
         );
-        assert!(windows_package_identity_matches("claude_desktop", &claude));
-        assert!(windows_package_identity_matches("codex_desktop", &chatgpt));
-        assert!(windows_package_identity_matches(
-            "codex_desktop",
-            &codex_family
-        ));
+        let claude_spec = spec("claude_desktop");
+        let codex_spec = spec("codex_desktop");
+        assert!(windows_package_identity_matches(claude_spec, &claude));
+        assert!(windows_package_identity_matches(codex_spec, &chatgpt));
+        assert!(windows_package_identity_matches(codex_spec, &codex_family));
         assert!(!windows_package_identity_matches(
-            "claude_desktop",
+            claude_spec,
             "ClaudeTheme"
         ));
-        assert!(!windows_package_identity_matches(
-            "codex_desktop",
-            "OpenAI.API"
-        ));
+        assert!(!windows_package_identity_matches(codex_spec, "OpenAI.API"));
         assert_eq!(windows_version_key("26.825.51511.0"), [26, 825, 51511, 0]);
     }
 
     #[test]
     fn windows_registered_and_path_fallbacks_cover_supported_installers() {
+        let claude = spec("claude_desktop");
+        let codex = spec("codex_desktop");
+        let workbuddy = spec("workbuddy");
+        let dsh = spec("dsh_desktop");
         assert!(windows_registered_name_matches(
-            "claude_desktop",
+            claude,
             "Claude Desktop",
             "Anthropic PBC"
         ));
         assert!(windows_registered_name_matches(
-            "codex_desktop",
+            codex,
             "ChatGPT",
             "OpenAI, L.L.C."
         ));
         assert!(!windows_registered_name_matches(
-            "codex_desktop",
+            codex,
             "ChatGPT Helper",
             "Unknown"
         ));
         assert!(windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy",
             "Tencent"
         ));
+        assert!(windows_registered_name_matches(workbuddy, "WorkBuddy", ""));
         assert!(windows_registered_name_matches(
-            "workbuddy",
-            "WorkBuddy",
-            ""
-        ));
-        assert!(windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy",
             "腾讯科技（深圳）有限公司"
         ));
         assert!(!windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy",
             "Contoso"
         ));
         assert!(!windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy Helper",
             "Tencent"
         ));
         // electron-builder's default uninstall name carries the version.
         assert!(windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy 2.3.1",
             "Tencent"
         ));
         assert!(windows_registered_name_matches(
-            "claude_desktop",
+            claude,
             "Claude 1.4.0",
             "Anthropic PBC"
         ));
         assert!(!windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy Helper 2.3.1",
             "Tencent"
         ));
         assert!(!windows_registered_name_matches(
-            "workbuddy",
+            workbuddy,
             "WorkBuddy 2.3.1",
             "Contoso"
         ));
         assert!(windows_registered_name_matches(
-            "dsh_desktop",
+            dsh,
             "DeepSeek Harness 0.2.0",
             ""
         ));
         assert!(!windows_registered_name_matches(
-            "dsh_desktop",
+            dsh,
             "DeepSeek Harness",
             "Contoso"
         ));
-        assert!(windows_relative_paths("dsh_desktop", false)
+        assert!(dsh
+            .windows
+            .local_app_data_paths
             .contains(&"Programs\\DeepSeek Harness\\DeepSeek Harness.exe"));
-        assert!(windows_relative_paths("dsh_desktop", false)
+        assert!(dsh
+            .windows
+            .local_app_data_paths
             .contains(&"DeepSeekHarness\\DeepSeekHarness.exe"));
-        for app_id in [
-            "claude_desktop",
-            "codex_desktop",
-            "workbuddy",
-            "dsh_desktop",
-        ] {
-            assert!(windows_app_paths_names(app_id).iter().all(|name| {
+        for desktop in desktop_specs() {
+            assert!(desktop.windows.app_paths_names.iter().all(|name| {
                 crate::desktop_app_discovery_core::windows_desktop_filename_matches(
-                    app_id,
+                    desktop,
                     Path::new(name),
                 )
             }));
         }
 
-        assert!(windows_relative_paths("claude_desktop", false)
+        assert!(claude
+            .windows
+            .local_app_data_paths
             .contains(&"Programs\\Claude Desktop\\Claude.exe"));
-        assert!(
-            windows_relative_paths("codex_desktop", false).contains(&"Programs\\Codex\\Codex.exe")
-        );
-        assert!(
-            windows_relative_paths("codex_desktop", true).contains(&"OpenAI\\ChatGPT\\ChatGPT.exe")
-        );
-        assert!(windows_relative_paths("workbuddy", false)
+        assert!(codex
+            .windows
+            .local_app_data_paths
+            .contains(&"Programs\\Codex\\Codex.exe"));
+        assert!(codex
+            .windows
+            .program_files_paths
+            .contains(&"OpenAI\\ChatGPT\\ChatGPT.exe"));
+        assert!(workbuddy
+            .windows
+            .local_app_data_paths
             .contains(&"Programs\\WorkBuddy\\WorkBuddy.exe"));
         assert_eq!(
             parse_windows_display_icon("\"C:\\Program Files\\OpenAI\\ChatGPT.exe\",0"),
@@ -1805,6 +1647,8 @@ mod tests {
 
     #[test]
     fn versioned_standalone_fixture_selects_latest_verified_gui() {
+        let codex = spec("codex_desktop");
+        let claude = spec("claude_desktop");
         let root = crate::common::temporary_working_directory("desktop-versioned-program").unwrap();
         let older = root.join("app-1.8.0/Codex.exe");
         let latest = root.join("app-1.10.0/Codex.exe");
@@ -1814,22 +1658,23 @@ mod tests {
         write_pe_fixture(&cli, 3);
         write_pe_fixture(&root.join("app-9.0.0/Update.exe"), 2);
         assert_eq!(
-            windows_program_below(&root, "codex_desktop", windows_gui_executable),
+            windows_program_below(&root, codex, windows_gui_executable),
             Some(std::fs::canonicalize(&latest).unwrap())
         );
         std::fs::remove_file(&latest).unwrap();
         assert_eq!(
-            windows_program_below(&root, "codex_desktop", windows_gui_executable),
+            windows_program_below(&root, codex, windows_gui_executable),
             Some(std::fs::canonicalize(&older).unwrap())
         );
-        assert!(windows_program_below(&root, "claude_desktop", windows_gui_executable).is_none());
+        assert!(windows_program_below(&root, claude, windows_gui_executable).is_none());
         write_pe_fixture(&root.join("app-01.8.0/Codex.exe"), 2);
-        assert!(windows_program_below(&root, "codex_desktop", windows_gui_executable).is_none());
+        assert!(windows_program_below(&root, codex, windows_gui_executable).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn installed_package_fixture_requires_native_application_membership_and_unambiguous_gui() {
+        let codex = spec("codex_desktop");
         let root = crate::common::temporary_working_directory("desktop-package-mapping").unwrap();
         let path = root.join("app/Codex.exe");
         write_pe_fixture(&path, 2);
@@ -1837,22 +1682,15 @@ mod tests {
         let family = "OpenAI.Codex_2p2nqsd0c76g0";
         let ids = vec![format!("{family}!ActualCodex"), format!("{family}!Updater")];
         let manifest = br#"<Package><Applications><Application Id="Updater" Executable="Update.exe"/><Application Id="ActualCodex" Executable="app\Codex.exe"/></Applications></Package>"#;
-        let mapped =
-            windows_package_launch_candidates("codex_desktop", full, &root, family, &ids, manifest);
+        let mapped = windows_package_launch_candidates(codex, full, &root, family, &ids, manifest);
         assert_eq!(mapped.len(), 1);
         assert_eq!(mapped[0].0, std::fs::canonicalize(&path).unwrap());
         assert_eq!(mapped[0].1.app_user_model_id(), ids[0]);
+        assert!(
+            windows_package_launch_candidates(codex, full, &root, family, &[], manifest).is_empty()
+        );
         assert!(windows_package_launch_candidates(
-            "codex_desktop",
-            full,
-            &root,
-            family,
-            &[],
-            manifest
-        )
-        .is_empty());
-        assert!(windows_package_launch_candidates(
-            "codex_desktop",
+            codex,
             full,
             &root,
             "Other.Codex_2p2nqsd0c76g0",
@@ -1861,25 +1699,15 @@ mod tests {
         )
         .is_empty());
         let ambiguous = br#"<Package><Applications><Application Id="ActualCodex" Executable="app\Codex.exe"/><Application Id="Updater" Executable="app\Codex.exe"/></Applications></Package>"#;
-        assert!(windows_package_launch_candidates(
-            "codex_desktop",
-            full,
-            &root,
-            family,
-            &ids,
-            ambiguous
-        )
-        .is_empty());
+        assert!(
+            windows_package_launch_candidates(codex, full, &root, family, &ids, ambiguous)
+                .is_empty()
+        );
         write_pe_fixture(&path, 3);
-        assert!(windows_package_launch_candidates(
-            "codex_desktop",
-            full,
-            &root,
-            family,
-            &ids,
-            manifest
-        )
-        .is_empty());
+        assert!(
+            windows_package_launch_candidates(codex, full, &root, family, &ids, manifest)
+                .is_empty()
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1892,7 +1720,7 @@ mod tests {
         let file = dir.join("ZCode-4.1.2-linux-x64.AppImage");
         std::fs::write(&file, b"\x7fELF").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let candidate = super::manual_candidate_at("zcode", &file).unwrap();
+        let candidate = super::manual_candidate_at(spec("zcode"), &file).unwrap();
         let mode = std::fs::metadata(&candidate.path)
             .unwrap()
             .permissions()
@@ -1903,20 +1731,22 @@ mod tests {
 
     #[test]
     fn linux_zcode_accepts_the_deb_binary_and_appimages_only() {
+        let zcode = spec("zcode");
+        let claude = spec("claude_desktop");
         for name in ["zcode", "ZCode-4.1.2-linux-x64.AppImage", "zcode.appimage"] {
             assert!(linux_desktop_filename_matches(
-                "zcode",
+                zcode,
                 Path::new(&format!("/x/{name}"))
             ));
         }
         for name in ["zcode.sh", "Other.AppImage", "ZCode.exe"] {
             assert!(!linux_desktop_filename_matches(
-                "zcode",
+                zcode,
                 Path::new(&format!("/x/{name}"))
             ));
         }
         assert!(!linux_desktop_filename_matches(
-            "claude_desktop",
+            claude,
             Path::new("/x/zcode")
         ));
     }

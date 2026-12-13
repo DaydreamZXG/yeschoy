@@ -157,7 +157,7 @@ pub(super) fn mode(tool: &str, os: &str, arch: &str) -> &'static str {
         } else {
             "automatic"
         }
-    } else if matches!(tool, "codex_desktop" | "claude_desktop") {
+    } else if crate::tool_adapters::desktop_spec(tool).is_some_and(|spec| spec.primary_v1) {
         "unsupported"
     } else {
         "guided"
@@ -173,72 +173,9 @@ pub(super) fn guide(tool: &str) -> Option<&'static str> {
 }
 
 pub(super) fn guide_for(tool: &str, os: &str, arch: &str) -> Option<&'static str> {
-    // Platform packages first (stable latest redirects where available).
-    match (tool, os, arch) {
-        ("pi", "macos", "arm64") => return Some(
-            "https://github.com/earendil-works/pi/releases/latest/download/pi-darwin-arm64.tar.gz",
-        ),
-        ("pi", "macos", "x64") => return Some(
-            "https://github.com/earendil-works/pi/releases/latest/download/pi-darwin-x64.tar.gz",
-        ),
-        ("pi", "linux", "arm64") => return Some(
-            "https://github.com/earendil-works/pi/releases/latest/download/pi-linux-arm64.tar.gz",
-        ),
-        ("pi", "linux", "x64") => {
-            return Some(
-                "https://github.com/earendil-works/pi/releases/latest/download/pi-linux-x64.tar.gz",
-            )
-        }
-        ("pi", "windows", "arm64") => return Some(
-            "https://github.com/earendil-works/pi/releases/latest/download/pi-windows-arm64.zip",
-        ),
-        ("pi", "windows", "x64") => {
-            return Some(
-                "https://github.com/earendil-works/pi/releases/latest/download/pi-windows-x64.zip",
-            )
-        }
-        ("dsh_desktop", "macos", "arm64") => {
-            return Some("https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg")
-        }
-        ("dsh_desktop", "macos", "x64") => {
-            return Some("https://download.deepseek.com/desktop/dsh-latest-macos-x64.dmg")
-        }
-        ("dsh_desktop", "windows", _) => {
-            return Some("https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe")
-        }
-        ("codex_desktop", "macos", "arm64") => {
-            return Some("https://persistent.oaistatic.com/codex-app-prod/Codex.dmg")
-        }
-        ("codex_desktop", "windows", "x64") => {
-            return Some("https://persistent.oaistatic.com/codex-app-prod/ChatGPT-x64.msix")
-        }
-        ("codex_desktop", "windows", "arm64") => {
-            return Some("https://persistent.oaistatic.com/codex-app-prod/ChatGPT-arm64.msix")
-        }
-        ("claude_desktop", "windows", "x64") => {
-            return Some("https://claude.ai/api/desktop/win32/x64/msix/latest/redirect")
-        }
-        ("claude_desktop", "windows", "arm64") => {
-            return Some("https://claude.ai/api/desktop/win32/arm64/msix/latest/redirect")
-        }
-        _ => {}
-    }
-    // Download hubs (not documentation). OpenCode’s /download lists every
-    // platform package; Claude’s /download is the installer storefront.
-    Some(match tool {
-        "codex_desktop" => "https://chatgpt.com/codex",
-        "claude_desktop" | "claude_code" => "https://claude.com/download",
-        "pi" => "https://github.com/earendil-works/pi/releases/latest",
-        "opencode" => "https://opencode.ai/download",
-        "cline" => "https://docs.cline.bot/getting-started/installing-cline",
-        "hermes" => "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
-        "openclaw" => "https://docs.openclaw.ai/install",
-        "dsh_web" => "https://github.com/deepseek-ai/deepseek-harness",
-        "workbuddy" => "https://www.workbuddy.cn/",
-        "dsh_desktop" => "https://www.deepseek.com/harness/",
-        "zcode" => "https://zcode.z.ai/cn/docs/install",
-        _ => return None,
-    })
+    let id = crate::tool_registry::ToolId::from_slug(tool)?;
+    let guide = crate::tool_adapters::adapter(id).install_guide()?;
+    Some(guide.url_for(os, arch))
 }
 
 pub(super) fn allowed_url(source: Source, url: &Url) -> bool {

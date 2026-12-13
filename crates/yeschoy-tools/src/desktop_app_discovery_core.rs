@@ -6,6 +6,86 @@ use std::path::PathBuf;
 
 use crate::tool_registry::{Install, ToolId};
 
+/// Windows 桌面应用的发现与身份核验规则，全部由各桌面适配器声明。
+#[derive(Clone, Copy)]
+pub struct WindowsDesktopSpec {
+    pub executables: &'static [&'static str],
+    pub picker_filter: &'static str,
+    pub app_paths_names: &'static [&'static str],
+    pub relative_executables: &'static [&'static str],
+    pub local_app_data_paths: &'static [&'static str],
+    pub program_files_paths: &'static [&'static str],
+    pub protocol_schemes: &'static [&'static str],
+    pub package_names: &'static [&'static str],
+    pub matches_file_identity: fn(product: &str, company: &str, raw_company: &str) -> bool,
+    pub matches_registered_name:
+        fn(name: &str, compact_publisher: &str, raw_publisher: &str) -> bool,
+}
+
+/// Linux 桌面应用的发现与手动选文件规则；没有 Linux 桌面版的应用填 `None`。
+#[derive(Clone, Copy)]
+pub struct LinuxDesktopSpec {
+    pub fixed_paths: &'static [&'static str],
+    pub matches_filename: fn(lower: &str) -> bool,
+}
+
+/// 桌面应用的完整检测、生命周期与启动声明。
+/// 名称与 macOS bundle id 来自注册表，这里不重复抄写。
+#[derive(Clone, Copy)]
+pub struct DesktopSpec {
+    pub tool: ToolId,
+    /// 是否参与已冻结的 `desktop-app-discovery@v1` 主列表。
+    pub primary_v1: bool,
+    /// 写完配置后是否必须先退出再重开才能生效；其余应用自己热重载。
+    pub requires_reload: bool,
+    /// 启动桌面可执行文件时是否附加回环 `NO_PROXY` 例外（目前仅 Codex 需要）。
+    pub loopback_no_proxy: bool,
+    pub macos_app_names: &'static [&'static str],
+    pub windows: WindowsDesktopSpec,
+    pub linux: Option<LinuxDesktopSpec>,
+}
+
+impl DesktopSpec {
+    pub const fn slug(&self) -> &'static str {
+        self.tool.spec().slug
+    }
+
+    pub const fn macos_bundle_id(&self) -> &'static str {
+        match self.tool.spec().install {
+            Install::Desktop { macos_bundle_id } => macos_bundle_id,
+            _ => panic!("only desktop apps take part in desktop discovery"),
+        }
+    }
+
+    pub const fn app_spec(&self) -> DesktopAppSpec {
+        let spec = self.tool.spec();
+        DesktopAppSpec {
+            id: spec.slug,
+            display_name: spec.display_name,
+            expected_bundle_id: self.macos_bundle_id(),
+        }
+    }
+}
+
+impl std::fmt::Debug for DesktopSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopSpec")
+            .field("tool", &self.tool)
+            .field("primary_v1", &self.primary_v1)
+            .field("requires_reload", &self.requires_reload)
+            .field("loopback_no_proxy", &self.loopback_no_proxy)
+            .finish()
+    }
+}
+
+impl PartialEq for DesktopSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.tool == other.tool
+    }
+}
+
+impl Eq for DesktopSpec {}
+
 /// Native-only launch information. It is never accepted from or sent to IPC.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -30,14 +110,14 @@ impl WindowsPackageApplication {
     /// All three strings must originate from the installed-package APIs. This
     /// check only establishes their syntax and relationship, not installation.
     pub fn from_installed_package(
-        app_id: &str,
+        spec: &DesktopSpec,
         full_name: &str,
         family_name: &str,
         application_id: &str,
     ) -> Option<Self> {
         let parts = full_name.split('_').collect::<Vec<_>>();
         if parts.len() != 5
-            || !windows_package_name_matches(app_id, parts[0])
+            || !windows_package_name_matches(spec, parts[0])
             || !valid_identity_component(parts[0], 50, false)
             || !valid_package_version(parts[1])
             || !matches!(parts[2], "x86" | "x64" | "arm" | "arm64" | "neutral")
@@ -123,63 +203,27 @@ fn valid_package_version(value: &str) -> bool {
 }
 
 #[cfg(any(target_os = "windows", test, feature = "test-support"))]
-pub(crate) fn windows_package_name_matches(app_id: &str, name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    match app_id {
-        "claude_desktop" => matches!(
-            name.as_str(),
-            "claude"
-                | "claudedesktop"
-                | "anthropic.claude"
-                | "anthropicclaude"
-                | "anthropic.claudedesktop"
-                | "anthropicclaudedesktop"
-        ),
-        "codex_desktop" => matches!(
-            name.as_str(),
-            "codex"
-                | "chatgpt"
-                | "openai.codex"
-                | "openaicodex"
-                | "openai.chatgpt"
-                | "openaichatgpt"
-        ),
-        "workbuddy" => matches!(
-            name.as_str(),
-            "workbuddy" | "tencent.workbuddy" | "tencentworkbuddy"
-        ),
-        "dsh_desktop" => matches!(
-            name.as_str(),
-            "deepseekharness" | "deepseek.harness" | "com.deepseek.harness"
-        ),
-        "zcode" => matches!(name.as_str(), "zcode" | "dev.zcode.app"),
-        _ => false,
-    }
+pub(crate) fn windows_package_name_matches(spec: &DesktopSpec, name: &str) -> bool {
+    spec.windows
+        .package_names
+        .iter()
+        .any(|expected| expected.eq_ignore_ascii_case(name))
 }
 
 #[cfg(any(target_os = "windows", test, feature = "test-support"))]
-pub(crate) fn windows_desktop_filename_matches(app_id: &str, path: &Path) -> bool {
+pub(crate) fn windows_desktop_filename_matches(spec: &DesktopSpec, path: &Path) -> bool {
     // Split both separators so the same fixtures run on macOS and Windows.
     let path = path.to_string_lossy();
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    match app_id {
-        "claude_desktop" => name.eq_ignore_ascii_case("Claude.exe"),
-        "codex_desktop" => {
-            name.eq_ignore_ascii_case("Codex.exe") || name.eq_ignore_ascii_case("ChatGPT.exe")
-        }
-        "workbuddy" => name.eq_ignore_ascii_case("WorkBuddy.exe"),
-        "dsh_desktop" => {
-            name.eq_ignore_ascii_case("DeepSeek Harness.exe")
-                || name.eq_ignore_ascii_case("DeepSeekHarness.exe")
-        }
-        "zcode" => name.eq_ignore_ascii_case("ZCode.exe"),
-        _ => false,
-    }
+    spec.windows
+        .executables
+        .iter()
+        .any(|expected| name.eq_ignore_ascii_case(expected))
 }
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_desktop_file_identity_matches(
-    app_id: &str,
+    spec: &DesktopSpec,
     path: &Path,
     product_name: &str,
     company_name: &str,
@@ -194,35 +238,8 @@ pub(crate) fn windows_desktop_file_identity_matches(
     };
     let product = normalized(product_name);
     let company = normalized(company_name);
-    let identity_matches = match app_id {
-        "claude_desktop" => {
-            matches!(product.as_str(), "claude" | "claudedesktop")
-                && matches!(company.as_str(), "anthropic" | "anthropicpbc")
-        }
-        "codex_desktop" => {
-            matches!(
-                product.as_str(),
-                "codex" | "codexdesktop" | "chatgpt" | "chatgptdesktop"
-            ) && matches!(company.as_str(), "openai" | "openaillc" | "openaiopcollc")
-        }
-        "workbuddy" => {
-            matches!(product.as_str(), "workbuddy" | "tencentworkbuddy")
-                && (company.contains("tencent") || company_name.contains("腾讯"))
-        }
-        // The upstream package declares no author, so the shipped exe keeps
-        // Electron's default CompanyName "GitHub, Inc." (verified on a real
-        // 0.2.0-rc.2 install). Authenticode (DeepSeek-signed) still applies.
-        "dsh_desktop" => {
-            product == "deepseekharness"
-                && (company.is_empty()
-                    || company == "githubinc"
-                    || company.contains("deepseek")
-                    || company_name.contains("深度求索"))
-        }
-        "zcode" => product == "zcode" && (company.is_empty() || company.contains("zcode")),
-        _ => false,
-    };
-    gui_executable && windows_desktop_filename_matches(app_id, path) && identity_matches
+    let identity_matches = (spec.windows.matches_file_identity)(&product, &company, company_name);
+    gui_executable && windows_desktop_filename_matches(spec, path) && identity_matches
 }
 
 /// PE subsystem distinguishes a desktop GUI from a same-named bundled CLI.
@@ -251,7 +268,10 @@ pub(crate) fn is_windows_gui_pe(header: &[u8]) -> bool {
 /// Parse the installed manifest as data. DTDs, external entities, ambiguous
 /// paths and executable wrappers are never interpreted as launch instructions.
 #[cfg(any(target_os = "windows", test, feature = "test-support"))]
-pub fn windows_manifest_applications(app_id: &str, source: &[u8]) -> Option<Vec<(String, String)>> {
+pub fn windows_manifest_applications(
+    spec: &DesktopSpec,
+    source: &[u8],
+) -> Option<Vec<(String, String)>> {
     use quick_xml::{events::Event, Reader, XmlVersion};
     if source.len() > 1024 * 1024 {
         return None;
@@ -296,7 +316,7 @@ pub fn windows_manifest_applications(app_id: &str, source: &[u8]) -> Option<Vec<
                     if let (Some(id), Some(executable)) = (id, executable) {
                         if valid_relative_application_id(&id)
                             && valid_windows_relative_executable(&executable)
-                            && windows_desktop_filename_matches(app_id, Path::new(&executable))
+                            && windows_desktop_filename_matches(spec, Path::new(&executable))
                         {
                             applications.push((id, executable));
                             if applications.len() > 64 {
@@ -339,33 +359,6 @@ pub struct DesktopAppSpec {
     pub display_name: &'static str,
     pub expected_bundle_id: &'static str,
 }
-
-/// Names and bundle ids come from the tool registry; this module only decides
-/// which desktop apps take part in discovery, and in what order.
-const fn desktop_app(tool: ToolId) -> DesktopAppSpec {
-    let spec = tool.spec();
-    let Install::Desktop { macos_bundle_id } = spec.install else {
-        panic!("only desktop apps take part in desktop discovery");
-    };
-    DesktopAppSpec {
-        id: spec.slug,
-        display_name: spec.display_name,
-        expected_bundle_id: macos_bundle_id,
-    }
-}
-
-pub const PRIMARY_DESKTOP_APP_SPECS: [DesktopAppSpec; 2] = [
-    desktop_app(ToolId::ClaudeDesktop),
-    desktop_app(ToolId::CodexDesktop),
-];
-
-pub const DESKTOP_APP_SPECS: [DesktopAppSpec; 5] = [
-    PRIMARY_DESKTOP_APP_SPECS[0],
-    PRIMARY_DESKTOP_APP_SPECS[1],
-    desktop_app(ToolId::Workbuddy),
-    desktop_app(ToolId::DshDesktop),
-    desktop_app(ToolId::Zcode),
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -494,13 +487,19 @@ pub fn sanitize_version(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_adapters::{desktop_spec, desktop_specs, primary_desktop_specs};
+
+    fn spec(id: &str) -> &'static DesktopSpec {
+        desktop_spec(id).unwrap()
+    }
 
     #[test]
     fn installed_package_identity_rejects_wrong_family_and_command_payloads() {
+        let codex = spec("codex_desktop");
         let full = "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0";
         let family = "OpenAI.Codex_2p2nqsd0c76g0";
         assert!(WindowsPackageApplication::from_installed_package(
-            "codex_desktop",
+            codex,
             full,
             family,
             "OpenAI.Codex_2p2nqsd0c76g0!CodexDesktop"
@@ -515,7 +514,7 @@ mod tests {
             "OpenAI.Codex_2p2nqsd0c76g0!",
         ] {
             assert!(WindowsPackageApplication::from_installed_package(
-                "codex_desktop",
+                codex,
                 full,
                 family,
                 application
@@ -529,17 +528,14 @@ mod tests {
             "OpenAI.Codex;calc_1.2.3.4_x64__2p2nqsd0c76g0",
         ] {
             assert!(WindowsPackageApplication::from_installed_package(
-                "codex_desktop",
+                codex,
                 full,
                 family,
                 "OpenAI.Codex_2p2nqsd0c76g0!CodexDesktop"
             )
             .is_none());
         }
-        assert!(!windows_package_name_matches(
-            "codex_desktop",
-            "OpenAI;Codex"
-        ));
+        assert!(!windows_package_name_matches(codex, "OpenAI;Codex"));
     }
 
     fn pe_fixture(subsystem: u16) -> Vec<u8> {
@@ -554,6 +550,7 @@ mod tests {
 
     #[test]
     fn codex_gui_is_not_a_cli_runtime_and_unrelated_executables_are_rejected() {
+        let codex = spec("codex_desktop");
         let gui = pe_fixture(2);
         let cli = pe_fixture(3);
         assert!(is_windows_gui_pe(&gui));
@@ -563,14 +560,14 @@ mod tests {
         malformed[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(!is_windows_gui_pe(&malformed));
         assert!(windows_desktop_file_identity_matches(
-            "codex_desktop",
+            codex,
             Path::new("C:\\Apps\\Codex.exe"),
             "Codex",
             "OpenAI, L.L.C.",
             is_windows_gui_pe(&gui)
         ));
         assert!(!windows_desktop_file_identity_matches(
-            "codex_desktop",
+            codex,
             Path::new("C:\\Apps\\codex.exe"),
             "Codex",
             "OpenAI",
@@ -582,7 +579,7 @@ mod tests {
             ("C:\\Apps\\Codex.exe", "Codex", "Unrelated OpenAI Helper"),
         ] {
             assert!(!windows_desktop_file_identity_matches(
-                "codex_desktop",
+                codex,
                 Path::new(path),
                 product,
                 company,
@@ -593,12 +590,13 @@ mod tests {
 
     #[test]
     fn package_manifest_keeps_real_application_mapping_and_rejects_unsafe_paths() {
+        let codex = spec("codex_desktop");
         let manifest = br#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"><Applications>
           <Application Id="Updater" Executable="Update.exe"/>
           <Application Id="ActualCodex" Executable="app\Codex.exe"/>
         </Applications></Package>"#;
         assert_eq!(
-            windows_manifest_applications("codex_desktop", manifest),
+            windows_manifest_applications(codex, manifest),
             Some(vec![("ActualCodex".into(), "app\\Codex.exe".into())])
         );
         for path in [
@@ -611,35 +609,35 @@ mod tests {
         ] {
             let manifest = format!("<Package><Applications><Application Id=\"App\" Executable=\"{path}\"/></Applications></Package>");
             assert_eq!(
-                windows_manifest_applications("codex_desktop", manifest.as_bytes()),
+                windows_manifest_applications(codex, manifest.as_bytes()),
                 Some(vec![])
             );
         }
         assert!(windows_manifest_applications(
-            "codex_desktop",
+            codex,
             b"<!DOCTYPE Package [<!ENTITY external SYSTEM 'file:///secret'>]><Package/>"
         )
         .is_none());
-        assert!(
-            windows_manifest_applications("codex_desktop", b"<Package><Applications>").is_none()
-        );
+        assert!(windows_manifest_applications(codex, b"<Package><Applications>").is_none());
     }
 
     #[test]
     fn catalog_is_desktop_only_and_stable() {
+        let primary = primary_desktop_specs();
+        let all = desktop_specs();
         assert_eq!(
-            PRIMARY_DESKTOP_APP_SPECS.map(|spec| spec.id),
+            primary.iter().map(|s| s.slug()).collect::<Vec<_>>(),
             ["claude_desktop", "codex_desktop"]
         );
-        assert_eq!(DESKTOP_APP_SPECS[2].id, "workbuddy");
+        assert_eq!(all[2].slug(), "workbuddy");
+        assert_eq!(all[2].macos_bundle_id(), "com.tencent.workbuddy.mac");
+        assert_eq!(all[3].slug(), "dsh_desktop");
+        assert_eq!(all[3].macos_bundle_id(), "com.deepseek.dsh");
         assert_eq!(
-            DESKTOP_APP_SPECS[2].expected_bundle_id,
-            "com.tencent.workbuddy.mac"
-        );
-        assert_eq!(DESKTOP_APP_SPECS[3].id, "dsh_desktop");
-        assert_eq!(DESKTOP_APP_SPECS[3].expected_bundle_id, "com.deepseek.dsh");
-        assert_eq!(
-            PRIMARY_DESKTOP_APP_SPECS.map(|spec| spec.expected_bundle_id),
+            primary
+                .iter()
+                .map(|s| s.macos_bundle_id())
+                .collect::<Vec<_>>(),
             ["com.anthropic.claudefordesktop", "com.openai.codex"]
         );
     }
@@ -647,7 +645,7 @@ mod tests {
     #[test]
     fn detection_never_claims_configuration() {
         let result = classify(
-            DESKTOP_APP_SPECS[0],
+            spec("claude_desktop").app_spec(),
             DesktopAppObservation::Found {
                 version: "1.2.3<script>".into(),
                 location_hint: LocationHint::Applications,
@@ -661,8 +659,9 @@ mod tests {
 
     #[test]
     fn conflicts_and_unsupported_fail_closed() {
+        let codex = spec("codex_desktop").app_spec();
         let conflict = classify(
-            DESKTOP_APP_SPECS[1],
+            codex,
             DesktopAppObservation::Multiple {
                 candidate_count: 99,
             },
@@ -671,48 +670,46 @@ mod tests {
         assert_eq!(conflict.candidate_count, 8);
         assert!(conflict.bundle_identifier.is_empty());
 
-        let unsupported = classify(DESKTOP_APP_SPECS[1], DesktopAppObservation::Unsupported);
+        let unsupported = classify(codex, DesktopAppObservation::Unsupported);
         assert_eq!(unsupported.status, "unsupported_platform");
         assert_eq!(unsupported.configuration_status, "not_applicable");
     }
 
     #[test]
     fn workbuddy_windows_identity_is_exact_and_gui_only() {
-        assert!(windows_package_name_matches(
-            "workbuddy",
-            "Tencent.WorkBuddy"
-        ));
-        assert!(windows_package_name_matches("workbuddy", "WorkBuddy"));
+        let workbuddy = spec("workbuddy");
+        assert!(windows_package_name_matches(workbuddy, "Tencent.WorkBuddy"));
+        assert!(windows_package_name_matches(workbuddy, "WorkBuddy"));
         assert!(windows_desktop_file_identity_matches(
-            "workbuddy",
+            workbuddy,
             Path::new("C:\\Apps\\WorkBuddy.exe"),
             "WorkBuddy",
             "Tencent Technology",
             true
         ));
         assert!(windows_desktop_file_identity_matches(
-            "workbuddy",
+            workbuddy,
             Path::new("C:\\Apps\\WorkBuddy.exe"),
             "WorkBuddy",
             "腾讯科技（深圳）有限公司",
             true
         ));
         assert!(!windows_desktop_file_identity_matches(
-            "workbuddy",
+            workbuddy,
             Path::new("C:\\Apps\\WorkBuddy.exe"),
             "WorkBuddy Helper",
             "Tencent Technology",
             true
         ));
         assert!(!windows_desktop_file_identity_matches(
-            "workbuddy",
+            workbuddy,
             Path::new("C:\\Apps\\WorkBuddy.exe"),
             "WorkBuddy",
             "",
             true
         ));
         assert!(!windows_desktop_file_identity_matches(
-            "workbuddy",
+            workbuddy,
             Path::new("C:\\Apps\\WorkBuddy.exe"),
             "WorkBuddy",
             "Contoso",
@@ -722,6 +719,7 @@ mod tests {
 
     #[test]
     fn deepseek_harness_windows_identity_is_exact_and_gui_only() {
+        let dsh = spec("dsh_desktop");
         let exe = Path::new("D:\\Apps\\DeepSeek Harness\\DeepSeek Harness.exe");
         for company in [
             "",
@@ -730,7 +728,7 @@ mod tests {
             "杭州深度求索人工智能基础技术研究有限公司",
         ] {
             assert!(windows_desktop_file_identity_matches(
-                "dsh_desktop",
+                dsh,
                 exe,
                 "DeepSeek Harness",
                 company,
@@ -738,36 +736,33 @@ mod tests {
             ));
         }
         assert!(!windows_desktop_file_identity_matches(
-            "dsh_desktop",
+            dsh,
             exe,
             "DeepSeek Harness",
             "Contoso",
             true
         ));
         assert!(!windows_desktop_file_identity_matches(
-            "dsh_desktop",
+            dsh,
             exe,
             "DeepSeek Harness",
             "",
             false
         ));
         assert!(!windows_desktop_file_identity_matches(
-            "dsh_desktop",
+            dsh,
             Path::new("D:\\Apps\\dsh.exe"),
             "DeepSeek Harness",
             "",
             true
         ));
         assert!(windows_desktop_file_identity_matches(
-            "dsh_desktop",
+            dsh,
             Path::new("D:\\Apps\\DeepSeekHarness\\DeepSeekHarness.exe"),
             "DeepSeek Harness",
             "",
             true
         ));
-        assert!(windows_package_name_matches(
-            "dsh_desktop",
-            "DeepSeek.Harness"
-        ));
+        assert!(windows_package_name_matches(dsh, "DeepSeek.Harness"));
     }
 }

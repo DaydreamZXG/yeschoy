@@ -506,8 +506,9 @@ fn installer_windows_exact_manifest_target_and_immutable_handoff() {
     let exe = package.join("Codex.exe");
     cache::write(&exe, b"test executable").unwrap();
     cache::write(&package.join("AppxManifest.xml"), br#"<Package><Applications><Application Id="App" Executable="Codex.exe"/></Applications></Package>"#).unwrap();
+    let codex = crate::tool_adapters::desktop_spec("codex_desktop").unwrap();
     let identity = WindowsPackageApplication::from_installed_package(
-        "codex_desktop",
+        codex,
         "OpenAI.Codex_1.2.3.4_x64__abcdefghijklm",
         "OpenAI.Codex_abcdefghijklm",
         "OpenAI.Codex_abcdefghijklm!App",

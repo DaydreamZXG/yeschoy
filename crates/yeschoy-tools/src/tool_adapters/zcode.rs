@@ -580,6 +580,91 @@ impl super::recovery::ToolRecovery for Recovery {
     }
 }
 
+pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
+    crate::desktop_app_discovery_core::DesktopSpec {
+        tool: crate::tool_registry::ToolId::Zcode,
+        primary_v1: false,
+        requires_reload: false,
+        loopback_no_proxy: false,
+        macos_app_names: &["ZCode.app"],
+        windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
+            executables: &["zcode.exe"],
+            picker_filter: "ZCode.exe",
+            app_paths_names: &["ZCode.exe"],
+            relative_executables: &["ZCode.exe", "ZCode\\ZCode.exe"],
+            local_app_data_paths: &["Programs\\ZCode\\ZCode.exe", "ZCode\\ZCode.exe"],
+            program_files_paths: &["ZCode\\ZCode.exe"],
+            protocol_schemes: &[],
+            package_names: &["zcode", "dev.zcode.app"],
+            matches_file_identity: |product, company, _| {
+                product == "zcode" && (company.is_empty() || company.contains("zcode"))
+            },
+            matches_registered_name: |name, compact_publisher, _| {
+                name == "zcode"
+                    && (compact_publisher.is_empty() || compact_publisher.contains("zcode"))
+            },
+        },
+        linux: Some(crate::desktop_app_discovery_core::LinuxDesktopSpec {
+            fixed_paths: &["/opt/ZCode/zcode"],
+            matches_filename: |lower| {
+                lower == "zcode" || (lower.starts_with("zcode") && lower.ends_with(".appimage"))
+            },
+        }),
+    };
+
+impl super::PreparedChange for Prepared {
+    fn changes(&self) -> &[common::FileChange] {
+        Prepared::changes(self)
+    }
+
+    fn commit(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::commit(self)
+    }
+
+    fn rollback(&mut self) -> Result<(), AdapterFailure> {
+        Prepared::rollback(self)
+    }
+
+    fn validate_existing(&self) -> Result<(), AdapterFailure> {
+        Prepared::validate_existing(self)
+    }
+}
+
+static INSTALL_GUIDE: super::InstallGuide =
+    super::InstallGuide::hub("https://zcode.z.ai/cn/docs/install");
+
+pub(crate) struct Adapter;
+
+impl super::ToolAdapter for Adapter {
+    fn id(&self) -> crate::tool_registry::ToolId {
+        crate::tool_registry::ToolId::Zcode
+    }
+
+    fn prepare(
+        &self,
+        input: &super::PrepareInput<'_>,
+    ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
+        prepare(input.home, input.credential)
+            .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
+    }
+
+    fn recovery(&self) -> &'static dyn super::recovery::ToolRecovery {
+        &Recovery
+    }
+
+    fn desktop(&self) -> Option<&'static crate::desktop_app_discovery_core::DesktopSpec> {
+        Some(&DESKTOP)
+    }
+
+    fn handoff(&self) -> super::Handoff {
+        super::Handoff::OpenUnlessRunning
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
