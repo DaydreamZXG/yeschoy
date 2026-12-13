@@ -78,14 +78,13 @@ class RulesTest(unittest.TestCase):
             self.assertIn(target, LAYERS)
             self.assertNotIn(target, ALLOWED[source])
 
-    def test_an_exception_admits_only_its_prefix(self):
-        self.assertTrue(permitted("bridges", "station", "upstream_auth::attach"))
-        self.assertTrue(permitted("bridges", "station", "upstream_auth"))
-        self.assertFalse(permitted("bridges", "station", "upstream_authx::attach"))
-        # 桥绕过窄口子直接碰 account_v2 的任何东西，包括原来放行的那一个，都算违规。
+    def test_no_layer_has_an_exception_left(self):
+        # 允许表就是全部规则：转发贴设备凭据改成注入的 UpstreamAuth 之后，桥碰站点层的
+        # 任何东西都算违规，包括原来放行的 upstream_auth。
+        self.assertEqual(EXCEPTIONS, {})
+        self.assertFalse(permitted("bridges", "station", "upstream_auth::attach"))
         self.assertFalse(permitted("bridges", "station", "account_v2::app_token::attach"))
-        self.assertFalse(permitted("bridges", "station", "account_v2::shared_http_client"))
-
+        self.assertTrue(permitted("app", "station", "upstream_auth::attach"))
     def test_upward_references_are_violations(self):
         self.assertTrue(permitted("tools", "bridges", "local_bridge::is_port_busy"))
         self.assertFalse(permitted("bridges", "tools", "tool_adapters::AdapterFailure"))

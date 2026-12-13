@@ -14,6 +14,7 @@
 //! 保持可以直接存进 adapter 结构体里，不必带类型参数传染上去。
 
 pub(crate) mod pipeline;
+pub(crate) mod upstream;
 
 use crate::net_route::StationRoute;
 use std::{sync::Arc, time::Duration};

@@ -73,7 +73,7 @@ LAYERS = {
         "station_connect_loopback",
         "station_probe",
         "station_trust",
-        # 转发给站点的请求贴设备凭据的窄口子，背后是 account_v2::app_token。
+        # 设备凭据对外的口子，背后是 account_v2::app_token；应用壳拿它实现 UpstreamAuth。
         "upstream_auth",
     },
     # 钥匙串里的应用凭据。转发要读它，所以单独一层、在转发之下。
@@ -121,6 +121,7 @@ LAYERS = {
         "feedback",
         "linux_renderer",
         "native_shell",
+        "station_upstream",
         "tauri_events",
         "update_channel",
         "window_appearance",
@@ -146,10 +147,9 @@ ALLOWED = {
 }
 
 # 跨层边只放行到这些路径前缀（层不在 ALLOWED 里也可以靠这里放行一部分）。
-EXCEPTIONS = {
-    # 转发给上游请求贴站点令牌，只许经 upstream_auth 这个窄口子；P6 若引入站点 trait 就把这条删掉。
-    ("bridges", "station"): ("upstream_auth",),
-}
+# 现在是空的：转发贴设备凭据改成了注入的 UpstreamAuth（local_bridge::upstream），
+# 由应用壳的 station_upstream 接到站点层。
+EXCEPTIONS: dict[tuple[str, str], tuple[str, ...]] = {}
 
 # 已经搬进 `crates/` 的 crate 属于哪一层。crate 之间的依赖照 ALLOWED 核对。
 CRATE_LAYERS = {

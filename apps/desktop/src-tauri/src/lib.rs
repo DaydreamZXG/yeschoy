@@ -65,6 +65,7 @@ mod station_connect_exchange;
 mod station_connect_loopback;
 mod station_probe;
 mod station_trust;
+mod station_upstream;
 mod tauri_events;
 mod token_estimate;
 mod tool_activation;
@@ -99,6 +100,7 @@ pub fn run() {
     // 会让整个目录改不了名。
     legacy::move_in();
     logging::init(env!("CARGO_PKG_VERSION"));
+    station_upstream::install();
     // 缓存在数据目录里，所以在搬目录之后；在恢复转发、改写已接应用之前，它们都要查型号。
     model_catalog::adopt_cached();
     log::info!("{FRONTEND_MODE_MARKER} selected={FRONTEND_MODE}");

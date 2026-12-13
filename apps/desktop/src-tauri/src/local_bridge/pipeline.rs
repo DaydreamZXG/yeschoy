@@ -116,7 +116,7 @@ pub(crate) fn app_headers(headers: &axum::http::HeaderMap) -> AppHeaders {
         .filter(|(name, _)| {
             let name = name.as_str();
             !DROPPED_APP_HEADERS.contains(&name)
-                && !crate::upstream_auth::is_reserved(name)
+                && !super::upstream::is_reserved(name)
                 && !name.starts_with("proxy-")
                 && !name.starts_with("x-forwarded-")
         })
@@ -261,7 +261,7 @@ pub(crate) fn add_session_mark(headers: &mut AppHeaders, origin: &str, body: &Va
 
 /// 发往站点的 POST：应用自己的头 → 站点签发的设备凭据 → 这一把 key。
 ///
-/// 设备凭据要在应用的头拷完之后贴（`upstream_auth::attach` 会顶掉同名的头）。
+/// 设备凭据要在应用的头拷完之后贴（`upstream::attach` 会顶掉同名的头）。
 /// 请求体、content-type 由调用方接着设：各座桥发的东西不一样。
 pub(crate) fn post_upstream(
     state: &BridgeState,
@@ -270,8 +270,7 @@ pub(crate) fn post_upstream(
     headers: &AppHeaders,
     key: KeyHeader,
 ) -> reqwest::RequestBuilder {
-    let request =
-        crate::upstream_auth::attach(with_app_headers(state.client.post(url), headers), url);
+    let request = super::upstream::attach(with_app_headers(state.client.post(url), headers), url);
     match key {
         KeyHeader::Bearer => request.bearer_auth(credential.upstream_key()),
         KeyHeader::ApiKey => request.header("x-api-key", credential.upstream_key()),

@@ -1,9 +1,8 @@
-//! 本地转发给站点的请求，怎么带上站点要的设备凭据。
+//! 站点签发给本设备的凭据，对外只露这几个函数。
 //!
-//! 转发（各座桥）只认识这个口子：设备凭据怎么申领、存在哪、站点叫它哪个头，
-//! 全是 `account_v2::app_token` 的事，桥不碰。分层检查（`check_module_boundaries.py`）
-//! 只放行 `bridges → upstream_auth` 这一条站点方向的边，桥再去引用
-//! `account_v2` 的任何别的东西都会失败。
+//! 本地转发不认识站点层：它们只认 `local_bridge::upstream::UpstreamAuth`，应用壳
+//! 用这里的 `attach`、`is_reserved` 实现它（`station_upstream.rs`）。设备凭据怎么
+//! 申领、存在哪、站点叫它哪个头，全是 `account_v2::app_token` 的事。
 //!
 //! 以后要接第二类站点（见 `docs/architecture/10-open-questions.md` 的 Q2），
 //! 换的是这里背后的实现，桥一行不用改。
@@ -22,12 +21,6 @@ pub(crate) fn is_reserved(name: &str) -> bool {
     crate::account_v2::app_token::is_reserved(name)
 }
 
-/// 测试里装一份「站点签发过」的设备凭据，不碰系统钥匙串，也不要真的站点。
-#[cfg(test)]
-pub(crate) fn issue_for_test(origin: &str, header: &str, token: &str) {
-    crate::account_v2::app_token::issue_for_test(origin, header, token);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -43,6 +36,33 @@ mod tests {
         .unwrap();
         assert_eq!(request.headers().len(), 1);
         assert_eq!(request.headers()["x-app"], "kept");
+    }
+
+    #[test]
+    fn an_issued_credential_goes_only_to_its_station_and_reserves_its_header() {
+        let origin = "https://issued-upstream-auth.example";
+        crate::account_v2::app_token::issue_for_test(origin, "X-Issued-Device", "dat_issued");
+        let url = format!("{origin}/v1/messages");
+        let request = attach(
+            reqwest::Client::new()
+                .post(&url)
+                .header("x-issued-device", "from-the-application"),
+            &url,
+        )
+        .build()
+        .unwrap();
+        let sent: Vec<_> = request
+            .headers()
+            .get_all("x-issued-device")
+            .iter()
+            .collect();
+        assert_eq!(sent, ["dat_issued"]);
+        assert!(is_reserved("x-issued-device"));
+        let elsewhere = "https://issued-upstream-auth.example.other/v1/messages";
+        let request = attach(reqwest::Client::new().post(elsewhere), elsewhere)
+            .build()
+            .unwrap();
+        assert!(request.headers().get("x-issued-device").is_none());
     }
 
     #[test]

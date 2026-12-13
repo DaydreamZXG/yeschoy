@@ -348,7 +348,7 @@ async fn an_accepted_request_goes_out_as_the_app_with_the_models_own_key_and_the
 ) {
     for surface in surfaces() {
         let mut station = ok_station().await;
-        crate::upstream_auth::issue_for_test(
+        super::upstream::test_support::issue(
             &station.origin,
             APP_TOKEN_HEADER,
             "dat_from_the_station",

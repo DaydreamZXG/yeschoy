@@ -94,7 +94,7 @@ fn forwarded_header(name: &str, desktop: bool) -> bool {
         return FORWARDED_HEADERS.contains(&name);
     }
     !CLAUDE_CODE_DROPPED_HEADERS.contains(&name)
-        && !crate::upstream_auth::is_reserved(name)
+        && !crate::local_bridge::upstream::is_reserved(name)
         && !name.starts_with("proxy-")
         && !name.starts_with("x-forwarded-")
 }
