@@ -6447,9 +6447,6 @@ dependencies = [
  "json5",
  "keyring",
  "log",
- "objc2-app-kit",
- "objc2-foundation",
- "quick-xml",
  "reqwest 0.12.28",
  "reqwest 0.13.2",
  "rusqlite",
@@ -6481,6 +6478,7 @@ dependencies = [
  "yeschoy-platform",
  "yeschoy-registry",
  "yeschoy-station",
+ "yeschoy-tools",
  "zip 8.6.0",
 ]
 
@@ -6536,6 +6534,36 @@ dependencies = [
  "uuid",
  "yeschoy-catalog",
  "yeschoy-net",
+ "yeschoy-platform",
+ "yeschoy-registry",
+]
+
+[[package]]
+name = "yeschoy-tools"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.3.4",
+ "json5",
+ "log",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "quick-xml",
+ "reqwest 0.13.2",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tokio",
+ "toml_edit 0.24.1+spec-1.1.0",
+ "uuid",
+ "windows",
+ "windows-sys 0.61.2",
+ "winreg 0.56.0",
+ "yeschoy-bridges",
+ "yeschoy-catalog",
+ "yeschoy-credentials",
  "yeschoy-platform",
  "yeschoy-registry",
 ]

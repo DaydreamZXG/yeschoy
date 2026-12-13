@@ -496,7 +496,7 @@ fn execute(plan: &LaunchPlan) -> Result<(), AdapterFailure> {
 }
 
 /// Run bounded native terminal handoff away from the async command executor.
-pub(crate) async fn launch_async(
+pub async fn launch_async(
     installation: &ResolvedInstallation,
     tool_id: &str,
     home: &Path,
@@ -909,7 +909,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn mac_command_launch_failure_cleans_private_files_after_injected_process_exit() {
-        let launcher = super::super::common::test_support::Script::new("exit 17");
+        let launcher = crate::common::test_support::Script::new("exit 17");
         let plan = build_plan(
             Platform::MacOs,
             &launcher.installation(),

@@ -1479,8 +1479,8 @@ mod tests {
     /// 只是那几个模型继续用不了，和没做探测时一模一样。
     #[test]
     fn a_probe_verdict_reaches_the_bridge() {
-        use crate::codex_responses_bridge::needs_chat_conversion;
         use tool_credentials::CodexTransport::{ChatBridge, DirectResponses};
+        use yeschoy_bridges::codex_responses_bridge::needs_chat_conversion;
 
         let request: ToolActivationRequest = serde_json::from_value(json!({
             "requestId": "fixture",

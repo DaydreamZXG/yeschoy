@@ -490,6 +490,21 @@ R4 之后：`run-rust-tests.py` 1033 个通过（多的 3 个见上）、4 个�
 
 R5 之后：`run-rust-tests.py` 1033 个通过、4 个按名单跳过，8 个测试二进制（应用壳 449+4、bridges 361、站点 121、catalog 42、platform 35、凭据 13、net 7、registry 5）。
 
+### R6 实施记录
+
+分两步提交。第一步抽出 `yeschoy-tools`（`tool_adapters`、`desktop_app_discovery`（含 `_core`）、`manual_locations`、`shell_environment`、`tool_discovery`（含 `_core`）、`tool_selection_core`、`windows_cli_locations`），拆掉 tools 层的 5 模块环；第二步落地 `ToolAdapter`。
+
+和设计不一样、或者设计没写到的地方：
+
+- **模块名还叫 `tool_adapters`，不是 `adapters`。** 退出还原守卫、还原引擎、接入事务都按这个名字引用它，改名只换来一次大面积替换。
+- **5 模块环是这样拆的。** 环的来源是大家都借 `tool_adapters::common` 的原子写和临时目录，以及手动位置和两种检测互相调用。`common.rs` 提到 crate 根（`tool_adapters` 里 `pub(crate) use crate::common;` 保留老路径）；里面只有适配器用的型号目录判断（`validate_catalog` 等）挪进 `tool_adapters/catalog_rules.rs`；假 CLI 的 `installation()` 返回适配器类型，改成在 `tool_adapters` 里给它补一个 `impl`。手动位置拆成两半：`manual_store`（那份记录的读写、`Rejection`）在下层，两种检测都读它；`manual_locations`（选择、校验）在上层。crate 内现在自下而上没有环。
+- **crate 内部也查模块环。** 词法扫描不再看搬进 `crates/` 的模块，环可能在 crate 里悄悄长回来。`check_module_boundaries.py` 新增 `crate_cycle_problems`：对每个 crate 的 `src/` 跑同一套扫描，环和 `CRATE_CYCLES` 双向核对。站点 crate 里那个 4 模块环（`account_v2`、`station_connect`、`station_connect_exchange`、`station_trust`）R4 之后其实没人查，现在点名登记。扫描也认得 `cfg(all(test, …))` 和 `cfg(any(test, feature = "test-support"))` 是测试代码。
+- **一个适配器测试不再借接入层。** `inspection_regression_legacy_readback_does_not_abort_the_worker` 原来经 `tool_activation::inspect_on_worker` 跑，适配器 crate 够不着接入层，改用 `spawn_blocking`：它守的是读回旧配置只报错、不 panic；放锁和超时由 `inspect_on_worker` 自己的测试管。
+- **tools 也有 `test-support` feature。** `common::temporary_working_directory`、`common::test_support::Script`、只在 Windows 和测试里编译的 `windows_manifest_applications` 等，应用壳的测试要用，照 R4 的做法放在 feature 后面。
+- **Windows 目标的检查。** 本机装了 `x86_64-pc-windows-msvc` 标准库，C 编译器、归档器、`llvm-rc` 换成只生成空文件的替身（`cargo check` 不链接），整个 workspace 跑 `cargo clippy --target x86_64-pc-windows-msvc --all-targets -D warnings`。查出三处 macOS 上看不见的问题：`platform::open_system_browser` 的 Windows 和 Linux 版本还是 `pub(crate)`（R2 起站点 crate 在这两个平台编译不过）；`open_connection` 测试里的一个 import 只有 macOS 的测试用到（R3 起 Windows 的 clippy 会红）；应用壳 Windows 专属代码用到的几个适配器条目没导出。都已改好。Linux 目标要 GTK 和 OpenSSL 的 sysroot，本机没查。
+- **两处 QA 和真机检测脚本跟着改。** 4 个 `*-discovery.yml` 跑的真机检测测试搬进了 tools crate，改成 `cargo test -p yeschoy-tools`。`station-connect-t5/t8` 脚本从 R4 起用应用壳的 manifest 过滤站点测试，一个都匹配不到却照样退出 0；改成 `--workspace`，现在确实跑到了站点 crate 的测试。
+- **依赖。** `json5`、`quick-xml`、`serde_yaml`、`objc2-app-kit`、`objc2-foundation` 提到 workspace，写法不变；`objc2-foundation` 在 tools 里另要 `NSEnumerator`（应用壳里原来由 tauri 顺带打开）。`Cargo.lock` 只多了一个本地包。
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

@@ -17,7 +17,7 @@ use crate::{
     tool_credentials,
 };
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     models_path: PathBuf,
     settings_path: PathBuf,
@@ -160,7 +160,7 @@ pub(crate) fn prepare_catalog(
     model: &str,
     model_ids: &[String],
 ) -> Result<Prepared, AdapterFailure> {
-    crate::tool_adapters::common::validate_catalog(model, model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, model_ids)?;
     prepare_inner(home, origin, model, model_ids)
 }
 
@@ -242,13 +242,13 @@ impl Prepared {
             && provider["api"].as_str() == Some("openai-completions")
             && provider["apiKey"].as_str() == Some(format!("!{}", self.helper).as_str())
             && provider["authHeader"].as_bool() == Some(true)
-            && crate::tool_adapters::common::catalog_matches(
+            && crate::tool_adapters::catalog_rules::catalog_matches(
                 &provider["models"],
                 Some("id"),
                 &self.model_ids,
             )
             && settings["defaultProvider"].as_str() == Some("yeschoy")
-            && crate::tool_adapters::common::default_matches(
+            && crate::tool_adapters::catalog_rules::default_matches(
                 settings["defaultModel"].as_str(),
                 &self.model,
                 &self.model_ids,

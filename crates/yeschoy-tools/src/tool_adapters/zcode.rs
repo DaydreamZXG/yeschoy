@@ -76,7 +76,7 @@ pub(crate) fn is_owned_provider(rule: &Value) -> bool {
         && rule["providerId"].as_str().is_some_and(is_owned_id)
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     expected: Vec<Value>,

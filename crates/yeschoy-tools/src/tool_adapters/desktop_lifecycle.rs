@@ -19,7 +19,7 @@ const START_LIMIT: Duration = Duration::from_secs(15);
 /// A bounded OS observation, not proof that the app left its splash screen,
 /// authenticated, or completed a model request. Do not cancel/drop a dispatched
 /// launch: finish it before deciding whether it is safe to roll back files.
-pub(crate) async fn open_and_wait(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
+pub async fn open_and_wait(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
     if requires_reload(tool_id) && !reloads_installation(tool_id, path) {
         return Ok(());
     }
@@ -64,13 +64,13 @@ where
     }
 }
 
-pub(crate) fn requires_reload(tool_id: &str) -> bool {
+pub fn requires_reload(tool_id: &str) -> bool {
     matches!(tool_id, "claude_desktop" | "codex_desktop")
 }
 
 /// 这一条安装要不要「退出、重开」。Codex 记录下装的若是命令行版（它和桌面版
 /// 共用 `~/.codex/config.toml`），没有窗口可关，下次在终端里打开就读到新设置。
-pub(crate) fn reloads_installation(tool_id: &str, path: &Path) -> bool {
+pub fn reloads_installation(tool_id: &str, path: &Path) -> bool {
     requires_reload(tool_id)
         && !(tool_id == "codex_desktop" && super::codex_desktop::is_cli_installation(path))
 }
@@ -83,7 +83,7 @@ pub(crate) fn observes_running(tool_id: &str) -> bool {
         .is_some_and(crate::tool_registry::ToolId::is_desktop)
 }
 
-pub(crate) async fn open_unless_running(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
+pub async fn open_unless_running(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
     let tool = tool_id.to_owned();
     let target = path.to_owned();
     open_unless_running_after(is_running(tool_id, path).await, || async move {
@@ -109,7 +109,7 @@ where
     }
 }
 
-pub(crate) async fn is_running(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
+pub async fn is_running(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
     if !observes_running(tool_id)
         || (requires_reload(tool_id) && !reloads_installation(tool_id, path))
     {
@@ -164,10 +164,7 @@ async fn wait_until_stopped(
 
 /// Exit restoration must not use the reconfiguration force-quit fallback.
 /// Unsaved-work dialogs remain authoritative; never reopen on the user's behalf.
-pub(crate) async fn quit_for_exit_restore(
-    tool_id: &str,
-    path: &Path,
-) -> Result<(), AdapterFailure> {
+pub async fn quit_for_exit_restore(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
     if !reloads_installation(tool_id, path) {
         return Ok(());
     }
@@ -183,10 +180,7 @@ pub(crate) async fn quit_for_exit_restore(
 /// confirmed that work is saved. `Ok(true)` means a live application was
 /// closed; `Ok(false)` means it was already stopped. Windows gets a controlled
 /// exact-path fallback for background processes left behind after WM_CLOSE.
-pub(crate) async fn quit_for_reconfigure(
-    tool_id: &str,
-    path: &Path,
-) -> Result<bool, AdapterFailure> {
+pub async fn quit_for_reconfigure(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
     if !reloads_installation(tool_id, path) {
         return Ok(false);
     }

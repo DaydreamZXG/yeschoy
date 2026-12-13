@@ -1,6 +1,6 @@
 //! Pure projection rules for the desktop-application-first discovery surface.
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use crate::tool_registry::{Install, ToolId};
 /// Native-only launch information. It is never accepted from or sent to IPC.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) enum DesktopLaunchTarget {
+pub enum DesktopLaunchTarget {
     #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     MacBundle(PathBuf),
     WindowsExecutable(PathBuf),
@@ -20,16 +20,16 @@ pub(crate) enum DesktopLaunchTarget {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) struct WindowsPackageApplication {
+pub struct WindowsPackageApplication {
     package_full_name: String,
     app_user_model_id: String,
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 impl WindowsPackageApplication {
     /// All three strings must originate from the installed-package APIs. This
     /// check only establishes their syntax and relationship, not installation.
-    pub(crate) fn from_installed_package(
+    pub fn from_installed_package(
         app_id: &str,
         full_name: &str,
         family_name: &str,
@@ -59,12 +59,12 @@ impl WindowsPackageApplication {
         })
     }
 
-    pub(crate) fn app_user_model_id(&self) -> &str {
+    pub fn app_user_model_id(&self) -> &str {
         &self.app_user_model_id
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 fn valid_identity_component(value: &str, maximum: usize, application: bool) -> bool {
     !value.is_empty()
         && value.len() <= maximum
@@ -75,7 +75,7 @@ fn valid_identity_component(value: &str, maximum: usize, application: bool) -> b
         && !value.ends_with('.')
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 fn valid_relative_application_id(value: &str) -> bool {
     valid_identity_component(value, 64, true)
         && value.split('.').all(|field| {
@@ -111,7 +111,7 @@ fn valid_relative_application_id(value: &str) -> bool {
         })
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 fn valid_package_version(value: &str) -> bool {
     let parts = value.split('.').collect::<Vec<_>>();
     parts.len() == 4
@@ -122,7 +122,7 @@ fn valid_package_version(value: &str) -> bool {
         })
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub(crate) fn windows_package_name_matches(app_id: &str, name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     match app_id {
@@ -157,7 +157,7 @@ pub(crate) fn windows_package_name_matches(app_id: &str, name: &str) -> bool {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 pub(crate) fn windows_desktop_filename_matches(app_id: &str, path: &Path) -> bool {
     // Split both separators so the same fixtures run on macOS and Windows.
     let path = path.to_string_lossy();
@@ -250,11 +250,8 @@ pub(crate) fn is_windows_gui_pe(header: &[u8]) -> bool {
 
 /// Parse the installed manifest as data. DTDs, external entities, ambiguous
 /// paths and executable wrappers are never interpreted as launch instructions.
-#[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_manifest_applications(
-    app_id: &str,
-    source: &[u8],
-) -> Option<Vec<(String, String)>> {
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
+pub fn windows_manifest_applications(app_id: &str, source: &[u8]) -> Option<Vec<(String, String)>> {
     use quick_xml::{events::Event, Reader, XmlVersion};
     if source.len() > 1024 * 1024 {
         return None;
@@ -324,7 +321,7 @@ pub(crate) fn windows_manifest_applications(
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "test-support"))]
 fn valid_windows_relative_executable(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32768

@@ -19,7 +19,7 @@ const VENDOR: &str = "野菜API";
 /// Shown in WorkBuddy's model picker ahead of the model id it appends itself.
 const VENDOR_MARK: &str = "YesChoy";
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     endpoint: String,

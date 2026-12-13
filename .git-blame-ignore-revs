@@ -13,3 +13,6 @@
 
 # chore(layout): 搬文件：本地转发和原样拷贝的 proxy/ 成一个 crate（R5，纯 git mv）
 78caab695f73f238b2a40c93a51c3b31762f3f91
+
+# chore(layout): 搬文件：适配器和本机检测成一个 crate（R6，纯 git mv）
+7dbcddc9d7220fcc737251516f74be34121130c9

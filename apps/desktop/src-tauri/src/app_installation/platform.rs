@@ -146,10 +146,12 @@ pub(super) fn confirmed_executable(
     root: &Path,
     candidates: &[(
         PathBuf,
-        crate::desktop_app_discovery_core::DesktopLaunchTarget,
+        yeschoy_tools::desktop_app_discovery_core::DesktopLaunchTarget,
     )],
 ) -> Result<PathBuf> {
-    use crate::desktop_app_discovery_core::{windows_manifest_applications, DesktopLaunchTarget};
+    use yeschoy_tools::desktop_app_discovery_core::{
+        windows_manifest_applications, DesktopLaunchTarget,
+    };
     let root = std::fs::canonicalize(root).map_err(|_| "installation_unconfirmed")?;
     let manifest = root.join("AppxManifest.xml");
     if std::fs::metadata(&manifest)

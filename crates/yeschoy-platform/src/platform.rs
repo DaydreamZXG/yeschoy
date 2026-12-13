@@ -52,7 +52,8 @@ pub fn open_system_browser(url: &str) -> Result<(), ()> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
+#[allow(clippy::result_unit_err)]
+pub fn open_system_browser(url: &str) -> Result<(), ()> {
     use windows::{
         core::PCWSTR,
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
@@ -86,7 +87,8 @@ pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
 /// Linux 等：交给桌面环境打开。只装了 xdg-utils 或只有 GLib 的发行版都要能开，
 /// 所以先试 `xdg-open`，再试 `gio open`。URL 作为单个参数传，不经过 shell。
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn open_system_browser(url: &str) -> Result<(), ()> {
+#[allow(clippy::result_unit_err)]
+pub fn open_system_browser(url: &str) -> Result<(), ()> {
     for (program, args) in [("xdg-open", vec![url]), ("gio", vec!["open", url])] {
         if std::process::Command::new(program)
             .args(args)

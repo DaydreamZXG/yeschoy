@@ -111,7 +111,7 @@ apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
   src/<名字>.rs、src/<名字>/   顶层模块共 60 个，分成 13 层，登记在 scripts/ci/check_module_boundaries.py（见 4.4）；目录没有按层摆
   src/tool_registry.rs   13 个接入应用的唯一清单（ToolId 枚举 + TOOLS 表），快照在 contracts/tool-registry.golden.json
-  src/tool_adapters/     每个应用一份适配器，外加 mod.rs（PreparedAdapter 枚举和 prepare_catalog：写配置的穷尽分派）、recovery.rs（ToolRecovery trait 和 rules：还原规则的穷尽分派）、common.rs（事务写入）、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs
+  crates/yeschoy-tools/src/tool_adapters/  每个应用一份适配器，外加 mod.rs（PreparedAdapter 枚举和 prepare_catalog：写配置的穷尽分派）、recovery.rs（ToolRecovery trait 和 rules：还原规则的穷尽分派）、catalog_rules.rs、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs；事务写入在 crate 根的 common.rs
   crates/yeschoy-bridges/src/proxy/  从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
   crates/yeschoy-bridges/src/*_bridge.rs  本地转发（claude/codex_responses/opencode/cline/hermes/openclaw），自成 crate yeschoy-bridges；claude_bridge/chat.rs 是 Claude 桥的 Chat Completions 转换
   crates/yeschoy-bridges/src/local_bridge.rs、local_bridge/  转发的共用骨架（含常数时间比较 secure_equal）（监听、优雅停机、换凭据不打断在途请求）；pipeline.rs 是 Claude/Codex/OpenCode 三座桥共用的转发步骤（门禁、读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
@@ -121,7 +121,7 @@ apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 
   crates/yeschoy-station/      站点层（R4 搬出）：account_v2.rs 是站点账户登录、会话、公告、钱包；account_v2/neutral.rs 读中立的 desktop-connect 站点，app_token.rs 是站点发给本设备的凭据，key_session.rs 是粘贴密钥的会话；另有 station_*、connectivity*、oauth_pkce、probe_marks、upstream_auth
   crates/yeschoy-credentials/  tool_credentials.rs：钥匙串凭据和 credential-helper CLI（入口仍在 main.rs）
   src/app_installation/        下载安装 CLI 或桌面应用（SHA-256 校验）：cli、origins、download、catalog、cache、zip_package、platform 各管一块，测试在 tests.rs
-  src/*_discovery*.rs          只读的本机应用检测；*_core.rs 是不做 I/O 的纯逻辑
+  crates/yeschoy-tools/src/*_discovery*.rs  只读的本机应用检测；*_core.rs 是不做 I/O 的纯逻辑；manual_store.rs 是手动指定位置的记录，manual_locations.rs 是选择和校验
   src/ipc_contract.rs          注册的命令和 contracts/ipc-commands.golden.json 对齐的测试
   tauri.conf.json 及 overlay、capabilities/default.json、update-channels.json、community-updater.pub、windows/、wix/
 connect/                 站点「一键连接」嵌入脚本，构建到 public/connect.js
@@ -216,7 +216,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 - 底层不许回头引用高层：`tool_registry` 谁也不引用；`platform`（日志、数据目录、关闭协调等）只引用注册表；站点层（账户、站点信任、连接）不引用任何接入、转发、还原代码。
 - 本地转发（`*_bridge`、`local_bridge`）不许碰站点层，没有例外：贴设备凭据走注入的 `local_bridge::upstream::UpstreamAuth`。凭据层（`yeschoy-credentials`）只依赖注册表和平台层（站点地址规则在 `yeschoy_platform::origin_rules`）。`EXCEPTIONS` 是空的。
-- 越界引用、新模块没登记、登记的模块已不存在、出现名单之外的模块环，`check_module_boundaries.py` 都会失败。层内只允许它点名的两个环（tools 层和 station 层各一个），迁移期的 `KNOWN_VIOLATIONS` 现在是空的。
+- 越界引用、新模块没登记、登记的模块已不存在、出现名单之外的模块环，`check_module_boundaries.py` 都会失败。搬进 `crates/` 的 crate 内部也查模块环（`CRATE_CYCLES`），现在只允许站点 crate 里的一个；迁移期的 `KNOWN_VIOLATIONS` 是空的。
 - 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。`#[path]` 挂载的 `tool_activation_key.rs` 算进挂载它的模块。已经搬进 `crates/` 的模块不再逐行扫描，crate 之间的依赖读 `cargo metadata` 核对（`crate_problems`）。
 
 ---

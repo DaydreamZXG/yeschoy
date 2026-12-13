@@ -497,7 +497,9 @@ async fn installer_handoff_dismissal_revokes_consent_and_worker_failure_releases
 #[cfg(target_os = "macos")]
 #[test]
 fn installer_windows_exact_manifest_target_and_immutable_handoff() {
-    use crate::desktop_app_discovery_core::{DesktopLaunchTarget, WindowsPackageApplication};
+    use yeschoy_tools::desktop_app_discovery_core::{
+        DesktopLaunchTarget, WindowsPackageApplication,
+    };
     let root = cache::unique_dir(&std::env::temp_dir()).unwrap();
     let package = root.join("package");
     cache::directory(&package).unwrap();

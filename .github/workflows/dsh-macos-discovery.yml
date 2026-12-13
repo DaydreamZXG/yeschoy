@@ -55,4 +55,4 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: |
           mkdir -p ../../../dist
-          cargo test --lib e2e_macos_dsh_desktop_is_discovered -- --ignored --nocapture
+          cargo test -p yeschoy-tools --lib e2e_macos_dsh_desktop_is_discovered -- --ignored --nocapture

@@ -214,8 +214,9 @@ mod tests {
         assert!(
             quit_command.contains("begin_user_shutdown(app, restore_settings.unwrap_or(false))")
         );
-        let lifecycle = include_str!("tool_adapters/desktop_lifecycle.rs");
-        let normal = function_body(lifecycle, "pub(crate) async fn quit_for_exit_restore");
+        let lifecycle =
+            include_str!("../../../../crates/yeschoy-tools/src/tool_adapters/desktop_lifecycle.rs");
+        let normal = function_body(lifecycle, "pub async fn quit_for_exit_restore");
         assert!(!normal.contains("blocking_force_quit("));
         assert!(normal.contains("blocking_normal_quit"));
     }
@@ -268,8 +269,10 @@ mod tests {
             ),
             ("app_update.rs", include_str!("app_update.rs")),
             (
-                "tool_adapters/desktop_lifecycle.rs",
-                include_str!("tool_adapters/desktop_lifecycle.rs"),
+                "../../../../crates/yeschoy-tools/src/tool_adapters/desktop_lifecycle.rs",
+                include_str!(
+                    "../../../../crates/yeschoy-tools/src/tool_adapters/desktop_lifecycle.rs"
+                ),
             ),
         ] {
             assert_eq!(

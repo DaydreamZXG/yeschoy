@@ -21,7 +21,7 @@ const PROXY_ADDRESS: &str = "127.0.0.1:15728";
 const PROXY_BASE: &str = "http://127.0.0.1:15728/claude-code";
 
 #[derive(Clone)]
-pub(crate) struct ClaudeCodeRuntimeState {
+pub struct ClaudeCodeRuntimeState {
     runtime: LocalBridgeRuntime,
 }
 
@@ -33,7 +33,7 @@ impl Default for ClaudeCodeRuntimeState {
     }
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: std::path::PathBuf,
     origin: String,
@@ -258,7 +258,7 @@ pub(crate) fn prepare_catalog(
     existing_local_token: Option<&str>,
     model_ids: &[String],
 ) -> Result<Prepared, AdapterFailure> {
-    crate::tool_adapters::common::validate_catalog(model, model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, model_ids)?;
     prepare_inner(
         home,
         origin,
@@ -364,16 +364,16 @@ impl Prepared {
                         .all(|key| env.get(key).and_then(Value::as_str) == Some(&self.model)))
             })
             && (!self.modern
-                || (crate::tool_adapters::common::default_matches(
+                || (crate::tool_adapters::catalog_rules::default_matches(
                     value["model"].as_str(),
                     &self.model,
                     &self.model_ids,
                     strict_default,
-                ) && crate::tool_adapters::common::catalog_matches(
+                ) && crate::tool_adapters::catalog_rules::catalog_matches(
                     &value["availableModels"],
                     None,
                     &self.model_ids,
-                ) && crate::tool_adapters::common::catalog_matches(
+                ) && crate::tool_adapters::catalog_rules::catalog_matches(
                     &value["modelPicker"]["options"],
                     Some("model"),
                     &self.model_ids,
@@ -431,7 +431,7 @@ impl Prepared {
 }
 
 impl ClaudeCodeRuntimeState {
-    pub(crate) async fn start(&self, credential: ToolCredential) -> Result<(), AdapterFailure> {
+    pub async fn start(&self, credential: ToolCredential) -> Result<(), AdapterFailure> {
         self.runtime
             .start(credential)
             .await
@@ -439,12 +439,12 @@ impl ClaudeCodeRuntimeState {
             .map_err(AdapterFailure::from)
     }
 
-    pub(crate) async fn stop(&self) {
+    pub async fn stop(&self) {
         self.runtime.stop().await;
     }
 }
 
-pub(crate) async fn resume_if_configured(state: ClaudeCodeRuntimeState) {
+pub async fn resume_if_configured(state: ClaudeCodeRuntimeState) {
     let Some(credential) = configured_credential() else {
         return;
     };

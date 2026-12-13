@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 echo "== Rust: station_connect + account line mapping =="
-cargo test station_connect --manifest-path "$ROOT/apps/desktop/src-tauri/Cargo.toml"
-cargo test station_connect_line_id_maps --manifest-path "$ROOT/apps/desktop/src-tauri/Cargo.toml"
+cargo test --manifest-path "$ROOT/Cargo.toml" --workspace station_connect
+cargo test --manifest-path "$ROOT/Cargo.toml" --workspace station_connect_line_id_maps
 
 echo "== Frontend: station connect event decoder =="
 cd "$ROOT"

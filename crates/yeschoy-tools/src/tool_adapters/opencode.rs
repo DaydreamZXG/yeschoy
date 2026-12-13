@@ -25,7 +25,7 @@ pub(crate) const PROVIDER_ID: &str = "yeschoy";
 /// 从 Dock 启动时要靠登录 shell 才看得到，所以 `shell_environment` 必须问它。
 pub(crate) const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG";
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     model: String,
@@ -135,7 +135,8 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
         let Some(entry) = entry.as_object_mut() else {
             continue;
         };
-        changed |= common::replace_fields(entry, &fresh, &PROFILE_FIELDS);
+        changed |=
+            crate::tool_adapters::catalog_rules::replace_fields(entry, &fresh, &PROFILE_FIELDS);
     }
     let mut bytes = serde_json::to_vec_pretty(&root).ok()?;
     bytes.push(b'\n');
@@ -183,7 +184,7 @@ pub(crate) fn prepare_catalog(
     model_ids: &[String],
     local_token: Option<&str>,
 ) -> Result<Prepared, AdapterFailure> {
-    common::validate_catalog(model, model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, model_ids)?;
     // 用户用 OPENCODE_CONFIG 指到了别处：我们写的那份它不会读。
     if crate::shell_environment::is_set_anywhere(CONFIG_VARIABLE) {
         return Err(AdapterFailure::ExternalOverride);
@@ -210,7 +211,7 @@ pub(crate) fn prepare_catalog(
 
 /// 重启桌面助手后，OpenCode 若仍指着我们这座桥，就把桥重新起起来。
 /// 只看 OpenCode 自己的配置：用户已经换走了，就不占端口。
-pub(crate) async fn resume_if_configured() {
+pub async fn resume_if_configured() {
     let Some(credential) = configured_credential() else {
         return;
     };
@@ -282,7 +283,12 @@ impl Prepared {
             && provider["options"]["apiKey"].as_str() == Some(self.local_token.as_str())
             && provider["npm"].as_str() == Some("@ai-sdk/openai-compatible")
             && actual == expected
-            && common::default_matches(default, &self.model, &self.model_ids, strict_default);
+            && crate::tool_adapters::catalog_rules::default_matches(
+                default,
+                &self.model,
+                &self.model_ids,
+                strict_default,
+            );
         if correct {
             Ok(())
         } else {

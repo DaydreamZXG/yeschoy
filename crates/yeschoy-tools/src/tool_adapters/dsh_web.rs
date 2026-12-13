@@ -81,12 +81,12 @@ impl Drop for DshRuntime {
 }
 
 #[derive(Default)]
-pub(crate) struct DshRuntimeState {
+pub struct DshRuntimeState {
     runtime: Mutex<Option<DshRuntime>>,
 }
 
 impl DshRuntimeState {
-    pub(crate) async fn stop(&self) {
+    pub async fn stop(&self) {
         if let Some(mut runtime) = self.runtime.lock().await.take() {
             let _ = runtime.child.kill().await;
             runtime.stdout_task.abort();
@@ -154,7 +154,7 @@ impl DshProfile {
     }
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     profile: DshProfile,
     /// `$DSH_HOME/profiles/<profile>/cordis.patch.yml`, always written.
@@ -621,10 +621,7 @@ fn render_profile_patch(
     to_yaml_bytes(&Value::Sequence(rows))
 }
 
-pub(crate) fn dsh_home(
-    default_home: &Path,
-    custom: Option<OsString>,
-) -> Result<PathBuf, AdapterFailure> {
+pub fn dsh_home(default_home: &Path, custom: Option<OsString>) -> Result<PathBuf, AdapterFailure> {
     let Some(custom) = custom.filter(|value| !value.is_empty()) else {
         return Ok(default_home.join(".dsh"));
     };
@@ -728,7 +725,7 @@ fn prepare_in(
         .iter()
         .map(|route| route.model_id.clone())
         .collect::<Vec<_>>();
-    crate::tool_adapters::common::validate_catalog(model, &model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, &model_ids)?;
     if routes.iter().any(|route| route.key.is_empty()) {
         return Err(invalid);
     }
@@ -950,7 +947,7 @@ impl Prepared {
             && provider["api"].as_str() == Some("openai-completions")
             && provider["baseURL"].as_str()
                 == Some(crate::provider_presets::openai_base(&self.origin).as_str())
-            && crate::tool_adapters::common::catalog_matches(
+            && crate::tool_adapters::catalog_rules::catalog_matches(
                 &provider["models"],
                 Some("id"),
                 &group.models,
@@ -1504,7 +1501,7 @@ pub(crate) fn key_environment(
         .collect())
 }
 
-pub(crate) async fn open_existing(
+pub async fn open_existing(
     state: &DshRuntimeState,
     installation: &ResolvedInstallation,
     credential: &crate::tool_credentials::ToolCredential,

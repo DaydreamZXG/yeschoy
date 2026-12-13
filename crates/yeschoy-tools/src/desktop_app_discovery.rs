@@ -76,13 +76,13 @@ struct Candidate {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct DesktopActivationCandidate {
-    pub(crate) path: PathBuf,
+pub struct DesktopActivationCandidate {
+    pub path: PathBuf,
     pub(crate) location_hint: &'static str,
     pub(crate) version: String,
 }
 
-pub(crate) fn activation_candidates(app_id: &str) -> Vec<DesktopActivationCandidate> {
+pub fn activation_candidates(app_id: &str) -> Vec<DesktopActivationCandidate> {
     let Some(spec) = DESKTOP_APP_SPECS.into_iter().find(|spec| spec.id == app_id) else {
         return Vec::new();
     };
@@ -107,7 +107,7 @@ pub(crate) fn activation_candidates(app_id: &str) -> Vec<DesktopActivationCandid
 
 /// Recheck the exact native-discovered installation when opening. In
 /// particular a failed/stale package lookup must not become an EXE fallback.
-pub(crate) fn resolve_launch_target(app_id: &str, path: &Path) -> Option<DesktopLaunchTarget> {
+pub fn resolve_launch_target(app_id: &str, path: &Path) -> Option<DesktopLaunchTarget> {
     let spec = DESKTOP_APP_SPECS
         .into_iter()
         .find(|spec| spec.id == app_id)?;
@@ -148,7 +148,7 @@ fn activation_path_exists(path: &Path) -> bool {
 }
 
 /// Implements the frozen `desktop-app-discovery@v1` query.
-pub(crate) fn discovery_desktop_apps_scan(
+pub fn discovery_desktop_apps_scan(
     request: DesktopAppScanRequest,
 ) -> Result<DesktopAppScanResponse, String> {
     validate_request_id(&request.request_id)?;
@@ -206,7 +206,7 @@ fn classify_candidates(candidates: Vec<Candidate>) -> DesktopAppObservation {
 pub(crate) fn validate_manual(
     app_id: &str,
     path: &Path,
-) -> Result<PathBuf, crate::manual_locations::Rejection> {
+) -> Result<PathBuf, crate::manual_store::Rejection> {
     manual_candidate_at(app_id, path).map(|candidate| candidate.path)
 }
 
@@ -214,7 +214,7 @@ pub(crate) fn validate_manual(
 /// replaces the scan rather than joining it: the user picked it because the
 /// scan found nothing, or the wrong copy.
 fn manual_candidate(spec: DesktopAppSpec) -> Option<Candidate> {
-    let path = crate::manual_locations::desktop_location(spec.id)?;
+    let path = crate::manual_store::desktop_location(spec.id)?;
     manual_candidate_at(spec.id, &path).ok()
 }
 
@@ -222,8 +222,8 @@ fn manual_candidate(spec: DesktopAppSpec) -> Option<Candidate> {
 fn manual_candidate_at(
     app_id: &str,
     path: &Path,
-) -> Result<Candidate, crate::manual_locations::Rejection> {
-    use crate::manual_locations::Rejection;
+) -> Result<Candidate, crate::manual_store::Rejection> {
+    use crate::manual_store::Rejection;
     let spec = DESKTOP_APP_SPECS
         .into_iter()
         .find(|spec| spec.id == app_id)
@@ -250,8 +250,8 @@ fn manual_candidate_at(
 fn manual_candidate_at(
     app_id: &str,
     path: &Path,
-) -> Result<Candidate, crate::manual_locations::Rejection> {
-    use crate::manual_locations::Rejection;
+) -> Result<Candidate, crate::manual_store::Rejection> {
+    use crate::manual_store::Rejection;
     if !path.is_absolute() || !path.is_file() {
         return Err(Rejection::WrongFile);
     }
@@ -312,8 +312,8 @@ fn linux_candidate(path: PathBuf, location_hint: LocationHint) -> Candidate {
 fn manual_candidate_at(
     app_id: &str,
     path: &Path,
-) -> Result<Candidate, crate::manual_locations::Rejection> {
-    use crate::manual_locations::Rejection;
+) -> Result<Candidate, crate::manual_store::Rejection> {
+    use crate::manual_store::Rejection;
     if !LINUX_DESKTOP_APPS.contains(&app_id) {
         return Err(Rejection::Unsupported);
     }
@@ -1781,8 +1781,7 @@ mod tests {
 
     #[test]
     fn executable_fixture_keeps_package_files_out_of_standalone_fallback() {
-        let root = crate::tool_adapters::common::temporary_working_directory("desktop-pe-identity")
-            .unwrap();
+        let root = crate::common::temporary_working_directory("desktop-pe-identity").unwrap();
         let executable = root.join("Codex.exe");
         let mut header = vec![0u8; 256];
         header[..2].copy_from_slice(b"MZ");
@@ -1806,9 +1805,7 @@ mod tests {
 
     #[test]
     fn versioned_standalone_fixture_selects_latest_verified_gui() {
-        let root =
-            crate::tool_adapters::common::temporary_working_directory("desktop-versioned-program")
-                .unwrap();
+        let root = crate::common::temporary_working_directory("desktop-versioned-program").unwrap();
         let older = root.join("app-1.8.0/Codex.exe");
         let latest = root.join("app-1.10.0/Codex.exe");
         let cli = root.join("app-1.20.0/Codex.exe");
@@ -1833,9 +1830,7 @@ mod tests {
 
     #[test]
     fn installed_package_fixture_requires_native_application_membership_and_unambiguous_gui() {
-        let root =
-            crate::tool_adapters::common::temporary_working_directory("desktop-package-mapping")
-                .unwrap();
+        let root = crate::common::temporary_working_directory("desktop-package-mapping").unwrap();
         let path = root.join("app/Codex.exe");
         write_pe_fixture(&path, 2);
         let full = "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0";

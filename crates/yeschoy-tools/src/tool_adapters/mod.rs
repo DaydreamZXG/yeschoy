@@ -1,18 +1,20 @@
-pub(crate) mod claude_code;
-pub(crate) mod claude_desktop;
-pub(crate) mod cline;
-pub(crate) mod codex_desktop;
-pub(crate) mod common;
-pub(crate) mod cursorpp;
+pub(crate) mod catalog_rules;
+pub mod claude_code;
+pub mod claude_desktop;
+pub mod cline;
+pub mod codex_desktop;
+// 文件事务和进程工具在 crate 根上（发现、手动位置也用），这里保留老路径。
+pub use crate::common;
+pub mod cursorpp;
 pub(crate) mod desktop_launch;
-pub(crate) mod desktop_lifecycle;
-pub(crate) mod dsh_web;
-pub(crate) mod hermes;
-pub(crate) mod openclaw;
-pub(crate) mod opencode;
+pub mod desktop_lifecycle;
+pub mod dsh_web;
+pub mod hermes;
+pub mod openclaw;
+pub mod opencode;
 pub(crate) mod pi;
-pub(crate) mod recovery;
-pub(crate) mod terminal_launch;
+pub mod recovery;
+pub mod terminal_launch;
 pub(crate) mod workbuddy;
 pub(crate) mod zcode;
 
@@ -29,7 +31,7 @@ use crate::tool_registry::{Install, ToolId, TOOLS};
 use crate::{desktop_app_discovery, tool_discovery};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AdapterFailure {
+pub enum AdapterFailure {
     ToolNotFound,
     MultipleInstallations,
     MissingRuntime,
@@ -59,17 +61,17 @@ impl From<BridgeFailure> for AdapterFailure {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ResolvedInstallation {
-    pub(crate) path: PathBuf,
+pub struct ResolvedInstallation {
+    pub path: PathBuf,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct InstallationProjection {
-    pub(crate) installation_id: String,
+pub struct InstallationProjection {
+    pub installation_id: String,
     pub(crate) label: String,
     pub(crate) version: String,
-    pub(crate) supported: bool,
+    pub supported: bool,
     pub(crate) recommended: bool,
     /// 这一份打开的是终端窗口而不是应用窗口。只有同一个应用两种都有时才用得着
     /// 分（Codex 的桌面版和命令行版共用一条接入），所以只在是的时候带上。
@@ -79,12 +81,12 @@ pub(crate) struct InstallationProjection {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TargetProjection {
-    pub(crate) tool_id: &'static str,
+pub struct TargetProjection {
+    pub tool_id: &'static str,
     pub(crate) display_name: &'static str,
     pub(crate) surface: &'static str,
     pub(crate) status: &'static str,
-    pub(crate) installations: Vec<InstallationProjection>,
+    pub installations: Vec<InstallationProjection>,
     /// `none`, `in_use`, or `unavailable` when the location the user picked no
     /// longer checks out (uninstalled, moved, a drive that is not plugged in)
     /// and the automatic scan is being used instead.
@@ -350,7 +352,7 @@ fn location_label_in(language: crate::ui_language::Language, value: &str) -> &'s
     }
 }
 
-pub(crate) async fn scan_targets() -> Vec<TargetProjection> {
+pub async fn scan_targets() -> Vec<TargetProjection> {
     stream::iter(0..TOOLS.len())
         .map(scan_target)
         .buffered(3)
@@ -398,7 +400,7 @@ async fn scan_target(index: usize) -> TargetProjection {
         installations: projections(tool_id, &observed),
         manual_location: if observed.iter().any(|item| item.location == "manual") {
             "in_use"
-        } else if crate::manual_locations::is_stored(tool_id) {
+        } else if crate::manual_store::is_stored(tool_id) {
             "unavailable"
         } else {
             "none"
@@ -406,7 +408,7 @@ async fn scan_target(index: usize) -> TargetProjection {
     }
 }
 
-pub(crate) async fn resolve_installation(
+pub async fn resolve_installation(
     tool_id: &str,
     installation_id: &str,
 ) -> Result<ResolvedInstallation, AdapterFailure> {
@@ -450,7 +452,7 @@ pub(crate) async fn resolve_installation(
 /// User-level settings are shared by installations of the same product.
 /// Daily Open uses the same native preference order as discovery, never a
 /// renderer supplied path and never a version-number compatibility gate.
-pub(crate) async fn resolve_preferred_installation(
+pub async fn resolve_preferred_installation(
     tool_id: &str,
 ) -> Result<ResolvedInstallation, AdapterFailure> {
     observe(tool_id)
@@ -465,13 +467,13 @@ pub(crate) async fn resolve_preferred_installation(
 
 /// 默认型号走哪种格式。只有 Claude Code 和 Codex 的配置要按它写。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModelTransport {
+pub enum ModelTransport {
     Claude(ClaudeTransport),
     Codex(tool_credentials::CodexTransport),
 }
 
 /// 一个应用拼好、还没落盘的配置改动。
-pub(crate) enum PreparedAdapter {
+pub enum PreparedAdapter {
     ClaudeCode(claude_code::Prepared),
     ClaudeDesktop(claude_desktop::Prepared),
     CodexDesktop(codex_desktop::Prepared),
@@ -488,7 +490,7 @@ pub(crate) enum PreparedAdapter {
 }
 
 impl PreparedAdapter {
-    pub(crate) fn changes(&self) -> &[common::FileChange] {
+    pub fn changes(&self) -> &[common::FileChange] {
         match self {
             Self::ClaudeCode(v) => v.changes(),
             Self::ClaudeDesktop(v) => v.changes(),
@@ -505,14 +507,14 @@ impl PreparedAdapter {
         }
     }
 
-    pub(crate) fn codex_provider_id(&self) -> Option<&str> {
+    pub fn codex_provider_id(&self) -> Option<&str> {
         match self {
             Self::CodexDesktop(value) => Some(value.provider_id()),
             _ => None,
         }
     }
 
-    pub(crate) fn commit(&mut self) -> Result<(), AdapterFailure> {
+    pub fn commit(&mut self) -> Result<(), AdapterFailure> {
         match self {
             Self::ClaudeCode(value) => value.commit(),
             Self::ClaudeDesktop(value) => value.commit(),
@@ -529,7 +531,7 @@ impl PreparedAdapter {
         }
     }
 
-    pub(crate) fn rollback(&mut self) -> Result<(), AdapterFailure> {
+    pub fn rollback(&mut self) -> Result<(), AdapterFailure> {
         match self {
             Self::ClaudeCode(value) => value.rollback(),
             Self::ClaudeDesktop(value) => value.rollback(),
@@ -569,7 +571,7 @@ impl PreparedAdapter {
 ///
 /// `transport` 是默认型号的格式，Claude Code 和 Codex 缺了它就拒绝；
 /// `codex_provider_hint` 只有接入时才有（旧版回执里记的供应商名）。
-pub(crate) fn prepare_catalog(
+pub fn prepare_catalog(
     home: &Path,
     tool: ToolId,
     credential: &ToolCredential,
@@ -641,7 +643,7 @@ pub(crate) fn prepare_catalog(
 /// 已接好的应用，配置还是不是这份凭据该有的样子。只读：`prepare` 只在内存里拼出该写的
 /// 内容，`validate_existing` 拿它和盘上的比，容得下用户自己加的无关设置。
 /// 「打开使用」之前和连接列表判断「设置被改过」都用它。
-pub(crate) fn validate_settings(
+pub fn validate_settings(
     home: &std::path::Path,
     tool: &str,
     credential: &ToolCredential,
@@ -753,6 +755,16 @@ pub(crate) fn validate_settings(
         "cursorpp" => cursorpp::prepare(home, credential)?.validate_existing(),
         "zcode" => zcode::prepare(home, credential)?.validate_existing(),
         _ => Err(AdapterFailure::UnsupportedProfile),
+    }
+}
+
+// 假 CLI 在 crate 根的 common 里；它装成哪个安装位置是适配器层的类型，所以方法挂在这边。
+#[cfg(all(any(test, feature = "test-support"), unix))]
+impl crate::common::test_support::Script {
+    pub fn installation(&self) -> ResolvedInstallation {
+        ResolvedInstallation {
+            path: self.path.clone(),
+        }
     }
 }
 

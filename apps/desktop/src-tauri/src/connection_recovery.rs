@@ -1117,8 +1117,8 @@ mod tests {
     /// 别名还留在回执里，而回读用新的 `claude_gateway_route_id` 重算路由。
     #[test]
     fn a_claude_desktop_profile_still_carrying_the_old_alias_needs_reconnecting() {
-        let legacy = crate::tool_model_profile::legacy_claude_gateway_route_id("kimi-k3");
-        let current = crate::tool_model_profile::claude_gateway_route_id("kimi-k3");
+        let legacy = yeschoy_catalog::tool_model_profile::legacy_claude_gateway_route_id("kimi-k3");
+        let current = yeschoy_catalog::tool_model_profile::claude_gateway_route_id("kimi-k3");
         for (route, expected) in [(legacy.as_str(), true), (current.as_str(), false)] {
             let fixture = Fixture::new();
             let after = serde_json::to_vec(&json!({

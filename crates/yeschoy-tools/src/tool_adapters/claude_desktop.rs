@@ -24,7 +24,7 @@ const PROXY_BASE: &str = "http://127.0.0.1:15729/claude-desktop";
 const SAFE_ROUTE_MODEL: &str = "claude-sonnet-4-6";
 
 #[derive(Clone)]
-pub(crate) struct ClaudeDesktopRuntimeState {
+pub struct ClaudeDesktopRuntimeState {
     runtime: LocalBridgeRuntime,
 }
 
@@ -36,7 +36,7 @@ impl Default for ClaudeDesktopRuntimeState {
     }
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     normal_config_path: PathBuf,
     threep_config_path: PathBuf,
@@ -183,9 +183,7 @@ fn still_ours(path: &Path, ours: &[u8], now: &[u8]) -> Option<bool> {
     None
 }
 
-pub(crate) fn current_paths(
-    home: &Path,
-) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), AdapterFailure> {
+pub fn current_paths(home: &Path) -> Result<(PathBuf, PathBuf, PathBuf, PathBuf), AdapterFailure> {
     #[cfg(target_os = "macos")]
     let (normal, threep) = {
         let support = home.join("Library").join("Application Support");
@@ -225,7 +223,7 @@ fn new_local_token() -> Result<String, AdapterFailure> {
     Ok(value)
 }
 
-pub(crate) fn prepare(
+pub fn prepare(
     home: &Path,
     model: &str,
     existing_local_token: Option<&str>,
@@ -245,7 +243,7 @@ pub(crate) fn prepare_catalog(
     existing_local_token: Option<&str>,
     model_ids: &[String],
 ) -> Result<Prepared, AdapterFailure> {
-    crate::tool_adapters::common::validate_catalog(model, model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, model_ids)?;
     prepare_inner(home, model, existing_local_token, model_ids, true)
 }
 
@@ -323,7 +321,7 @@ impl Prepared {
         self.transaction.changes()
     }
 
-    pub(crate) fn commit(&mut self) -> Result<(), AdapterFailure> {
+    pub fn commit(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.commit().map_err(config_error)?;
         self.validate_readback(true)
     }
@@ -375,7 +373,7 @@ impl Prepared {
                     .iter()
                     .map(|id| crate::tool_model_profile::claude_gateway_route_id(id))
                     .collect::<Vec<_>>();
-                crate::tool_adapters::common::catalog_matches(
+                crate::tool_adapters::catalog_rules::catalog_matches(
                     &profile["inferenceModels"],
                     Some("name"),
                     &route_ids,
@@ -410,7 +408,7 @@ impl Prepared {
                                 })
                         })
                     })
-                }) && crate::tool_adapters::common::default_matches(
+                }) && crate::tool_adapters::catalog_rules::default_matches(
                     profile["inferenceModels"][0]["name"].as_str(),
                     &crate::tool_model_profile::claude_gateway_route_id(&self.model),
                     &route_ids,
@@ -441,7 +439,7 @@ impl Prepared {
 }
 
 impl ClaudeDesktopRuntimeState {
-    pub(crate) async fn start(
+    pub async fn start(
         &self,
         credential: ToolCredential,
     ) -> Result<
@@ -454,7 +452,7 @@ impl ClaudeDesktopRuntimeState {
             .map_err(AdapterFailure::from)
     }
 
-    pub(crate) async fn stop(&self) {
+    pub async fn stop(&self) {
         self.runtime.stop().await;
     }
 }
@@ -528,7 +526,7 @@ fn refreshed_managed_profile(
         .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_parse_failed"))
 }
 
-pub(crate) async fn resume_if_configured(state: ClaudeDesktopRuntimeState) {
+pub async fn resume_if_configured(state: ClaudeDesktopRuntimeState) {
     let Ok(credential) = tool_credentials::load("claude_desktop") else {
         return;
     };
@@ -591,7 +589,7 @@ fn configured_credential() -> Option<ToolCredential> {
     .then_some(credential)
 }
 
-pub(crate) fn launch(path: &Path) -> Result<(), AdapterFailure> {
+pub fn launch(path: &Path) -> Result<(), AdapterFailure> {
     super::desktop_launch::launch("claude_desktop", path)
 }
 

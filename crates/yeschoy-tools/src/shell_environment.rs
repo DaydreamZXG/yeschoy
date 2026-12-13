@@ -91,7 +91,7 @@ static RESOLVED: OnceLock<BTreeMap<String, OsString>> = OnceLock::new();
 /// Resolve the login shell's environment once. Safe to call more than once;
 /// later calls are ignored. Never panics and never reports failure: an
 /// unresolved environment is a supported state, not an error.
-pub(crate) async fn initialize() {
+pub async fn initialize() {
     if RESOLVED.get().is_some() {
         return;
     }

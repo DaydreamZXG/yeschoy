@@ -21,11 +21,11 @@ pub(crate) const VENDOR: &str = "野菜API";
 /// Ids of the providers we own start with this; `yeschoy`, `yeschoy-2`, ...
 pub(crate) const PROVIDER_PREFIX: &str = "yeschoy";
 
-pub(crate) fn config_dir(home: &Path) -> PathBuf {
+pub fn config_dir(home: &Path) -> PathBuf {
     home.join(".ccursor")
 }
 
-pub(crate) fn providers_path(home: &Path) -> PathBuf {
+pub fn providers_path(home: &Path) -> PathBuf {
     config_dir(home).join("providers.json")
 }
 
@@ -44,7 +44,7 @@ fn is_owned_provider(provider: &Value) -> bool {
             })
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     expected: Vec<Value>,
@@ -110,7 +110,7 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
             let Some(model) = model.as_object_mut() else {
                 continue;
             };
-            changed |= common::replace_fields(
+            changed |= crate::tool_adapters::catalog_rules::replace_fields(
                 model,
                 &model_entry(&id),
                 &["displayName", "contextTokenLimit", "maxOutputTokens"],

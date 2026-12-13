@@ -25,7 +25,7 @@ use super::{
 use crate::{tool_credentials::ToolCredential, tool_registry::ToolId};
 
 /// 整份文件由应用自己还原之后的样子。
-pub(crate) enum WholeFile {
+pub enum WholeFile {
     /// 文档：引擎按文件原来的格式写回。`None` 是这个文件该删。
     Document(Option<Value>),
     /// 已经是要写回的字节。`None` 是这个文件该删。
@@ -33,7 +33,7 @@ pub(crate) enum WholeFile {
 }
 
 /// 通用三方合并的输入：接入前、我们写的、现在的，都已经读成文档。
-pub(crate) struct Merge<'a> {
+pub struct Merge<'a> {
     pub path: &'a Path,
     pub before: &'a Value,
     pub ours: &'a Value,
@@ -41,7 +41,7 @@ pub(crate) struct Merge<'a> {
 }
 
 /// 清理一份旧接入文件的结果。
-pub(crate) enum LegacyOutcome {
+pub enum LegacyOutcome {
     /// 已经就地改好了文档，引擎照原格式写回。
     Edited,
     /// 整份文件留着不动。
@@ -51,7 +51,7 @@ pub(crate) enum LegacyOutcome {
 }
 
 /// 清理旧接入（还原记录出现之前写下的）时，引擎交给应用的东西。
-pub(crate) struct Legacy<'a> {
+pub struct Legacy<'a> {
     pub tool: ToolId,
     pub path: &'a Path,
     pub credential: &'a ToolCredential,
@@ -70,7 +70,7 @@ impl Legacy<'_> {
     }
 }
 
-pub(crate) trait ToolRecovery {
+pub trait ToolRecovery {
     /// 文件是不是还是接入时写下的样子。有的应用自己和用户平时就会改这份文件，只看
     /// 我们写的那一块还在不在、还是不是那个样子。`None`：这份文件不归我管，按字节比。
     fn still_ours(&self, _path: &Path, _ours: &[u8], _now: &[u8]) -> Option<bool> {
@@ -182,11 +182,11 @@ pub(crate) fn any_file_mentions(files: &[FileChange], needle: &str) -> bool {
 }
 
 /// 顶层是数组、不是对象的配置文件。读文档的地方手里没有应用可问，所以按文件认。
-pub(crate) fn is_list_document(path: &Path) -> bool {
+pub fn is_list_document(path: &Path) -> bool {
     workbuddy::is_catalog(path) || dsh_web::is_profile_patch(path)
 }
 
-pub(crate) fn rules(tool: ToolId) -> &'static dyn ToolRecovery {
+pub fn rules(tool: ToolId) -> &'static dyn ToolRecovery {
     match tool {
         ToolId::ClaudeCode => &claude_code::Recovery,
         ToolId::ClaudeDesktop => &claude_desktop::Recovery,

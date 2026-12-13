@@ -12,19 +12,11 @@
 //! external drive that is not plugged in) is skipped, not deleted, so the
 //! automatic scan takes over and the entry works again once the drive is back.
 
+use crate::manual_store::{forget, remember, stored, Rejection};
 use crate::tool_discovery::{executable_filenames, is_executable_candidate, validate_request_id};
 use crate::tool_registry::{Install, ToolId};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-const STORE_VERSION: u32 = 1;
-const MAX_STORE_BYTES: u64 = 64 * 1024;
-const MAX_PATH_BYTES: usize = 4096;
-
-/// Serialises read-modify-write of the store between concurrent commands.
-static STORE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
@@ -41,102 +33,6 @@ pub(crate) fn kind(tool_id: &str) -> Option<Kind> {
         Install::Desktop { .. } => Some(Kind::Desktop(tool.slug())),
         Install::ConfigFolder => None,
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Rejection {
-    /// Not the file this tool is started from.
-    WrongFile,
-    /// The right name, but not the vendor's signed application.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-    NotGenuine,
-    /// A private copy inside another application's bundle.
-    BundledCopy,
-    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
-    Unsupported,
-}
-
-impl Rejection {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::WrongFile => "wrong_file",
-            Self::NotGenuine => "not_genuine",
-            Self::BundledCopy => "bundled_copy",
-            Self::Unsupported => "unsupported_platform",
-        }
-    }
-}
-
-// Read tolerantly; a file from another version is ignored by `version`.
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Store {
-    version: u32,
-    #[serde(default)]
-    locations: BTreeMap<String, String>,
-}
-
-fn store_path() -> Option<PathBuf> {
-    Some(crate::legacy::data_root(&crate::platform::user_home()?).join("manual-locations.json"))
-}
-
-fn read_store_at(path: &Path) -> Store {
-    let readable = std::fs::metadata(path)
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_STORE_BYTES);
-    if !readable {
-        return Store::default();
-    }
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Store>(&bytes).ok())
-        .filter(|store| store.version == STORE_VERSION)
-        .unwrap_or_default()
-}
-
-fn write_store_at(path: &Path, store: &Store) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(store)?;
-    crate::tool_adapters::common::atomic_write_bounded(path, &bytes, MAX_STORE_BYTES)
-}
-
-/// The remembered location for `tool_id`, unchecked. Callers validate it.
-fn stored(tool_id: &str) -> Option<PathBuf> {
-    let path = read_store_at(&store_path()?)
-        .locations
-        .remove(tool_id)
-        .map(PathBuf::from)?;
-    path.is_absolute().then_some(path)
-}
-
-fn remember(tool_id: &str, location: &Path) -> std::io::Result<()> {
-    let path = store_path().ok_or(std::io::ErrorKind::NotFound)?;
-    let location = location
-        .to_str()
-        .filter(|text| text.len() <= MAX_PATH_BYTES)
-        .ok_or(std::io::ErrorKind::InvalidInput)?;
-    let _guard = STORE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut store = read_store_at(&path);
-    store.version = STORE_VERSION;
-    store
-        .locations
-        .insert(tool_id.to_owned(), location.to_owned());
-    write_store_at(&path, &store)
-}
-
-fn forget(tool_id: &str) -> std::io::Result<()> {
-    let Some(path) = store_path() else {
-        return Ok(());
-    };
-    let _guard = STORE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut store = read_store_at(&path);
-    if store.locations.remove(tool_id).is_none() {
-        return Ok(());
-    }
-    store.version = STORE_VERSION;
-    write_store_at(&path, &store)
 }
 
 /// Hold a picked CLI to the rules discovery applies to the ones it finds: the
@@ -175,17 +71,6 @@ pub(crate) fn validate_cli(executable: &str, path: &Path) -> Result<PathBuf, Rej
 pub(crate) fn cli_location(executable: &str) -> Option<PathBuf> {
     let tool = crate::tool_registry::cli_tool_for(executable)?;
     validate_cli(executable, &stored(tool.slug())?).ok()
-}
-
-/// The remembered desktop application, unchecked; desktop discovery owns the
-/// platform identity rules and applies them before using it.
-pub(crate) fn desktop_location(app_id: &str) -> Option<PathBuf> {
-    stored(app_id)
-}
-
-/// Whether the user has picked a location for `tool_id`, usable or not.
-pub(crate) fn is_stored(tool_id: &str) -> bool {
-    stored(tool_id).is_some()
 }
 
 fn validate(kind: Kind, path: &Path) -> Result<PathBuf, Rejection> {
@@ -227,7 +112,7 @@ fn result(request: ManualLocationRequest, outcome: &'static str) -> ManualLocati
 /// `owner_window` is the native handle of the window the dialog belongs to
 /// (an HWND on Windows, where the dialog must stay in front of it); 0 when
 /// there is none. Other platforms run a separate chooser process and ignore it.
-pub(crate) async fn location_pick(
+pub async fn location_pick(
     owner_window: isize,
     request: ManualLocationRequest,
 ) -> Result<ManualLocationResult, String> {
@@ -266,7 +151,7 @@ pub(crate) async fn location_pick(
 }
 
 /// Go back to automatic discovery for this tool.
-pub(crate) async fn location_clear(
+pub async fn location_clear(
     request: ManualLocationRequest,
 ) -> Result<ManualLocationResult, String> {
     checked(&request)?;
@@ -537,7 +422,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn fixture(name: &str) -> PathBuf {
-        crate::tool_adapters::common::temporary_working_directory(name).unwrap()
+        crate::common::temporary_working_directory(name).unwrap()
     }
 
     #[test]
@@ -572,37 +457,6 @@ mod tests {
         std::fs::write(&codex, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(validate_cli("dsh", &codex), Err(Rejection::BundledCopy));
-        let _ = std::fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn the_store_survives_unknown_and_broken_files() {
-        let directory = fixture("manual-store");
-        let path = directory.join("manual-locations.json");
-        assert!(read_store_at(&path).locations.is_empty());
-
-        std::fs::write(&path, b"{not json").unwrap();
-        assert!(read_store_at(&path).locations.is_empty());
-
-        std::fs::write(&path, br#"{"version":2,"locations":{"pi":"/x/pi"}}"#).unwrap();
-        assert!(read_store_at(&path).locations.is_empty());
-
-        let mut store = Store {
-            version: STORE_VERSION,
-            ..Store::default()
-        };
-        store.locations.insert(
-            "dsh_desktop".into(),
-            "/Volumes/E/DeepSeek Harness.app".into(),
-        );
-        write_store_at(&path, &store).unwrap();
-        assert_eq!(
-            read_store_at(&path)
-                .locations
-                .get("dsh_desktop")
-                .map(String::as_str),
-            Some("/Volumes/E/DeepSeek Harness.app")
-        );
         let _ = std::fs::remove_dir_all(directory);
     }
 

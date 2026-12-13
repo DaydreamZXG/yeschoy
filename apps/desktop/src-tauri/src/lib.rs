@@ -13,10 +13,9 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 // 已经搬进独立 crate 的模块在这里取个同名的别名，crate 里其余代码照旧写
 // `crate::legacy::…`；后续阶段搬走调用方时再逐个换成直接引用。
 use yeschoy_bridges::{
-    claude_bridge, cline_bridge, codex_responses_bridge, hermes_bridge, local_bridge,
-    openclaw_bridge, opencode_bridge,
+    claude_bridge, cline_bridge, hermes_bridge, local_bridge, openclaw_bridge, opencode_bridge,
 };
-use yeschoy_catalog::{model_catalog, provider_presets, tool_model_profile};
+use yeschoy_catalog::{model_catalog, provider_presets};
 use yeschoy_credentials::tool_credentials;
 use yeschoy_net as net_route;
 use yeschoy_platform::{
@@ -26,6 +25,9 @@ use yeschoy_registry as tool_registry;
 use yeschoy_station::{
     account_v2, connectivity, connectivity_core, probe_marks, request_diagnostics, station_connect,
     station_connect_loopback, station_probe, station_trust, upstream_auth,
+};
+use yeschoy_tools::{
+    desktop_app_discovery, manual_locations, shell_environment, tool_adapters, tool_discovery,
 };
 
 mod app_installation;
@@ -39,28 +41,19 @@ mod connection_recovery;
 mod data_purge;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod deep_link;
-mod desktop_app_discovery;
-mod desktop_app_discovery_core;
 mod exit_restore;
 mod feedback;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg(target_os = "linux")]
 mod linux_renderer;
-mod manual_locations;
 mod native_shell;
 mod open_connection;
-mod shell_environment;
 mod station_upstream;
 mod tauri_events;
 mod tool_activation;
-mod tool_adapters;
-mod tool_discovery;
-mod tool_discovery_core;
-mod tool_selection_core;
 mod update_channel;
 mod window_appearance;
-mod windows_cli_locations;
 
 pub use data_purge::purge_helper_exit_code;
 pub use tool_credentials::credential_helper_exit_code;

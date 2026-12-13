@@ -19,6 +19,7 @@ EXCEPTIONS = script["EXCEPTIONS"]
 cycles = script["_cycles"]
 aliases = script["aliases"]
 crate_problems = script["crate_problems"]
+crate_cycle_problems = script["crate_cycle_problems"]
 
 
 def paths(source: str) -> list[str]:
@@ -65,6 +66,21 @@ class LexingTest(unittest.TestCase):
             ]
         )
         self.assertEqual(paths(source), ["kept", "kept_after"])
+
+    def test_test_gated_items_in_other_spellings_are_not_production(self):
+        source = "\n".join(
+            [
+                "#[cfg(all(test, not(target_os = \"windows\")))]",
+                "mod tests { use crate::platform_tests; }",
+                "#[cfg(any(test, feature = \"test-support\"))]",
+                "pub fn helper() { crate::support_only(); }",
+                "#[cfg(all(any(test, feature = \"test-support\"), unix))]",
+                "pub mod test_support { use crate::unix_support; }",
+                "#[cfg(any(target_os = \"windows\", test))]",
+                "fn windows() { crate::still_production(); }",
+            ]
+        )
+        self.assertEqual(paths(source), ["still_production"])
 
 
 class RulesTest(unittest.TestCase):
@@ -220,6 +236,10 @@ class WorkspaceCratesTest(unittest.TestCase):
             self.package(
                 "yeschoy-bridges", ["yeschoy-catalog", "yeschoy-credentials", "yeschoy-net"]
             ),
+            self.package(
+                "yeschoy-tools",
+                ["yeschoy-bridges", "yeschoy-catalog", "yeschoy-credentials", "yeschoy-platform"],
+            ),
             self.package("yeschoy-desktop", ["tauri"], where="apps/desktop/src-tauri"),
         ]
         return {"workspace_members": [p["id"] for p in packages], "packages": packages}
@@ -279,6 +299,44 @@ class WorkspaceCratesTest(unittest.TestCase):
             "yeschoy-credentials (credentials) must not depend on yeschoy-station (station)",
             "\n".join(crate_problems(meta, self.LIB)),
         )
+
+    def test_tools_may_not_reach_the_station_crate(self):
+        meta = self.clean()
+        adapters = next(p for p in meta["packages"] if p["name"] == "yeschoy-tools")
+        adapters["dependencies"].append({"name": "yeschoy-station", "kind": None})
+        self.assertIn(
+            "yeschoy-tools (tools) must not depend on yeschoy-station (station)",
+            "\n".join(crate_problems(meta, self.LIB)),
+        )
+
+
+class CrateCyclesTest(unittest.TestCase):
+    def write(self, files: dict) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        for rel, text in files.items():
+            path = root / "crates" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def test_cycles_inside_a_crate_are_named_both_ways(self):
+        files = {
+            "yeschoy-x/src/lib.rs": "use yeschoy_y::outside;\npub mod a;\npub mod b;\nmod c;\n",
+            "yeschoy-x/src/a.rs": "use crate::b::thing;\nuse crate::outside::x;",
+            "yeschoy-x/src/b.rs": "fn f() { crate::a::other(); }",
+            "yeschoy-x/src/c.rs": "#[cfg(test)]\nmod tests { use crate::a::t; }",
+        }
+        root = self.write(files)
+        pair = frozenset({"a", "b"})
+        self.assertEqual(crate_cycle_problems(root, {"yeschoy-x": frozenset({pair})}), [])
+        self.assertRegex(
+            "\n".join(crate_cycle_problems(root, {})), r"New module cycle inside yeschoy-x: \['a', 'b'\]"
+        )
+        (root / "crates/yeschoy-x/src/b.rs").write_text("", encoding="utf-8")
+        text = "\n".join(crate_cycle_problems(root, {"yeschoy-x": frozenset({pair}), "gone": frozenset()}))
+        self.assertIn("no longer exists", text)
+        self.assertIn("CRATE_CYCLES lists crates that no longer exist: gone", text)
 
 
 if __name__ == "__main__":

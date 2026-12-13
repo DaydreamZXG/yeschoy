@@ -21,7 +21,7 @@ const MAX_RUNTIME_SYMLINK_HOPS: usize = 8;
 const MAX_RUNTIME_PATH_DIRECTORIES: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ConfigFailure {
+pub enum ConfigFailure {
     Read,
     #[allow(dead_code)]
     // Closed shared adapter error mapping; some parsers return their own reason.
@@ -33,21 +33,21 @@ pub(crate) enum ConfigFailure {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct FileChange {
-    pub(crate) path: PathBuf,
-    pub(crate) before: Option<Vec<u8>>,
-    pub(crate) after: Vec<u8>,
+pub struct FileChange {
+    pub path: PathBuf,
+    pub before: Option<Vec<u8>>,
+    pub after: Vec<u8>,
     #[serde(skip)]
     written: bool,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct FileTransaction {
+pub struct FileTransaction {
     changes: Vec<FileChange>,
 }
 
 impl FileTransaction {
-    pub(crate) fn changes(&self) -> &[FileChange] {
+    pub fn changes(&self) -> &[FileChange] {
         &self.changes
     }
 
@@ -58,7 +58,7 @@ impl FileTransaction {
         Ok(transaction)
     }
 
-    pub(crate) fn stage_with_snapshot(
+    pub fn stage_with_snapshot(
         path: PathBuf,
         before: Option<Vec<u8>>,
         after: Vec<u8>,
@@ -76,7 +76,7 @@ impl FileTransaction {
         })
     }
 
-    pub(crate) fn push_with_snapshot(
+    pub fn push_with_snapshot(
         &mut self,
         path: PathBuf,
         before: Option<Vec<u8>>,
@@ -108,7 +108,7 @@ impl FileTransaction {
         Ok(())
     }
 
-    pub(crate) fn commit(&mut self) -> Result<(), ConfigFailure> {
+    pub fn commit(&mut self) -> Result<(), ConfigFailure> {
         for index in 0..self.changes.len() {
             // Every exit from this loop rolls back what it already wrote.
             // A bare `?` on either snapshot used to leave the earlier files of
@@ -206,7 +206,7 @@ fn epoch_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
-pub(crate) fn ensure_safe_target(path: &Path, maximum: u64) -> io::Result<()> {
+pub fn ensure_safe_target(path: &Path, maximum: u64) -> io::Result<()> {
     if !path.is_absolute()
         || path
             .components()
@@ -249,11 +249,11 @@ pub(crate) fn ensure_safe_target(path: &Path, maximum: u64) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub fn snapshot(path: &Path) -> io::Result<Option<Vec<u8>>> {
     snapshot_bounded(path, MAX_CONFIG_BYTES)
 }
 
-pub(crate) fn snapshot_bounded(path: &Path, maximum: u64) -> io::Result<Option<Vec<u8>>> {
+pub fn snapshot_bounded(path: &Path, maximum: u64) -> io::Result<Option<Vec<u8>>> {
     ensure_safe_target(path, maximum)?;
     if path.exists() {
         fs::read(path).map(Some)
@@ -264,7 +264,7 @@ pub(crate) fn snapshot_bounded(path: &Path, maximum: u64) -> io::Result<Option<V
 
 /// Read one bounded JSONL-style record without allocating the rest of a large
 /// append-only file. The returned prefix includes its newline when present.
-pub(crate) fn first_line_bounded(
+pub fn first_line_bounded(
     path: &Path,
     maximum_file: u64,
     maximum_line: u64,
@@ -361,11 +361,11 @@ fn replace(temp: &Path, target: &Path) -> io::Result<()> {
     File::open(parent)?.sync_all()
 }
 
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_bounded(path, bytes, MAX_CONFIG_BYTES)
 }
 
-pub(crate) fn atomic_write_bounded(path: &Path, bytes: &[u8], maximum: u64) -> io::Result<()> {
+pub fn atomic_write_bounded(path: &Path, bytes: &[u8], maximum: u64) -> io::Result<()> {
     ensure_safe_target(path, maximum)?;
     if bytes.len() as u64 > maximum {
         return Err(io::Error::new(
@@ -397,7 +397,7 @@ pub(crate) fn atomic_write_bounded(path: &Path, bytes: &[u8], maximum: u64) -> i
 /// Atomically replace a verified prefix while streaming the untouched tail.
 /// This is used for large append-only records whose metadata is the first line;
 /// callers never need to hold the complete file in memory.
-pub(crate) fn atomic_replace_prefix_bounded(
+pub fn atomic_replace_prefix_bounded(
     path: &Path,
     expected_prefix: &[u8],
     replacement: &[u8],
@@ -457,7 +457,7 @@ pub(crate) fn atomic_replace_prefix_bounded(
 /// behaviour as before the copy existed.
 ///
 /// Use [`narrow_third_party_file`] for a file another application owns.
-pub(crate) fn restrict_to_owner(path: &Path) -> io::Result<()> {
+pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -522,7 +522,7 @@ pub(crate) fn narrow_third_party_file(path: &Path) -> io::Result<()> {
 
 /// Narrow a directory we own to owner-only. Same reasoning and the same
 /// fail-closed contract as [`restrict_to_owner`].
-pub(crate) fn restrict_directory(path: &Path) -> io::Result<()> {
+pub fn restrict_directory(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     #[cfg(unix)]
     {
@@ -670,7 +670,7 @@ mod windows_acl {
     }
 }
 
-pub(crate) fn restore(path: &Path, before: Option<&[u8]>) -> io::Result<()> {
+pub fn restore(path: &Path, before: Option<&[u8]>) -> io::Result<()> {
     ensure_safe_target(path, MAX_CONFIG_BYTES)?;
     match before {
         Some(bytes) => atomic_write(path, bytes),
@@ -680,15 +680,15 @@ pub(crate) fn restore(path: &Path, before: Option<&[u8]>) -> io::Result<()> {
 }
 
 #[derive(Debug)]
-pub(crate) struct ProcessResult {
-    pub(crate) success: bool,
-    pub(crate) stdout: Vec<u8>,
+pub struct ProcessResult {
+    pub success: bool,
+    pub stdout: Vec<u8>,
     #[allow(dead_code)] // Always drain/bound stderr, but never render raw output or credentials.
-    pub(crate) stderr: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ProcessFailure {
+pub enum ProcessFailure {
     Start,
     TimedOut,
     Wait,
@@ -777,7 +777,7 @@ pub(crate) fn apply_cli_runtime_path(command: &mut Command, executable: &Path) {
     }
 }
 
-pub(crate) async fn run_bounded(
+pub async fn run_bounded(
     mut command: Command,
     duration: Duration,
 ) -> Result<ProcessResult, ProcessFailure> {
@@ -846,8 +846,8 @@ fn loopback_no_proxy_from(existing: Option<String>) -> String {
     hosts.join(",")
 }
 
-#[cfg(test)]
-pub(crate) fn temporary_working_directory(label: &str) -> io::Result<PathBuf> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn temporary_working_directory(label: &str) -> io::Result<PathBuf> {
     for attempt in 0..16u8 {
         let path = std::env::temp_dir().join(format!(
             "yeschoy-{label}-{}-{}-{attempt}",
@@ -866,18 +866,18 @@ pub(crate) fn temporary_working_directory(label: &str) -> io::Result<PathBuf> {
     ))
 }
 
-#[cfg(all(test, unix))]
-pub(crate) mod test_support {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod test_support {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    pub(crate) struct Script {
+    pub struct Script {
         directory: PathBuf,
-        pub(crate) path: PathBuf,
+        pub path: PathBuf,
     }
 
     impl Script {
-        pub(crate) fn new(body: &str) -> Self {
+        pub fn new(body: &str) -> Self {
             let directory = temporary_working_directory("synthetic-cli").unwrap();
             let path = directory.join("fixture-cli");
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -885,13 +885,7 @@ pub(crate) mod test_support {
             Self { directory, path }
         }
 
-        pub(crate) fn installation(&self) -> super::super::ResolvedInstallation {
-            super::super::ResolvedInstallation {
-                path: self.path.clone(),
-            }
-        }
-
-        pub(crate) fn command(&self) -> Command {
+        pub fn command(&self) -> Command {
             Command::new(&self.path)
         }
     }
@@ -901,77 +895,6 @@ pub(crate) mod test_support {
             let _ = fs::remove_dir_all(&self.directory);
         }
     }
-}
-
-// Shared adapter predicates concern only public model IDs, never credentials.
-// They were hosted by the retired loopback Chat gateway.
-/// `fields` 里的每一项照 `fresh` 改：`fresh` 有就写上，没有就拿掉。返回有没有改。
-pub(crate) fn replace_fields(
-    entry: &mut serde_json::Map<String, serde_json::Value>,
-    fresh: &serde_json::Value,
-    fields: &[&str],
-) -> bool {
-    let mut changed = false;
-    for field in fields {
-        match fresh.get(*field) {
-            Some(value) if entry.get(*field) != Some(value) => {
-                entry.insert((*field).into(), value.clone());
-                changed = true;
-            }
-            None if entry.remove(*field).is_some() => changed = true,
-            _ => {}
-        }
-    }
-    changed
-}
-
-pub(crate) fn validate_catalog(default: &str, ids: &[String]) -> Result<(), super::AdapterFailure> {
-    let unique: HashSet<_> = ids.iter().collect();
-    if ids.is_empty()
-        || ids.len() > 200
-        || unique.len() != ids.len()
-        || !ids.iter().any(|id| id == default)
-        || ids
-            .iter()
-            .any(|id| id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control))
-    {
-        return Err(super::AdapterFailure::ConfigurationFailed(
-            "configuration_parse_failed",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn catalog_matches(
-    value: &serde_json::Value,
-    field: Option<&str>,
-    ids: &[String],
-) -> bool {
-    value.as_array().is_some_and(|rows| {
-        let actual: Option<HashSet<&str>> = rows
-            .iter()
-            .map(|row| field.map_or(row, |key| &row[key]).as_str())
-            .collect();
-        rows.len() == ids.len()
-            && actual.is_some_and(|actual| {
-                actual.len() == ids.len() && ids.iter().all(|id| actual.contains(id.as_str()))
-            })
-    })
-}
-
-pub(crate) fn default_matches(
-    actual: Option<&str>,
-    default: &str,
-    ids: &[String],
-    strict: bool,
-) -> bool {
-    actual.is_some_and(|actual| {
-        if strict {
-            actual == default
-        } else {
-            ids.iter().any(|id| id == actual)
-        }
-    })
 }
 
 #[cfg(test)]

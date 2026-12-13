@@ -87,4 +87,4 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: |
           New-Item -ItemType Directory -Force -Path ..\..\..\dist | Out-Null
-          cargo test --lib e2e_windows_workbuddy_is_discovered -- --ignored --nocapture
+          cargo test -p yeschoy-tools --lib e2e_windows_workbuddy_is_discovered -- --ignored --nocapture

@@ -28,15 +28,15 @@ use crate::{
 const LEGACY_GATEWAY_BASE_URL: &str = "http://127.0.0.1:15722/yeschoy/v1";
 
 const OWNED_CATALOG: &str = "yeschoy-model-catalog.json";
-pub(crate) const PROXY_ADDRESS: &str = "127.0.0.1:15731";
+pub const PROXY_ADDRESS: &str = "127.0.0.1:15731";
 /// Codex 会在这个值后面接 `/responses`，所以它要以 `/v1` 结尾。
-pub(crate) const PROXY_BASE: &str = "http://127.0.0.1:15731/codex/v1";
+pub const PROXY_BASE: &str = "http://127.0.0.1:15731/codex/v1";
 /// Codex desktop Work / browser gate. Without an official ChatGPT login,
 /// newer Codex builds refuse Work mode unless this is STEPS_COMMANDS.
 const DESKTOP_CONVERSATION_DETAIL_MODE: &str = "STEPS_COMMANDS";
 
 #[derive(Clone)]
-pub(crate) struct CodexRuntimeState {
+pub struct CodexRuntimeState {
     runtime: LocalBridgeRuntime,
 }
 
@@ -49,7 +49,7 @@ impl Default for CodexRuntimeState {
 }
 
 impl CodexRuntimeState {
-    pub(crate) async fn start(
+    pub async fn start(
         &self,
         credential: tool_credentials::ToolCredential,
     ) -> Result<(), AdapterFailure> {
@@ -60,12 +60,12 @@ impl CodexRuntimeState {
             .map_err(AdapterFailure::from)
     }
 
-    pub(crate) async fn stop(&self) {
+    pub async fn stop(&self) {
         self.runtime.stop().await;
     }
 }
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     catalog_path: PathBuf,
@@ -151,7 +151,7 @@ fn custom_provider_id(document: &DocumentMut) -> Option<&str> {
     }
 }
 
-pub(crate) fn provider_id_from_snapshot(bytes: Option<&[u8]>) -> Option<String> {
+pub fn provider_id_from_snapshot(bytes: Option<&[u8]>) -> Option<String> {
     let source = std::str::from_utf8(bytes?).ok()?;
     let document = source.parse::<DocumentMut>().ok()?;
     custom_provider_id(&document)
@@ -398,7 +398,7 @@ fn catalog(model: &str, transport: CodexTransport) -> Result<Vec<u8>, AdapterFai
         .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_write_failed"))
 }
 
-pub(crate) fn bridge_catalog_models(model_ids: &[String]) -> Result<Value, AdapterFailure> {
+pub fn bridge_catalog_models(model_ids: &[String]) -> Result<Value, AdapterFailure> {
     let mut models = Vec::with_capacity(model_ids.len());
     for model in model_ids {
         // All modern clients speak Responses to the local gateway. Do not
@@ -447,7 +447,7 @@ pub(crate) fn prepare_catalog(
     )
 }
 
-pub(crate) fn prepare_catalog_with_provider_hint(
+pub fn prepare_catalog_with_provider_hint(
     home: &Path,
     origin: &str,
     model: &str,
@@ -456,7 +456,7 @@ pub(crate) fn prepare_catalog_with_provider_hint(
     model_ids: &[String],
     provider_hint: Option<&str>,
 ) -> Result<Prepared, AdapterFailure> {
-    crate::tool_adapters::common::validate_catalog(model, model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, model_ids)?;
     prepare_inner(
         home,
         origin,
@@ -554,7 +554,7 @@ fn prepare_inner(
 /// 只在 Codex 确实还指着我们这座桥时才起：读它自己的配置来判断，
 /// 不靠我们这边记的状态。用户手改回直连、或换了别的 provider，都不该
 /// 被我们又占一个端口。
-pub(crate) async fn resume_if_configured(state: CodexRuntimeState) {
+pub async fn resume_if_configured(state: CodexRuntimeState) {
     let Some(credential) = configured_credential() else {
         return;
     };
@@ -629,7 +629,7 @@ fn config_dir_from_override(
     Ok(path)
 }
 
-pub(crate) fn config_dir(home: &Path) -> Result<PathBuf, AdapterFailure> {
+pub fn config_dir(home: &Path) -> Result<PathBuf, AdapterFailure> {
     // Read through the login shell: `CODEX_HOME` is normally exported from a
     // shell rc, which a Dock-launched app never sources. Reading `std::env`
     // here wrote a perfectly valid config into `~/.codex` while the `codex`
@@ -647,7 +647,7 @@ impl Prepared {
         self.transaction.changes()
     }
 
-    pub(crate) fn commit(&mut self) -> Result<(), AdapterFailure> {
+    pub fn commit(&mut self) -> Result<(), AdapterFailure> {
         self.transaction.commit().map_err(config_error)?;
         self.validate_readback(true)
     }
@@ -713,7 +713,7 @@ impl Prepared {
         };
         let correct = document.get("model_provider").and_then(Item::as_str)
             == Some(self.provider_id.as_str())
-            && crate::tool_adapters::common::default_matches(
+            && crate::tool_adapters::catalog_rules::default_matches(
                 document.get("model").and_then(Item::as_str),
                 &self.model,
                 &self.model_ids,
@@ -742,7 +742,7 @@ impl Prepared {
     }
 }
 
-pub(crate) async fn ensure_credential_ready(
+pub async fn ensure_credential_ready(
     credential: &tool_credentials::ToolCredential,
 ) -> Result<(), AdapterFailure> {
     if credential.has_model_set() {
@@ -772,7 +772,7 @@ pub(crate) async fn ensure_credential_ready(
     Ok(())
 }
 
-pub(crate) fn launch(path: &Path) -> Result<(), AdapterFailure> {
+pub fn launch(path: &Path) -> Result<(), AdapterFailure> {
     super::desktop_launch::launch("codex_desktop", path)
 }
 
@@ -782,7 +782,7 @@ pub(crate) fn launch(path: &Path) -> Result<(), AdapterFailure> {
 pub(crate) const CLI_EXECUTABLE: &str = "codex";
 
 /// 这条安装是不是命令行版（决定打开方式：终端，而不是退出重开桌面应用）。
-pub(crate) fn is_cli_installation(path: &Path) -> bool {
+pub fn is_cli_installation(path: &Path) -> bool {
     path_looks_like_cli(path)
         && !crate::desktop_app_discovery::activation_candidates("codex_desktop")
             .iter()
@@ -1537,25 +1537,21 @@ experimental_bearer_token = "sk-old-old-old-old"
         std::fs::remove_dir_all(home).unwrap();
     }
 
+    // 检查跑在阻塞线程上（接入层的 inspect_on_worker，它放锁和超时另有测试）；这里守的是
+    // 读回旧配置只报错、不 panic，worker 不会因此中止。
     #[tokio::test]
     async fn inspection_regression_legacy_readback_does_not_abort_the_worker() {
-        static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let (home, mut prepared, original) =
             inspection_fixture(ProviderAuth::Command("synthetic-helper".into()));
         prepared.provider_auth = ProviderAuth::ApiKey("sk-synthetic-inspection-key".into());
         let path = prepared.path.clone();
-        let result =
-            crate::tool_activation::inspect_on_worker(&LOCK, Duration::from_secs(2), move || {
-                prepared.validate_existing()
-            })
-            .await;
+        let result = tokio::task::spawn_blocking(move || prepared.validate_existing()).await;
         assert!(matches!(
             result,
             Ok(Err(AdapterFailure::ConfigurationFailed(
                 "configuration_readback_failed"
             )))
         ));
-        assert!(LOCK.try_lock().is_ok());
         assert_eq!(std::fs::read_to_string(path).unwrap(), original);
         std::fs::remove_dir_all(home).unwrap();
     }

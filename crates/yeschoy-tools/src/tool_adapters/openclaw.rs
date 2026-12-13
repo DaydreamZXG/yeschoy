@@ -29,7 +29,7 @@ use crate::{
     },
 };
 
-pub(crate) const PROVIDER_ID: &str = "yeschoy";
+pub const PROVIDER_ID: &str = "yeschoy";
 /// 白名单里代表「我们这一家的所有型号」的那一项。
 const ALLOW_ENTRY: &str = "yeschoy/*";
 
@@ -46,7 +46,7 @@ pub(crate) const PATH_VARIABLES: [&str; 4] = [
 const PARSE_FAILED: AdapterFailure =
     AdapterFailure::ConfigurationFailed("configuration_parse_failed");
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     model: String,
@@ -239,7 +239,7 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     changed.then_some(bytes)
 }
 
-pub(crate) fn render(
+pub fn render(
     existing: Option<&[u8]>,
     model: &str,
     model_ids: &[String],
@@ -313,7 +313,7 @@ fn prepare_at(
     model_ids: &[String],
     local_token: Option<&str>,
 ) -> Result<Prepared, AdapterFailure> {
-    common::validate_catalog(model, model_ids)?;
+    crate::tool_adapters::catalog_rules::validate_catalog(model, model_ids)?;
     let local_token = local_token
         .filter(|value| value.starts_with("ycg-") && value.len() == 68)
         .ok_or(AdapterFailure::SecureStorageUnavailable)?
@@ -535,7 +535,7 @@ fn settle_restored(
 
 /// 重启 YesChoy 后，OpenClaw 若仍指着我们这座桥，就把桥重新起起来。
 /// 只看 OpenClaw 自己的配置：用户已经换走了，就不占端口。
-pub(crate) async fn resume_if_configured() {
+pub async fn resume_if_configured() {
     let Some(credential) = configured_credential() else {
         return;
     };
@@ -652,7 +652,12 @@ impl Prepared {
             && provider["api"].as_str() == Some("openai-completions")
             && actual == expected
             && allowed
-            && common::default_matches(default, &self.model, &self.model_ids, strict_default);
+            && crate::tool_adapters::catalog_rules::default_matches(
+                default,
+                &self.model,
+                &self.model_ids,
+                strict_default,
+            );
         if correct {
             Ok(())
         } else {

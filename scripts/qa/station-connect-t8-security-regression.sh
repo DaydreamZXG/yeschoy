@@ -10,10 +10,10 @@ fail() {
 }
 
 echo "== Rust: station connect security tests =="
-cargo test station_connect_exchange --manifest-path "$ROOT/apps/desktop/src-tauri/Cargo.toml"
-cargo test station_connect --manifest-path "$ROOT/apps/desktop/src-tauri/Cargo.toml"
-cargo test variants_use_disjoint_fixed_feeds_and_keys --manifest-path "$ROOT/apps/desktop/src-tauri/Cargo.toml"
-cargo test origins_redirects_and_authorization_inputs_are_closed --manifest-path "$ROOT/apps/desktop/src-tauri/Cargo.toml"
+cargo test --manifest-path "$ROOT/Cargo.toml" --workspace station_connect_exchange
+cargo test --manifest-path "$ROOT/Cargo.toml" --workspace station_connect
+cargo test --manifest-path "$ROOT/Cargo.toml" --workspace variants_use_disjoint_fixed_feeds_and_keys
+cargo test --manifest-path "$ROOT/Cargo.toml" --workspace origins_redirects_and_authorization_inputs_are_closed
 
 echo "== Frontend: connect.js contract tests =="
 pnpm exec vitest run connect/yeschoy-connect.test.ts

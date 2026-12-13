@@ -92,9 +92,11 @@ LAYERS = {
     },
     # 适配器在转发之上：适配器负责起停自己的转发、把转发地址写进应用配置。
     "tools": {
+        "common",
         "desktop_app_discovery",
         "desktop_app_discovery_core",
         "manual_locations",
+        "manual_store",
         "shell_environment",
         "tool_adapters",
         "tool_discovery",
@@ -160,6 +162,7 @@ CRATE_LAYERS = {
     "yeschoy-station": "station",
     "yeschoy-credentials": "credentials",
     "yeschoy-bridges": "bridges",
+    "yeschoy-tools": "tools",
 }
 # 领域 crate 一律不许依赖的框架。
 FORBIDDEN_IN_CRATES = ("tauri",)
@@ -170,20 +173,17 @@ _FRAMEWORK = re.compile(r"(?<![\w$])tauri(?:_plugin_\w+)?\s*::")
 # 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加；P2 之后已经清零。
 KNOWN_VIOLATIONS: frozenset[str] = frozenset()
 
-# 允许存在的层内模块环（每项是环里全部模块）。
-INTRA_LAYER_CYCLES = frozenset(
-    {
-        frozenset(
-            {
-                "desktop_app_discovery",
-                "manual_locations",
-                "shell_environment",
-                "tool_adapters",
-                "tool_discovery",
-            }
-        ),
-    }
-)
+# 允许存在的层内模块环（每项是环里全部模块）。tools 层原来的 5 模块环在 R6 拆掉了，
+# 站点层的 4 模块环随 crate 记在 CRATE_CYCLES 里。
+INTRA_LAYER_CYCLES: frozenset[frozenset[str]] = frozenset()
+
+# 搬进 `crates/` 之后，crate 内部的模块环照样要点名：crate -> 允许的环。
+# 同样双向核对，环拆掉了要从这里删。
+CRATE_CYCLES: dict[str, frozenset[frozenset[str]]] = {
+    "yeschoy-station": frozenset(
+        {frozenset({"account_v2", "station_connect", "station_connect_exchange", "station_trust"})}
+    ),
+}
 
 
 class BoundaryError(RuntimeError):
@@ -244,7 +244,11 @@ def blank(src: str) -> str:
     return "".join(out)
 
 
-_CFG_TEST = re.compile(r"#\[cfg\(test\)\]")
+# 只在测试里编译的条目：`cfg(test)`、`cfg(all(test, …))`，以及测试替身用的
+# `cfg(any(test, feature = "test-support"))`（blank 之后字符串成了 `""`）。
+_CFG_TEST = re.compile(
+    r'#\[cfg\((?:test|all\(test\b[^\]]*|any\(test, feature = ""\)|all\(any\(test, feature = ""\)[^\]]*)\)\]'
+)
 
 
 def production(text: str) -> str:
@@ -587,6 +591,30 @@ def crate_problems(metadata: dict, lib_rs: str) -> list[str]:
     return found
 
 
+def crate_cycle_problems(root: Path = ROOT, allowed=None) -> list[str]:
+    """每个 `crates/*` 内部的模块环，和 CRATE_CYCLES 双向核对。"""
+    allowed = CRATE_CYCLES if allowed is None else allowed
+    found, seen = [], set()
+    for lib in sorted((root / "crates").glob("*/src/lib.rs")):
+        package = lib.parent.parent.name
+        seen.add(package)
+        src = lib.parent
+        refs, modules, _ = collect(src)
+        own = modules - set(aliases(lib.read_text(encoding="utf-8")))
+        edges = {
+            m: {path.split("::", 1)[0] for _, _, path in refs.get(m, [])} & own for m in own
+        }
+        actual = {frozenset(c) for c in _cycles(edges)}
+        expected = allowed.get(package, frozenset())
+        for cycle in sorted(actual - expected, key=sorted):
+            found.append(f"New module cycle inside {package}: {sorted(cycle)}")
+        for cycle in sorted(expected - actual, key=sorted):
+            found.append(f"Module cycle inside {package} no longer exists (remove it): {sorted(cycle)}")
+    for package in sorted(set(allowed) - seen):
+        found.append(f"CRATE_CYCLES lists crates that no longer exist: {package}")
+    return found
+
+
 def cargo_metadata() -> dict:
     result = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
@@ -611,6 +639,7 @@ def main(argv: list[str]) -> int:
         report = analyse(*collect(SRC, set(crate_modules())))
         errors = problems(report)
         errors += crate_problems(cargo_metadata(), (SRC / "lib.rs").read_text(encoding="utf-8"))
+        errors += crate_cycle_problems()
     except (BoundaryError, OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
         print(f"Module boundary check failed: {error}", file=sys.stderr)
         return 1

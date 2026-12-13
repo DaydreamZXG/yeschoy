@@ -436,7 +436,7 @@ pub fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn shell_quote(value: &str) -> String {
+pub fn shell_quote(value: &str) -> String {
     // The helper path is compiled into a command string consumed by cmd.exe in
     // the Windows builds of Claude Code and Pi. Reject shell metacharacters
     // instead of trying to invent another parsing dialect.

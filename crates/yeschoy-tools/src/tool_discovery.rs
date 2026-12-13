@@ -1,4 +1,4 @@
-use crate::tool_adapters::common;
+use crate::common;
 use crate::tool_discovery_core::{
     classify, normalize_version_output, DiscoveryResult, LocationHint, ProbeObservation, ToolSpec,
     TOOL_SPECS,
@@ -70,7 +70,7 @@ pub(crate) struct Candidate {
 }
 
 /// Implements the frozen `tool-discovery-scan@v1` query.
-pub(crate) async fn discovery_tools_scan(request: ScanRequest) -> Result<ScanResponse, String> {
+pub async fn discovery_tools_scan(request: ScanRequest) -> Result<ScanResponse, String> {
     validate_request_id(&request.request_id)?;
     let started_at_epoch_ms = unix_epoch_ms();
 
@@ -371,7 +371,7 @@ pub(crate) fn common_binary_directories() -> Vec<PathBuf> {
         directories.extend(crate::windows_cli_locations::npm_prefix_directories());
         directories.extend(crate::windows_cli_locations::dsh_desktop_cli_directories());
         // ...including a copy of Desktop the user located by hand.
-        if let Some(installation) = crate::manual_locations::desktop_location("dsh_desktop")
+        if let Some(installation) = crate::manual_store::desktop_location("dsh_desktop")
             .as_deref()
             .and_then(Path::parent)
         {
@@ -444,7 +444,7 @@ pub(crate) fn unix_epoch_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-pub(crate) const fn platform_name() -> &'static str {
+pub const fn platform_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -465,8 +465,7 @@ mod tests {
     fn canonical_deduplication_keeps_the_first_native_wrapper() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let root =
-            crate::tool_adapters::common::temporary_working_directory("discovery-wrapper").unwrap();
+        let root = crate::common::temporary_working_directory("discovery-wrapper").unwrap();
         let first = root.join("first");
         let second = root.join("second");
         let package = root.join("package");
@@ -500,7 +499,7 @@ mod tests {
         // be invisible: it is not in a Dock-launched app's PATH and it was not
         // in the fallback list either, so the app said "not installed" about a
         // CLI that runs fine in the user's terminal.
-        let root = crate::tool_adapters::common::temporary_working_directory("nvm-layout").unwrap();
+        let root = crate::common::temporary_working_directory("nvm-layout").unwrap();
         let versions = root.join("versions").join("node");
         for name in ["v18.20.4", "v20.11.1", "v22.14.0"] {
             std::fs::create_dir_all(versions.join(name).join("bin")).unwrap();

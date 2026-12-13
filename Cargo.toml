@@ -24,6 +24,7 @@ yeschoy-catalog = { path = "crates/yeschoy-catalog" }
 yeschoy-station = { path = "crates/yeschoy-station" }
 yeschoy-credentials = { path = "crates/yeschoy-credentials" }
 yeschoy-bridges = { path = "crates/yeschoy-bridges" }
+yeschoy-tools = { path = "crates/yeschoy-tools" }
 
 # 原样拷贝的 proxy/ 要的：async-stream 0.3.6、bytes、thiserror 2.0.18 本来就在 lock 与本地缓存里。
 async-stream = "0.3"
@@ -37,15 +38,19 @@ dirs = "6"
 futures = "0.3"
 getrandom = "0.3"
 http = "1"
+json5 = "0.4"
 hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy", "client-proxy-system"] }
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
 log = "0.4"
 # 模型目录的内容签名校验：和更新插件是同一个 crate（零依赖），0.2.5 本来就在 lock 与本地缓存里。
 minisign-verify = "=0.2.5"
+# 读 Windows 的 AppxManifest；只有本机检测用。
+quick-xml = "0.42"
 semver = "1"
 reqwest = { version = "=0.13.2", default-features = false, features = ["json", "native-tls", "socks", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_yaml = "0.9"
 sha2 = "0.10"
 toml_edit = { version = "0.24", features = ["serde"] }
 thiserror = "2.0"
@@ -60,6 +65,8 @@ winreg = "=0.56.0"
 windows-sys = "0.61"
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 system-configuration = "=0.7.0"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSRunningApplication"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSURL"] }
 
 [profile.release]
 codegen-units = 1

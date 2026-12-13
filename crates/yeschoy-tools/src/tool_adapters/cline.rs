@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Cline 给「OpenAI Compatible」这一家起的名字，不是我们起的。
-pub(crate) const PROVIDER_ID: &str = "openai-compatible";
+pub const PROVIDER_ID: &str = "openai-compatible";
 
 /// 编辑器扩展的目录名前缀（发布者 `saoudrizwan`，扩展名 `claude-dev`）。
 const EXTENSION_PREFIX: &str = "saoudrizwan.claude-dev-";
@@ -37,7 +37,7 @@ pub(crate) const RELOCATING_VARIABLES: [&str; 3] = [
     "CLINE_DIR",
 ];
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     model: String,
@@ -170,7 +170,7 @@ fn settings(model: &str, local_token: &str) -> Value {
     })
 }
 
-pub(crate) fn render(
+pub fn render(
     existing: Option<&[u8]>,
     model: &str,
     local_token: &str,
@@ -246,7 +246,10 @@ pub(crate) fn prepare(
     model: &str,
     local_token: Option<&str>,
 ) -> Result<Prepared, AdapterFailure> {
-    common::validate_catalog(model, std::slice::from_ref(&model.to_owned()))?;
+    crate::tool_adapters::catalog_rules::validate_catalog(
+        model,
+        std::slice::from_ref(&model.to_owned()),
+    )?;
     // 用户把 Cline 的设置挪到了别处：我们写的那份它不会读。
     if RELOCATING_VARIABLES
         .iter()
@@ -275,7 +278,7 @@ pub(crate) fn prepare(
 
 /// 重启客户端后，Cline 若仍指着我们这座桥，就把桥重新起起来。
 /// 只看 Cline 自己的设置：用户已经换走了，就不占端口。
-pub(crate) async fn resume_if_configured() {
+pub async fn resume_if_configured() {
     let Some(credential) = configured_credential() else {
         return;
     };

@@ -36,7 +36,7 @@ const OVERRIDING_VARIABLE: &str = "CUSTOM_BASE_URL";
 /// Hermes 的家挪到了哪里。和 Codex 的 `CODEX_HOME` 一样，跟着它走。
 pub(crate) const HOME_VARIABLE: &str = "HERMES_HOME";
 
-pub(crate) struct Prepared {
+pub struct Prepared {
     transaction: FileTransaction,
     path: PathBuf,
     model: String,
@@ -284,11 +284,7 @@ fn splice(text: &str, replacement: &str) -> String {
     }
 }
 
-pub(crate) fn render(
-    existing: Option<&[u8]>,
-    model: &str,
-    local_token: &str,
-) -> Result<Vec<u8>, ()> {
+pub fn render(existing: Option<&[u8]>, model: &str, local_token: &str) -> Result<Vec<u8>, ()> {
     let original = parse(existing)?;
     let text = std::str::from_utf8(existing.unwrap_or_default()).map_err(|_| ())?;
     let mut wanted = ours(model, local_token);
@@ -410,7 +406,10 @@ pub(crate) fn prepare(
     model: &str,
     local_token: Option<&str>,
 ) -> Result<Prepared, AdapterFailure> {
-    common::validate_catalog(model, std::slice::from_ref(&model.to_owned()))?;
+    crate::tool_adapters::catalog_rules::validate_catalog(
+        model,
+        std::slice::from_ref(&model.to_owned()),
+    )?;
     let directory = config_dir(home)?;
     // `.env` 里另指了地址，Hermes 用的就是它，不是我们写的。
     let overridden =
@@ -439,7 +438,7 @@ pub(crate) fn prepare(
 
 /// 重启客户端后，Hermes 若仍指着我们这座桥，就把桥重新起起来。
 /// 只看 Hermes 自己的设置：用户已经换走了，就不占端口。
-pub(crate) async fn resume_if_configured() {
+pub async fn resume_if_configured() {
     let Some(credential) = configured_credential() else {
         return;
     };

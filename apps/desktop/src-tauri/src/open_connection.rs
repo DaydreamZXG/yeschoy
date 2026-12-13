@@ -135,7 +135,6 @@ pub(crate) async fn connection_open(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool_adapters::claude_desktop;
 
     #[test]
     fn open_boundary_rejects_commands_paths_and_secret_fields() {
@@ -236,6 +235,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn launch_preflight_is_read_only_and_preserves_unrelated_settings() {
+        use crate::tool_adapters::claude_desktop;
         let home = tool_adapters::common::temporary_working_directory("open-preflight").unwrap();
         let credential = ToolCredential {
             pasted_key: false,
