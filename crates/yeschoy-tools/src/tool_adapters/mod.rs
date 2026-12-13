@@ -1153,6 +1153,19 @@ mod tests {
             }
 
             assert_eq!(
+                spec.direct,
+                item.runtime().and_then(|r| r.port()).is_none(),
+                "{}: ToolSpec.direct must match absence of a local HTTP bridge port",
+                spec.slug
+            );
+            assert_eq!(
+                spec.terminal,
+                matches!(item.handoff(), Handoff::Terminal(_)),
+                "{}: ToolSpec.terminal must match Handoff::Terminal",
+                spec.slug
+            );
+
+            assert_eq!(
                 item.recovery().follower().is_some(),
                 spec.helper_served,
                 "{}: recovery().follower() must match ToolSpec.helper_served",

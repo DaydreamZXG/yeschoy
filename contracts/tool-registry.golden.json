@@ -3,6 +3,7 @@
   "tools": [
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "Claude Code",
       "helperServed": true,
       "id": "claude_code",
@@ -10,12 +11,16 @@
         "executable": "claude",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "命令行与编辑器工作区",
+      "terminal": true,
       "tokenCode": "cc",
       "tokenLabel": "ClaudeCode"
     },
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "Claude Desktop",
       "helperServed": false,
       "id": "claude_desktop",
@@ -23,12 +28,16 @@
         "kind": "desktop",
         "macosBundleId": "com.anthropic.claudefordesktop"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "Claude 桌面应用",
+      "terminal": false,
       "tokenCode": "cd",
       "tokenLabel": "ClaudeDesktop"
     },
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "Codex",
       "helperServed": true,
       "id": "codex_desktop",
@@ -36,12 +45,16 @@
         "kind": "desktop",
         "macosBundleId": "com.openai.codex"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "Codex desktop or CLI (one shared settings file)",
+      "terminal": false,
       "tokenCode": "cx",
       "tokenLabel": "Codex"
     },
     {
       "acceptsNew": true,
+      "direct": true,
       "displayName": "Pi",
       "helperServed": true,
       "id": "pi",
@@ -49,12 +62,16 @@
         "executable": "pi",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "sameKey",
       "surface": "Pi 编程助手",
+      "terminal": true,
       "tokenCode": "pi",
       "tokenLabel": "Pi"
     },
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "OpenCode",
       "helperServed": false,
       "id": "opencode",
@@ -62,12 +79,16 @@
         "executable": "opencode",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "OpenCode 终端编程助手",
+      "terminal": true,
       "tokenCode": "oc",
       "tokenLabel": "OpenCode"
     },
     {
       "acceptsNew": false,
+      "direct": true,
       "displayName": "DSH web",
       "helperServed": false,
       "id": "dsh_web",
@@ -75,12 +96,16 @@
         "executable": "dsh",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "DeepSeek Harness 浏览器工作台",
+      "terminal": false,
       "tokenCode": "ds",
       "tokenLabel": "DSH"
     },
     {
       "acceptsNew": true,
+      "direct": true,
       "displayName": "WorkBuddy",
       "helperServed": false,
       "id": "workbuddy",
@@ -88,12 +113,16 @@
         "kind": "desktop",
         "macosBundleId": "com.tencent.workbuddy.mac"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "腾讯 AI 办公与开发助手",
+      "terminal": false,
       "tokenCode": "wb",
       "tokenLabel": "WorkBuddy"
     },
     {
       "acceptsNew": true,
+      "direct": true,
       "displayName": "DeepSeek Harness",
       "helperServed": false,
       "id": "dsh_desktop",
@@ -101,12 +130,16 @@
         "kind": "desktop",
         "macosBundleId": "com.deepseek.dsh"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "DeepSeek Harness 桌面应用",
+      "terminal": false,
       "tokenCode": "dd",
       "tokenLabel": "DSHDesktop"
     },
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "Cline",
       "helperServed": false,
       "id": "cline",
@@ -114,12 +147,16 @@
         "executable": "cline",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "one",
       "surface": "Cline 命令行与编辑器扩展",
+      "terminal": true,
       "tokenCode": "cl",
       "tokenLabel": "Cline"
     },
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "Hermes Agent",
       "helperServed": false,
       "id": "hermes",
@@ -127,12 +164,16 @@
         "executable": "hermes",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "one",
       "surface": "Hermes Agent 命令行",
+      "terminal": true,
       "tokenCode": "hm",
       "tokenLabel": "Hermes"
     },
     {
       "acceptsNew": true,
+      "direct": false,
       "displayName": "OpenClaw",
       "helperServed": false,
       "id": "openclaw",
@@ -140,24 +181,32 @@
         "executable": "openclaw",
         "kind": "cli"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "OpenClaw 命令行",
+      "terminal": true,
       "tokenCode": "cw",
       "tokenLabel": "OpenClaw"
     },
     {
       "acceptsNew": true,
+      "direct": true,
       "displayName": "Cursor++",
       "helperServed": false,
       "id": "cursorpp",
       "install": {
         "kind": "config_folder"
       },
+      "liveReload": false,
+      "modelRoom": "many",
       "surface": "已经装好的 Cursor++",
+      "terminal": false,
       "tokenCode": "cp",
       "tokenLabel": "CursorPP"
     },
     {
       "acceptsNew": true,
+      "direct": true,
       "displayName": "ZCode",
       "helperServed": false,
       "id": "zcode",
@@ -165,7 +214,10 @@
         "kind": "desktop",
         "macosBundleId": "dev.zcode.app"
       },
+      "liveReload": true,
+      "modelRoom": "many",
       "surface": "智谱 ZCode 桌面应用",
+      "terminal": false,
       "tokenCode": "zc",
       "tokenLabel": "ZCode"
     }

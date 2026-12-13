@@ -44,6 +44,27 @@ pub enum Install {
     ConfigFolder,
 }
 
+/// 应用配置里能放几个型号（前端接入面板「一起带上」的规则）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelRoom {
+    /// 一次只认一个型号（Cline、Hermes）。
+    One,
+    /// 能带多个型号，但只拿得到一把密钥，带上的型号只能和默认型号共用同一方案（Pi）。
+    SameKey,
+    /// 能带多个型号，且每个型号各用各的方案。
+    Many,
+}
+
+impl ModelRoom {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ModelRoom::One => "one",
+            ModelRoom::SameKey => "sameKey",
+            ModelRoom::Many => "many",
+        }
+    }
+}
+
 pub struct ToolSpec {
     pub id: ToolId,
     /// IPC、钥匙串账户名、恢复日志文件名里用的那个字符串。改了就认不出用户
@@ -67,6 +88,14 @@ pub struct ToolSpec {
     /// 打开它还要让这个应用的 `ToolRecovery::followed` 认得它写命令的
     /// 位置，不然客户端挪了位置，启动时不会把它配置里的命令跟着改过去。
     pub helper_served: bool,
+    /// true：自己直连站点、不经过本机 HTTP 转发桥，带不上客户端专属价要的设备凭证。
+    pub direct: bool,
+    /// true：终端里使用的命令行应用，接好后打开的是终端窗口。
+    pub terminal: bool,
+    /// true：应用会自己热重读配置，改回原样后马上生效，不用提示重开。
+    pub live_reload: bool,
+    /// 接入时配置里能放几个型号，以及能否各用各的价格方案。
+    pub model_room: ModelRoom,
 }
 
 pub const TOOLS: &[ToolSpec; 13] = &[
@@ -83,6 +112,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         accepts_new: true,
         // `apiKeyHelper`
         helper_served: true,
+        direct: false,
+        terminal: true,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::ClaudeDesktop,
@@ -96,6 +129,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "ClaudeDesktop",
         accepts_new: true,
         helper_served: false,
+        direct: false,
+        terminal: false,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::CodexDesktop,
@@ -110,6 +147,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         accepts_new: true,
         // `auth.command`
         helper_served: true,
+        direct: false,
+        terminal: false,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::Pi,
@@ -122,6 +163,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         accepts_new: true,
         // `!<命令>` 形式的 apiKey
         helper_served: true,
+        direct: true,
+        terminal: true,
+        live_reload: false,
+        model_room: ModelRoom::SameKey,
     },
     ToolSpec {
         id: ToolId::Opencode,
@@ -135,6 +180,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "OpenCode",
         accepts_new: true,
         helper_served: false,
+        direct: false,
+        terminal: true,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::DshWeb,
@@ -147,6 +196,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         // DSH 改成桌面应用（`dsh_desktop`）以后网页版退役：以前接过的还能还原。
         accepts_new: false,
         helper_served: false,
+        direct: true,
+        terminal: false,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::Workbuddy,
@@ -160,6 +213,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "WorkBuddy",
         accepts_new: true,
         helper_served: false,
+        direct: true,
+        terminal: false,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::DshDesktop,
@@ -174,6 +231,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "DSHDesktop",
         accepts_new: true,
         helper_served: false,
+        direct: true,
+        terminal: false,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::Cline,
@@ -188,6 +249,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "Cline",
         accepts_new: true,
         helper_served: false,
+        direct: false,
+        terminal: true,
+        live_reload: false,
+        model_room: ModelRoom::One,
     },
     ToolSpec {
         id: ToolId::Hermes,
@@ -201,6 +266,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "Hermes",
         accepts_new: true,
         helper_served: false,
+        direct: false,
+        terminal: true,
+        live_reload: false,
+        model_room: ModelRoom::One,
     },
     ToolSpec {
         id: ToolId::Openclaw,
@@ -216,6 +285,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "OpenClaw",
         accepts_new: true,
         helper_served: false,
+        direct: false,
+        terminal: true,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::Cursorpp,
@@ -227,6 +300,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "CursorPP",
         accepts_new: true,
         helper_served: false,
+        direct: true,
+        terminal: false,
+        live_reload: false,
+        model_room: ModelRoom::Many,
     },
     ToolSpec {
         id: ToolId::Zcode,
@@ -241,6 +318,10 @@ pub const TOOLS: &[ToolSpec; 13] = &[
         token_label: "ZCode",
         accepts_new: true,
         helper_served: false,
+        direct: true,
+        terminal: false,
+        live_reload: true,
+        model_room: ModelRoom::Many,
     },
 ];
 
@@ -377,6 +458,10 @@ mod tests {
                     "tokenLabel": spec.token_label,
                     "acceptsNew": spec.accepts_new,
                     "helperServed": spec.helper_served,
+                    "direct": spec.direct,
+                    "terminal": spec.terminal,
+                    "liveReload": spec.live_reload,
+                    "modelRoom": spec.model_room.as_str(),
                 })
             })
             .collect();
