@@ -119,14 +119,14 @@ src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_d
 connect/                 站点「一键连接」嵌入脚本，构建到 public/connect.js
 download/                下载嵌入脚本，构建到 public/download.js（逻辑已过时，见第 13 节）
 public/                  yeschoy.app 静态站：首页、/download/、/desktop/connect/、site/
-contracts/               desktop-bootstrap.v1 JSON Schema 和 fixtures（Rust 测试用 include_str! 引用，不要挪动）；ipc-commands.golden.json（全部原生命令清单，两侧测试对齐）；tool-registry.golden.json（应用注册表快照）；model-lookup.vectors.json（型号查找测试向量，两侧都跑）
+contracts/               desktop-bootstrap.v1 JSON Schema 和 fixtures、connectivity-native.json（诊断投影的线上写法，Rust 与前端测试共读；Rust 测试用 include_str! 引用，不要挪动）；ipc-commands.golden.json（全部原生命令清单，两侧测试对齐）；tool-registry.golden.json（应用注册表快照）；model-lookup.vectors.json（型号查找测试向量，两侧都跑）
 deploy/yeschoy-app/      yeschoy.app 的 nginx 配置、cron、refresh-release.py 及其测试
 deploy/self-update/      构建、签名、公证脚本（build-local.mjs、community-release.mjs 等），README 写了现行发布流程
 deploy/dsh-source-build/ 尚未启用的 DeepSeek Harness 源码构建工具（故意 fail closed）
 scripts/ci/              CI 和发布脚本（run-rust-tests.py、mirror-gitee-release.py、签名和交叉编译）
 scripts/qa/              模型目录校验、station-connect 验收脚本、Windows 手工 QA
 scripts/ops/ oss/ governance/  模型目录发布、开源快照清理、治理验收工具（不在 CI 里）
-tests/                   Vitest 的 setup 和 msw；tests/work_packages/ 是 Python 验收（不属于 test:unit，部分已过时）
+tests/                   Vitest 的 setup 和 msw
 tools/station-connect-mock/    独立 Rust crate，站点连接接口的本地 mock（cargo run，默认 127.0.0.1:8787）
 docs/                    协议、契约、站长指南、发布说明；docs/ui-redesign/ 只有 UI 参考截图
 ```
@@ -460,7 +460,6 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 - `download/yeschoyDownload.ts`：仍然走 ergou 和 official/partner，不支持 Linux。线上站点不用它，`public/` 直接链接 `/dl/*` 和 `/api/latest`。
 - 疑似已废弃、没有任何地方引用的脚本：`scripts/rewrite-updater-manifest.mjs`、`scripts/generate-download-manifest.mjs`。
-- `tests/work_packages/`：部分脚本引用了已删除的文件（含 P7 删掉的 `configuration/preview.test.ts`），而且写死了作者本机 x86_64 macOS 的工具链。它们不属于 CI。**别整目录删**：`ru041/fixtures/connectivity-native.json` 被 `src/diagnostics/contract.test.ts` 和 `connectivity.rs` 的测试读取（见 `docs/architecture/10-open-questions.md` Q13）。
 - `pnpm-workspace.yaml` 里的 `@tailwindcss/oxide`、`package.json` 里的 `sonner`，以及 `@tauri-apps/plugin-dialog`/`plugin-log`/`plugin-process`，都没有在 Rust 端注册或在代码中使用。
 
 容易出错的地方：
