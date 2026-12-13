@@ -223,14 +223,17 @@ fn result(request: ManualLocationRequest, outcome: &'static str) -> ManualLocati
 }
 
 /// Let the user point at an installation discovery could not find.
-#[tauri::command]
-pub async fn manual_location_pick(
-    window: tauri::Window,
+///
+/// `owner_window` is the native handle of the window the dialog belongs to
+/// (an HWND on Windows, where the dialog must stay in front of it); 0 when
+/// there is none. Other platforms run a separate chooser process and ignore it.
+pub(crate) async fn location_pick(
+    owner_window: isize,
     request: ManualLocationRequest,
 ) -> Result<ManualLocationResult, String> {
     let kind = checked(&request)?;
     let display_name = crate::tool_registry::display_name(&request.tool_id).unwrap_or_default();
-    let picked = match picker::pick(&window, kind, display_name).await {
+    let picked = match picker::pick(owner_window, kind, display_name).await {
         Ok(Some(path)) => path,
         Ok(None) => return Ok(result(request, "cancelled")),
         Err(picker::Failure::Unsupported) => return Ok(result(request, "unsupported_platform")),
@@ -263,8 +266,7 @@ pub async fn manual_location_pick(
 }
 
 /// Go back to automatic discovery for this tool.
-#[tauri::command]
-pub async fn manual_location_clear(
+pub(crate) async fn location_clear(
     request: ManualLocationRequest,
 ) -> Result<ManualLocationResult, String> {
     checked(&request)?;
@@ -313,14 +315,10 @@ mod picker {
     /// front, filtered to the exact file names this tool starts from.
     #[cfg(target_os = "windows")]
     pub(super) async fn pick(
-        window: &tauri::Window,
+        owner: isize,
         kind: Kind,
         display_name: &str,
     ) -> Result<Option<PathBuf>, Failure> {
-        let owner = window
-            .hwnd()
-            .map(|hwnd| hwnd.0 as isize)
-            .unwrap_or_default();
         let title = match kind {
             Kind::Desktop(_) => prompt(kind, display_name),
             Kind::Cli(executable) => {
@@ -430,7 +428,7 @@ mod picker {
     /// would come back as the JavaScript file it points at.
     #[cfg(target_os = "macos")]
     pub(super) async fn pick(
-        _window: &tauri::Window,
+        _owner: isize,
         kind: Kind,
         display_name: &str,
     ) -> Result<Option<PathBuf>, Failure> {
@@ -477,7 +475,7 @@ mod picker {
     /// Linux：GNOME 一类桌面带 zenity，KDE 带 kdialog，谁在就用谁。
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     pub(super) async fn pick(
-        _window: &tauri::Window,
+        _owner: isize,
         kind: Kind,
         display_name: &str,
     ) -> Result<Option<PathBuf>, Failure> {

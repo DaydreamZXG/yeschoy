@@ -12,7 +12,6 @@ use std::{
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::Emitter;
 
 use crate::{
     account_v2::{
@@ -23,6 +22,7 @@ use crate::{
     claude_bridge::ClaudeTransport,
     connection_recovery::{self, Receipt, Store},
     connectivity_core::request_id_is_valid,
+    events::{self, EventSink},
     shutdown_coordinator,
     tool_adapters::{
         self, claude_code, claude_desktop, codex_desktop, desktop_lifecycle, dsh_web,
@@ -119,24 +119,23 @@ struct ActivationProgress {
 }
 
 fn emit_activation_progress(
-    app: &tauri::AppHandle,
+    events: &dyn EventSink,
     request: &ToolActivationRequest,
     stage: &'static str,
     completed_steps: u8,
 ) {
-    if app
-        .emit_to(
-            "main",
-            ACTIVATION_PROGRESS_EVENT,
-            ActivationProgress {
-                request_id: request.request_id.clone(),
-                tool_id: request.tool_id.clone(),
-                stage,
-                completed_steps,
-                total_steps: ACTIVATION_PROGRESS_TOTAL,
-            },
-        )
-        .is_err()
+    if events::emit(
+        events,
+        ACTIVATION_PROGRESS_EVENT,
+        &ActivationProgress {
+            request_id: request.request_id.clone(),
+            tool_id: request.tool_id.clone(),
+            stage,
+            completed_steps,
+            total_steps: ACTIVATION_PROGRESS_TOTAL,
+        },
+    )
+    .is_err()
     {
         log::warn!("tool_activation stage=progress_emit_failed");
     }
@@ -155,9 +154,8 @@ pub struct ActivationCancelResponse {
     status: &'static str,
 }
 
-#[tauri::command]
-pub fn cancel_tool_activation_v1(
-    state: tauri::State<'_, ActivationOperationState>,
+pub(crate) fn activation_cancel(
+    state: &ActivationOperationState,
     request: ActivationCancelRequest,
 ) -> Result<ActivationCancelResponse, String> {
     if !request_id_is_valid(&request.request_id) {
@@ -558,8 +556,7 @@ pub struct ActivationTargetScanResponse {
     targets: Vec<tool_adapters::TargetProjection>,
 }
 
-#[tauri::command]
-pub async fn scan_activation_targets_v1(
+pub(crate) async fn activation_targets_scan(
     request: ActivationTargetScanRequest,
 ) -> Result<ActivationTargetScanResponse, String> {
     if !request_id_is_valid(&request.request_id) {
@@ -573,39 +570,28 @@ pub async fn scan_activation_targets_v1(
     })
 }
 
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // Tauri injects the independently owned runtime states.
-pub async fn configure_desktop_tool_v2(
-    app: tauri::AppHandle,
-    activation_state: tauri::State<'_, ActivationOperationState>,
-    account_state: tauri::State<'_, AccountV2State>,
-    installation_state: tauri::State<'_, crate::app_installation::AppInstallationState>,
-    claude_code_runtime: tauri::State<'_, claude_code::ClaudeCodeRuntimeState>,
-    claude_runtime: tauri::State<'_, claude_desktop::ClaudeDesktopRuntimeState>,
-    codex_runtime: tauri::State<'_, codex_desktop::CodexRuntimeState>,
-    dsh_runtime: tauri::State<'_, dsh_web::DshRuntimeState>,
+pub(crate) async fn activation_configure(
+    events: &dyn EventSink,
+    activation_state: &ActivationOperationState,
+    account_state: &AccountV2State,
+    installation_state: &crate::app_installation::AppInstallationState,
+    runtimes: Runtimes<'_>,
     request: ToolActivationRequest,
 ) -> Result<ToolActivationProjection, String> {
     let tool = match ToolId::from_slug(&request.tool_id) {
         Some(tool) if request_is_valid(&request) => tool,
         _ => return Err("invalid_tool_activation_request".into()),
     };
-    let runtimes = Runtimes {
-        claude_code: claude_code_runtime.inner(),
-        claude_desktop: claude_runtime.inner(),
-        codex: codex_runtime.inner(),
-        dsh: dsh_runtime.inner(),
-    };
     let registration = activation_state
         .begin(&request.request_id)
         .map_err(|_| "activation_already_running")?;
     Ok(configure::run(
-        &app,
+        events,
         &request,
         tool,
         &registration.cancellation,
-        &account_state,
-        &installation_state,
+        account_state,
+        installation_state,
         runtimes,
     )
     .await)
@@ -668,13 +654,9 @@ pub struct ConnectionResponse {
     reason_code: &'static str,
 }
 
-#[tauri::command]
-pub async fn manage_tool_connections_v1(
-    account_state: tauri::State<'_, AccountV2State>,
-    claude_code_runtime: tauri::State<'_, claude_code::ClaudeCodeRuntimeState>,
-    claude_runtime: tauri::State<'_, claude_desktop::ClaudeDesktopRuntimeState>,
-    codex_runtime: tauri::State<'_, codex_desktop::CodexRuntimeState>,
-    dsh_runtime: tauri::State<'_, dsh_web::DshRuntimeState>,
+pub(crate) async fn connection_manage(
+    account_state: &AccountV2State,
+    runtimes: Runtimes<'_>,
     request: ConnectionRequest,
 ) -> Result<ConnectionResponse, String> {
     if !request_id_is_valid(&request.request_id)
@@ -684,12 +666,6 @@ pub async fn manage_tool_connections_v1(
     {
         return Err("invalid_connection_request".into());
     }
-    let runtimes = Runtimes {
-        claude_code: claude_code_runtime.inner(),
-        claude_desktop: claude_runtime.inner(),
-        codex: codex_runtime.inner(),
-        dsh: dsh_runtime.inner(),
-    };
     let permit = shutdown_coordinator::global()
         .admit_operation()
         .map_err(|_| "assistant_shutting_down")?;
@@ -752,7 +728,7 @@ pub async fn manage_tool_connections_v1(
     let mut reason = "local_state";
     if request.operation == "restore" {
         let credential_for_cleanup = tool_credentials::load(&request.tool_id).ok();
-        let session_epoch = native_session_epoch(&account_state).ok();
+        let session_epoch = native_session_epoch(account_state).ok();
         let result = (|| -> Result<bool, ()> {
             let store = store.as_ref().map_err(|_| ())?.as_ref().ok_or(())?;
             let record = store.load(&request.tool_id).map_err(|_| ())?;
@@ -805,7 +781,7 @@ pub async fn manage_tool_connections_v1(
                 match (credential_for_cleanup.as_ref(), session_epoch) {
                     (Some(credential), Some(epoch)) => {
                         match native_session_access(
-                            &account_state,
+                            account_state,
                             &line_id_for_station_connect_origin(&credential.origin),
                             epoch,
                         )
@@ -2783,7 +2759,7 @@ mod tests {
     /// 跑过，用户接入 Claude Code 后照旧看到
     /// `Both claude.ai and apiKeyHelper set`，中转从头到尾没被用上。
     ///
-    /// 当时的测试直接 mock 了 `configure_desktop_tool_v2` 的返回，测的是界面
+    /// 当时的测试直接 mock 了 `activation_configure` 的返回，测的是界面
     /// 契约，完全没经过这里 —— 绿着，而功能是死的。
     #[test]
     fn only_claude_code_without_consent_and_with_a_login_asks() {

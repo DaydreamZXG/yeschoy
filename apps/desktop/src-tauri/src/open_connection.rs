@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     connection_recovery::{self, Store},
     tool_activation::{open_configured_adapter, start_runtime, Runtimes, ACTIVATION_LOCK},
-    tool_adapters::{self, claude_code, claude_desktop, codex_desktop, dsh_web, AdapterFailure},
+    tool_adapters::{self, AdapterFailure},
     tool_credentials::{self, CredentialFailure, ToolCredential},
     tool_registry::ToolId,
 };
@@ -73,12 +73,8 @@ fn existing_credential(tool: &str) -> Result<ToolCredential, &'static str> {
     })
 }
 
-#[tauri::command]
-pub async fn open_tool_connection_v1(
-    claude_code: tauri::State<'_, claude_code::ClaudeCodeRuntimeState>,
-    claude: tauri::State<'_, claude_desktop::ClaudeDesktopRuntimeState>,
-    codex: tauri::State<'_, codex_desktop::CodexRuntimeState>,
-    dsh: tauri::State<'_, dsh_web::DshRuntimeState>,
+pub(crate) async fn connection_open(
+    runtimes: Runtimes<'_>,
     request: OpenRequest,
 ) -> Result<OpenResponse, String> {
     let tool = match ToolId::from_slug(&request.tool_id) {
@@ -105,12 +101,6 @@ pub async fn open_tool_connection_v1(
         if permit.is_cancelled() {
             return Err(st("busy"));
         }
-        let runtimes = Runtimes {
-            claude_code: claude_code.inner(),
-            claude_desktop: claude.inner(),
-            codex: codex.inner(),
-            dsh: dsh.inner(),
-        };
         // Start helper-owned runtimes before launching their clients so a
         // first request cannot race the loopback listener.
         let launched = permit
@@ -121,7 +111,7 @@ pub async fn open_tool_connection_v1(
                 if permit.is_cancelled() {
                     return Err(st("busy"));
                 }
-                Ok(open_configured_adapter(tool, &installation, &credential, &dsh).await)
+                Ok(open_configured_adapter(tool, &installation, &credential, runtimes.dsh).await)
             })
             .await
             .map_err(|_| st("busy"))??;
@@ -145,6 +135,7 @@ pub async fn open_tool_connection_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tool_adapters::claude_desktop;
 
     #[test]
     fn open_boundary_rejects_commands_paths_and_secret_fields() {

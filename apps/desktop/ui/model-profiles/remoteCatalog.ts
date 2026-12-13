@@ -176,8 +176,8 @@ const FALLBACK_REASONS = new Set([
 export async function refreshModelCatalog(): Promise<RemoteCatalogOutcome> {
   let raw: unknown;
   try {
-    raw = await invoke("refresh_model_catalog_v1", {
-      requestId: nextRequestId("catalog"),
+    raw = await invoke("catalog_refresh", {
+      requestId: nextRequestId("catalog-refresh"),
     });
   } catch {
     return { status: "bundled", reason: "fetch_failed" };

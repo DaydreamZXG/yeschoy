@@ -361,9 +361,8 @@ async fn check_line(line: LineSpec, session: &SessionProbe) -> ConnectivityLineR
     }
 }
 
-#[tauri::command]
-pub async fn check_line_connectivity_read_only(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn diagnostics_connectivity_check(
+    state: &AccountV2State,
     request: ConnectivityRequest,
 ) -> Result<ConnectivityResponse, String> {
     if !request_id_is_valid(&request.request_id) {
@@ -372,7 +371,7 @@ pub async fn check_line_connectivity_read_only(
     // 先判断是否存有会话：刷新被拒会删除存储，之后无法区分
     // 「从未登录（跳过）」和「会话失效（失败）」。
     let had_session = account_v2::has_stored_session();
-    let session = match account_v2::native_probe_access(&state).await {
+    let session = match account_v2::native_probe_access(state).await {
         Ok(access_token) => SessionProbe::Ready(access_token),
         Err(ProbeSessionFailure::SignedOut) => {
             if had_session {

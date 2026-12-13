@@ -15,7 +15,7 @@ describe("Feedback", () => {
     expect(screen.getByText("体验反馈")).toBeTruthy();
     fireEvent.click(screen.getByTestId("kaifan-feedback-experience"));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("open_feedback_v1", {
+      expect(invoke).toHaveBeenCalledWith("feedback_open", {
         kind: "experience",
       }),
     );

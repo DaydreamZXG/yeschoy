@@ -148,8 +148,7 @@ fn activation_path_exists(path: &Path) -> bool {
 }
 
 /// Implements the frozen `desktop-app-discovery@v1` query.
-#[tauri::command]
-pub fn scan_desktop_apps_read_only(
+pub(crate) fn discovery_desktop_apps_scan(
     request: DesktopAppScanRequest,
 ) -> Result<DesktopAppScanResponse, String> {
     validate_request_id(&request.request_id)?;

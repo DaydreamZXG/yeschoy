@@ -220,7 +220,7 @@ async function manage(
   toolId: ActivationToolId | "" = "",
   revokeTokens?: boolean,
 ) {
-  const requestId = nextRequestId("connections");
+  const requestId = nextRequestId("connection-manage");
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const deadlineMs =
     operation === "inspect"
@@ -229,7 +229,7 @@ async function manage(
   try {
     const result = decodeConnections(
       await Promise.race([
-        invoke("manage_tool_connections_v1", {
+        invoke("connection_manage", {
           request: {
             requestId,
             operation,

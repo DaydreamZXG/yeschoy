@@ -504,7 +504,7 @@ pub(crate) async fn launch_async(
     let installation = installation.clone();
     let tool_id = tool_id.to_owned();
     let home = home.to_owned();
-    tauri::async_runtime::spawn_blocking(move || launch(&installation, &tool_id, &home))
+    tokio::task::spawn_blocking(move || launch(&installation, &tool_id, &home))
         .await
         .map_err(|_| failure("terminal_launch_failed"))?
 }

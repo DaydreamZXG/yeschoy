@@ -45,8 +45,8 @@ export async function openStationConnectPage(
   try {
     // 用户已经在表单里亲手输入并确认了这个站点，先记为信任，
     // 否则原生侧会拒绝为未确认的来源打开授权页。
-    await invoke("station_trust_origin_v1", { origin });
-    await invoke("station_connect_open_connect_page_v1", { origin });
+    await invoke("station_origin_trust", { origin });
+    await invoke("station_connect_page_open", { origin });
     return { ok: true, origin, lineId, pageUrl };
   } catch {
     return { ok: false, reason: "browser_open_failed" };

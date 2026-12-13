@@ -11,7 +11,7 @@ YesChoy 是单 crate 的 Tauri 2 桌面应用。界面（React）负责展示和
 ## 运行形态
 
 ```
-React 界面 src/kaifan ──invoke──▶ Tauri 命令（lib.rs 的 generate_handler!）
+React 界面 src/kaifan ──invoke──▶ Tauri 命令（commands/mod.rs 的 generate_handler!）
                                         │
         ┌───────────────────────────────┼────────────────────────────────┐
         ▼                               ▼                                ▼
@@ -67,15 +67,15 @@ React 界面 src/kaifan ──invoke──▶ Tauri 命令（lib.rs 的 generate
 | 守卫 | 防什么 |
 |---|---|
 | `scripts/ci/check_module_boundaries.py`（`run-rust-tests.py` 最先调用） | 新的向上引用、新的模块环、模块没在分层表里登记 |
-| `apps/desktop/src-tauri/src/ipc_contract.rs`、`src/dev/ipcContract.test.ts` | `generate_handler!`、前端调用、`src/dev/mockIpc.ts` 和 `contracts/ipc-commands.golden.json` 对不上 |
-| `src/ipc/boundary.test.ts`、`src/importDirection.test.ts` | 别处再 import Tauri 的 core 包；领域目录 import 了 `kaifan/` |
+| `apps/desktop/src-tauri/src/ipc_contract.rs`、`apps/desktop/ui/dev/ipcContract.test.ts` | `commands/mod.rs` 的 `generate_handler!`、前端调用、`apps/desktop/ui/dev/mockIpc.ts` 和 `contracts/ipc-commands.golden.json` 对不上 |
+| `apps/desktop/ui/ipc/boundary.test.ts`、`apps/desktop/ui/importDirection.test.ts` | 别处再 import Tauri 的 core 包；领域目录 import 了 `kaifan/` |
 | `apps/desktop/src-tauri/src/exit_restore.rs` | 更新重启或安装器关闭时误还原用户设置 |
 | `proxy::tests` 里的 sha256 与引用检查 | 改了原样拷贝的代码，或桥接以外的模块引用它 |
-| `tool_registry::tests`、`src/configuration/toolRegistry.test.ts`、`src/workbench/appCatalog.test.ts` | 注册表和 `contracts/tool-registry.golden.json` 对不上；前端的应用名单、顺序、名字和注册表对不上 |
+| `tool_registry::tests`、`apps/desktop/ui/configuration/toolRegistry.test.ts`、`apps/desktop/ui/workbench/appCatalog.test.ts` | 注册表和 `contracts/tool-registry.golden.json` 对不上；前端的应用名单、顺序、名字和注册表对不上 |
 | `connection_recovery.rs` 里的 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added` | 某个应用写的配置还原不回去，或还原时误伤用户自己的设置 |
 | `apps/desktop/src-tauri/src/local_bridge/tests.rs` | 改了某座桥以后，三座桥的行为分叉 |
-| `tool_model_profile` 的向量测试、`src/model-profiles/lookupVectors.test.ts` | Rust 和 TS 查型号的结果在 `contracts/model-lookup.vectors.json` 之外出现新的分歧 |
-| `src/i18n/*.test.ts` | 中英文案的键不一致、代码里写死中文 |
+| `tool_model_profile` 的向量测试、`apps/desktop/ui/model-profiles/lookupVectors.test.ts` | Rust 和 TS 查型号的结果在 `contracts/model-lookup.vectors.json` 之外出现新的分歧 |
+| `apps/desktop/ui/i18n/*.test.ts` | 中英文案的键不一致、代码里写死中文 |
 | `scripts/ci/run-rust-tests.py` | 点名测试消失、`#[ignore]` 名单漂移、测试被过滤掉 |
 
 ## 往哪看

@@ -93,7 +93,7 @@ describe("用户自己指应用在哪", () => {
     }));
     expect(await pickManualLocation("dsh_desktop")).toBe("saved");
     const [command, args] = native.mock.calls[0];
-    expect(command).toBe("manual_location_pick");
+    expect(command).toBe("location_pick");
     expect(Object.keys((args as { request: object }).request).sort()).toEqual([
       "requestId",
       "toolId",

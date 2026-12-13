@@ -316,7 +316,7 @@ describe("resilient account authorization", () => {
     rerender({ line: "global_accelerated" });
     await flush();
     expect(command).toHaveBeenLastCalledWith(
-      "account_poll_authorization_v2",
+      "account_authorization_poll",
       "mainland_optimized",
     );
     expect(result.current.projection?.status).toBe("authorization_pending");
@@ -335,7 +335,7 @@ describe("resilient account authorization", () => {
       await result.current.openAuthorization();
     });
     expect(command).toHaveBeenLastCalledWith(
-      "account_open_authorization_v2",
+      "account_authorization_open",
       "mainland_optimized",
     );
     expect(result.current.projection?.userCode).toBe("ABCD-EFGH");

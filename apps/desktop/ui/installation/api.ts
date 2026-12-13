@@ -137,7 +137,7 @@ export async function installationAction(
   )
     throw new Error("invalid_installation_intent");
   const requestId = nextRequestId("install");
-  const value = await invoke<unknown>("manage_app_installation_v2", {
+  const value = await invoke<unknown>("install_manage", {
     request: {
       requestId,
       toolId,

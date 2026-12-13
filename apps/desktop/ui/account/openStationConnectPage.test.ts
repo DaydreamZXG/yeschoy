@@ -52,12 +52,9 @@ describe("openStationConnectPage", () => {
       lineId: "station_connect:https://ai.example.com",
       pageUrl: "https://ai.example.com/desktop/connect",
     });
-    expect(invoke).toHaveBeenCalledWith(
-      "station_connect_open_connect_page_v1",
-      {
-        origin: "https://ai.example.com",
-      },
-    );
+    expect(invoke).toHaveBeenCalledWith("station_connect_page_open", {
+      origin: "https://ai.example.com",
+    });
   });
 
   it("rejects invalid origins without invoking", async () => {

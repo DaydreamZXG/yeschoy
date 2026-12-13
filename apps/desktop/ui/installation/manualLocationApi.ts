@@ -25,11 +25,11 @@ export const MANUAL_LOCATION_OUTCOMES = [
 export type ManualLocationOutcome = (typeof MANUAL_LOCATION_OUTCOMES)[number];
 
 async function call(
-  command: "manual_location_pick" | "manual_location_clear",
+  command: "location_pick" | "location_clear",
   toolId: ActivationToolId,
 ): Promise<ManualLocationOutcome> {
   if (!ACTIVATION_TOOL_IDS.includes(toolId)) return "unavailable";
-  const requestId = nextRequestId("manual");
+  const requestId = nextRequestId("location");
   try {
     const raw = await invoke<unknown>(command, {
       request: { requestId, toolId },
@@ -51,7 +51,7 @@ async function call(
 }
 
 export const pickManualLocation = (toolId: ActivationToolId) =>
-  call("manual_location_pick", toolId);
+  call("location_pick", toolId);
 
 export const clearManualLocation = (toolId: ActivationToolId) =>
-  call("manual_location_clear", toolId);
+  call("location_clear", toolId);

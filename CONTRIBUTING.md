@@ -69,7 +69,7 @@ cargo test -p yeschoy-desktop --lib <filter> # one module while iterating
 
 - **Frontend**: Prettier with default settings, strict TypeScript (`pnpm typecheck`). The project has no ESLint.
 - **Backend**: `cargo fmt` for formatting, `cargo clippy` with `-D warnings` for linting.
-- **Tauri commands**: Rust function names are snake_case, usually with a version suffix (`_v1`, `_v2`). Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`apps/desktop/src-tauri/src/lib.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `src/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
+- **Tauri commands**: command names follow `<domain>_<object>_<action>` (for example `account_authorization_begin`), with no `_v1`/`_v2` suffix; the payload's `schemaVersion` carries the wire version. Commands live in `apps/desktop/src-tauri/src/commands/` and only fetch Tauri state, call the domain function and return its result; domain modules never use `tauri::`. Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`apps/desktop/src-tauri/src/commands/mod.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `src/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
 
 Run all checks before submitting:
 
@@ -207,7 +207,7 @@ cargo test -p yeschoy-desktop --lib <过滤词>  # 开发时只跑一个模块
 
 - **前端**：Prettier 默认配置格式化，严格 TypeScript（`pnpm typecheck`）。项目没有 ESLint。
 - **后端**：`cargo fmt` 格式化，`cargo clippy` 以 `-D warnings` 检查。
-- **Tauri 命令**：Rust 函数名用 snake_case，通常带版本后缀（`_v1`、`_v2`）；请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`apps/desktop/src-tauri/src/lib.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `src/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
+- **Tauri 命令**：命令名一律 `<领域>_<对象>_<动作>`（如 `account_authorization_begin`），不带 `_v1`、`_v2` 后缀，线上格式的版本由载荷里的 `schemaVersion` 承担。命令都在 `apps/desktop/src-tauri/src/commands/`，只取 Tauri state、调领域函数、原样返回；领域模块不写 `tauri::`。请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`apps/desktop/src-tauri/src/commands/mod.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `src/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
 
 提交前运行所有检查：
 

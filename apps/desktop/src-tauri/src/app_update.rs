@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, State};
+use tauri::Emitter;
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
 use crate::{drain_desktop_runtimes, shutdown_coordinator::global as shutdown};
@@ -169,10 +169,9 @@ impl AppUpdateResponse {
     }
 }
 
-#[tauri::command]
-pub(crate) async fn manage_desktop_update_v1(
-    app: tauri::AppHandle,
-    state: State<'_, AppUpdateState>,
+pub(crate) async fn update_manage(
+    app: &tauri::AppHandle,
+    state: &AppUpdateState,
     request: AppUpdateRequest,
 ) -> Result<AppUpdateResponse, String> {
     let current_version = app.package_info().version.to_string();
@@ -188,9 +187,9 @@ pub(crate) async fn manage_desktop_update_v1(
     }
 
     Ok(match request.action {
-        UpdateAction::Check => check_update(&app, &state, &request.request_id).await,
+        UpdateAction::Check => check_update(app, state, &request.request_id).await,
         UpdateAction::Install => {
-            install_update(&app, &state, &request.request_id, &request.expected_version).await
+            install_update(app, state, &request.request_id, &request.expected_version).await
         }
     })
 }

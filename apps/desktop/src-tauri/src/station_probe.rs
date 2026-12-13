@@ -163,8 +163,7 @@ fn first_look(origin: &str) -> (String, bool) {
     }
 }
 
-#[tauri::command]
-pub async fn station_probe_v1(request: StationProbeRequest) -> StationProbeResult {
+pub(crate) async fn station_probe(request: StationProbeRequest) -> StationProbeResult {
     let raw = request.origin.trim();
     // 小白常常直接粘贴带路径的网址（…/console/token）或不带协议，替他收拾好。
     let with_scheme = if raw.contains("://") {
@@ -325,7 +324,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_station_is_named_as_such_without_being_contacted() {
         for origin in ["open-design.ai", "https://api.open-design.ai/v1"] {
-            let result = station_probe_v1(StationProbeRequest {
+            let result = station_probe(StationProbeRequest {
                 origin: origin.into(),
                 token: Some("sk-not-sent".into()),
             })
@@ -333,7 +332,7 @@ mod tests {
             assert_eq!(result.status, "refused_station", "{origin}");
             assert_eq!(result.origin, "", "{origin}");
         }
-        let unreadable = station_probe_v1(StationProbeRequest {
+        let unreadable = station_probe(StationProbeRequest {
             origin: "http://[".into(),
             token: None,
         })

@@ -15,7 +15,7 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 use yeschoy_catalog::{model_catalog, provider_presets, tool_model_profile};
 use yeschoy_net as net_route;
 use yeschoy_platform::{
-    legacy, logging, origin_rules, platform, shutdown_coordinator, storage, ui_language,
+    events, legacy, logging, origin_rules, platform, shutdown_coordinator, storage, ui_language,
 };
 use yeschoy_registry as tool_registry;
 
@@ -34,6 +34,8 @@ mod connection_recovery;
 mod connectivity;
 mod connectivity_core;
 mod data_purge;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod deep_link;
 mod desktop_app_discovery;
 mod desktop_app_discovery_core;
 mod feedback;
@@ -63,6 +65,7 @@ mod station_connect_exchange;
 mod station_connect_loopback;
 mod station_probe;
 mod station_trust;
+mod tauri_events;
 mod token_estimate;
 mod tool_activation;
 mod tool_adapters;
@@ -78,7 +81,6 @@ pub use data_purge::purge_helper_exit_code;
 pub use tool_credentials::credential_helper_exit_code;
 
 use exit_restore::{ExitResponse, ExitStatus};
-use serde::Serialize;
 use tauri::{Emitter, Manager};
 
 use shutdown_coordinator::{
@@ -164,7 +166,7 @@ pub fn run() {
             station_trust::initialize(storage::state_dir());
             probe_marks::initialize(storage::state_dir());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            if let Err(error) = station_connect::wire_station_connect_deep_link(app.handle()) {
+            if let Err(error) = deep_link::wire(app.handle()) {
                 log::warn!("station_connect stage=wire_deep_link_failed error={error}");
             }
             register_runtime_stops(app.handle())?;
@@ -243,48 +245,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            app_update::manage_desktop_update_v1,
-            app_installation::manage_app_installation_v2,
-            desktop_app_discovery::scan_desktop_apps_read_only,
-            account_v2::account_session_snapshot_v2,
-            account_v2::account_inspect_v2,
-            account_v2::key_session::account_connect_with_key_v1,
-            commands::provider::provider_presets_v1,
-            commands::provider::provider_open_key_page_v1,
-            account_v2::account_begin_authorization_v2,
-            account_v2::account_open_authorization_v2,
-            account_v2::account_poll_authorization_v2,
-            account_v2::account_cancel_authorization_v2,
-            account_v2::account_logout_v2,
-            account_v2::account_open_wallet_v2,
-            account_v2::account_announcements_read_v2,
-            account_v2::account_announcement_action_v2,
-            tool_activation::scan_activation_targets_v1,
-            tool_activation::configure_desktop_tool_v2,
-            tool_activation::cancel_tool_activation_v1,
-            tool_activation::manage_tool_connections_v1,
-            open_connection::open_tool_connection_v1,
-            quit_desktop_assistant,
-            read_desktop_exit_state,
-            dismiss_desktop_exit_prompt,
-            background_desktop_assistant,
-            tool_discovery::scan_tools_read_only,
-            manual_locations::manual_location_pick,
-            manual_locations::manual_location_clear,
-            refresh_model_catalog_v1,
-            native_shell::set_ui_language_v1,
-            connectivity::check_line_connectivity_read_only,
-            station_connect_loopback::station_connect_loopback_capabilities_v1,
-            station_connect_loopback::station_connect_begin_loopback_oauth_v1,
-            station_connect_loopback::station_connect_cancel_loopback_oauth_v1,
-            station_connect::station_connect_open_connect_page_v1,
-            station_connect::station_connect_confirm_origin_v1,
-            station_connect::station_trust_origin_v1,
-            station_probe::station_probe_v1,
-            feedback::open_feedback_v1,
-            data_purge::purge_all_data_v1
-        ])
+        .invoke_handler(commands::handler())
         .build(tauri::generate_context!())
         .expect("failed to run the YesChoy desktop shell");
     app.run(|app, event| {
@@ -313,20 +274,6 @@ pub fn run() {
             }
         }
     });
-}
-
-/// 拉远程型号目录。拉到新的一版时，已接好的应用跟着改一次：启动时那一遍用的还是旧目录。
-/// 两步在这里接起来，和启动时那一遍同在一处；`model_catalog` 在下层，不认识还原模块。
-#[tauri::command]
-async fn refresh_model_catalog_v1(
-    request_id: String,
-) -> Result<model_catalog::CatalogProjection, String> {
-    let projection = model_catalog::refresh(request_id).await?;
-    if projection.installed() {
-        let _ =
-            tauri::async_runtime::spawn_blocking(connection_recovery::refresh_model_profiles).await;
-    }
-    Ok(projection)
 }
 
 /// 托盘菜单里的「退出…」：和点窗口关闭按钮问的是同一个问题。
@@ -468,14 +415,7 @@ fn request_close_choice(app: &tauri::AppHandle) {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ExitState {
-    close_requested: bool,
-    shutdown: Option<ExitResponse>,
-}
-
-fn exit_response() -> ExitResponse {
+pub(crate) fn exit_response() -> ExitResponse {
     if let Some(response) = exit_restore::attempt()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -492,20 +432,9 @@ fn exit_response() -> ExitResponse {
     )
 }
 
-#[tauri::command]
-fn read_desktop_exit_state() -> ExitState {
-    ExitState {
-        close_requested: shutdown().close_choice_requested(),
-        shutdown: shutdown().is_shutting_down().then(exit_response),
-    }
-}
-
-#[tauri::command]
-fn dismiss_desktop_exit_prompt() {
-    shutdown().dismiss_close_choice();
-}
-
-fn background_desktop_window<R: tauri::Runtime>(window: &tauri::Window<R>) -> Result<(), String> {
+pub(crate) fn background_desktop_window<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     match native_shell::show_tray(window.app_handle()) {
         Ok(()) => window.hide().map_err(|_| "window_hide_failed")?,
@@ -518,12 +447,6 @@ fn background_desktop_window<R: tauri::Runtime>(window: &tauri::Window<R>) -> Re
     window.minimize().map_err(|_| "window_minimize_failed")?;
     shutdown().dismiss_close_choice();
     Ok(())
-}
-
-#[tauri::command]
-fn background_desktop_assistant(app: tauri::AppHandle) -> Result<(), String> {
-    let webview = app.get_webview_window("main").ok_or("window_unavailable")?;
-    background_desktop_window(&webview.as_ref().window())
 }
 
 fn emit_exit_progress<R: tauri::Runtime>(app: &tauri::AppHandle<R>, status: ExitStatus) {
@@ -543,7 +466,7 @@ fn begin_desktop_shutdown<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> ExitRe
     begin_user_shutdown(app, false)
 }
 
-fn begin_user_shutdown<R: tauri::Runtime>(
+pub(crate) fn begin_user_shutdown<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     restore_settings: bool,
 ) -> ExitResponse {
@@ -668,14 +591,6 @@ async fn wait_desktop_operations<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
             finishing_notified = true;
         }
     }
-}
-
-#[tauri::command]
-async fn quit_desktop_assistant(
-    app: tauri::AppHandle,
-    restore_settings: Option<bool>,
-) -> ExitResponse {
-    begin_user_shutdown(app, restore_settings.unwrap_or(false))
 }
 
 #[cfg(target_os = "windows")]

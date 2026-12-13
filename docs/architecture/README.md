@@ -12,7 +12,7 @@
 **主要的维护成本来自六处：**
 
 1. **工具知识分散。** 新增 ZCode（PR #29）改了 27 个文本文件，Rust 侧有 12 个在适配器之外。（P1 起由注册表和穷尽匹配收掉一部分；剩下要手改的点见 [11 · 11.6](11-architecture-after-refactor.md#116-工具注册表与适配器) 和 [`docs/adding-a-tool.md`](../adding-a-tool.md)。）
-2. **接入编排集中在一个函数。** `configure_desktop_tool_v2` 有 929 行，没有任何测试直接调用它。（P3 已解决：拆成准入、认证、备料、落盘、交付几步，测试能在两段之间插入故障，见 [11 · 11.7](11-architecture-after-refactor.md#117-接入事务)。）
+2. **接入编排集中在一个函数。** `activation_configure` 有 929 行，没有任何测试直接调用它。（P3 已解决：拆成准入、认证、备料、落盘、交付几步，测试能在两段之间插入故障，见 [11 · 11.7](11-architecture-after-refactor.md#117-接入事务)。）
 3. **模块依赖成环。** 60 个顶层模块里有 30 个处在同一个依赖环中。（P2、P8 已解决：现在最大的环是 5 个模块，分层违规 0、层间环 0，见 [11 · 11.3](11-architecture-after-refactor.md#113-后端分层)。）
 4. **还原引擎夹带工具规则。** 通用还原引擎里混着约 50 条工具专属规则。（P4 已解决：规则搬进各适配器的 `impl ToolRecovery`，引擎生产代码里没有应用名。）
 5. **三座桥各抄一份请求样板。**（P5 已解决：共享步骤收进 `local_bridge/pipeline.rs`，三桥一致性契约测试守着。）
@@ -66,7 +66,7 @@
 | 真实旧版本落盘的 journal 样本 | 公开仓库历史只到 0.5.1，更早的版本取不到；`.sealed` 格式一个字节没动，靠既有的旧格式测试守着 | [07 · PR-4.3](07-migration-roadmap.md)、[08](08-risks.md) R4 |
 | 手工 QA 的真机路径（接入、还原、更新）和 Linux 打开浏览器 | 只做了 uxaudit 假数据下的浏览器目检 | [09 · 9.2](09-acceptance-criteria.md) 末条 |
 | 接入事务前半段、桌面应用重启、本机转发还原的演练 | 测试接缝覆盖不到，`run` 本身也测不到 | [06 · 6.15](06-target-architecture.md) |
-| 还有 6 个已豁免、未被前端调用的 IPC 命令：`scan_tools_read_only`、`scan_desktop_apps_read_only`（等能验证 Windows 的 CI 再删）、`check_line_connectivity_read_only`（要不要做诊断页）、3 个回环 OAuth 命令（站长文档里的可选流程） | 另外 6 个已在 P8 删除；这 6 个删起来要么碰 Windows 专用代码，要么是产品或协议承诺 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
+| 还有 6 个已豁免、未被前端调用的 IPC 命令：`discovery_tools_scan`、`discovery_desktop_apps_scan`（等能验证 Windows 的 CI 再删）、`diagnostics_connectivity_check`（要不要做诊断页）、3 个回环 OAuth 命令（站长文档里的可选流程） | 另外 6 个已在 P8 删除；这 6 个删起来要么碰 Windows 专用代码，要么是产品或协议承诺 | [ADR-0004 附录](adr/0004-ipc-contract-fixtures.md) |
 | P2 的 proxy crate 拆分、PR-2.6（vendored proxy 再同步） | 前者推迟（维护者确认），后者未开始 | [ADR-0002 补记](adr/0002-modular-monolith-single-crate.md)、[07 · 7.3](07-migration-roadmap.md) |
 | 内容签名落地（Q3：真实密钥、下载主机上的 `.minisig`、仓库变量 `YESCHOY_MODEL_CATALOG_PUBKEY`，没用真实 minisign 走过发布）、发布门禁新增的「核对 CI 已绿」那一步（Q9，没在真实的 release.yml 运行里跑过）、CODEOWNERS 与维护者备份（Q8） | 代码和脚本已做，落地和取舍要维护者 | [10](10-open-questions.md) |
 

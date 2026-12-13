@@ -71,8 +71,11 @@ export async function readAnnouncements(
 ): Promise<AnnouncementsProjection> {
   // 公告读不到只是没有公告。它绝不能影响登录或接入，所以这里吞掉所有错误。
   try {
-    const result = await invoke("account_announcements_read_v2", {
-      request: { requestId: nextRequestId("announcements"), lineId },
+    const result = await invoke("account_announcements_read", {
+      request: {
+        requestId: nextRequestId("account-announcements-read"),
+        lineId,
+      },
     });
     if (!isRecord(result)) return UNAVAILABLE;
     if (result.available !== true)
@@ -94,9 +97,9 @@ export async function followAnnouncement(
   noticeId: string,
 ): Promise<boolean> {
   try {
-    await invoke("account_announcement_action_v2", {
+    await invoke("account_announcement_follow", {
       request: {
-        requestId: nextRequestId("announcement-action"),
+        requestId: nextRequestId("account-announcement-follow"),
         lineId,
         noticeId,
       },

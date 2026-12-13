@@ -59,7 +59,7 @@ pub(crate) async fn restore_connection_for_exit(tool: &'static str) -> Result<()
                     let home = crate::platform::user_home().ok_or(())?;
                     crate::codex_history_takeover::restore(&home).map_err(|_| ())?;
                 }
-                // 和 `manage_tool_connections_v1` 的 restore 分支同款：接入时挪走
+                // 和 `connection_manage` 的 restore 分支同款：接入时挪走
                 // 的 claude.ai 登录态一起搬回去。回执里不记「挪没挪」，而没备份
                 // 时 `restore` 本来就什么都不做，所以对 claude_code 一律调。
                 if tool == "claude_code" {
@@ -183,7 +183,7 @@ pub(crate) async fn inspect_on_worker<T: Send + 'static>(
         // Same blocking-worker boundary as the existing provider commands. Keep
         // the write lock in the worker even if the caller times out: an OS read
         // cannot be cancelled safely, and must not overlap configuration writes.
-        tauri::async_runtime::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let _guard = guard;
             inspect()
         })

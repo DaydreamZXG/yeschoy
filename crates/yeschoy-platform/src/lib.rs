@@ -5,6 +5,7 @@
 #[cfg(all(feature = "test-support", not(debug_assertions)))]
 compile_error!("yeschoy-platform 的 test-support 只给测试用，发布构建不能打开");
 
+pub mod events;
 pub mod legacy;
 pub mod logging;
 pub mod origin_rules;

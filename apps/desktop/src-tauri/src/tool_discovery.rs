@@ -70,8 +70,7 @@ pub(crate) struct Candidate {
 }
 
 /// Implements the frozen `tool-discovery-scan@v1` query.
-#[tauri::command]
-pub async fn scan_tools_read_only(request: ScanRequest) -> Result<ScanResponse, String> {
+pub(crate) async fn discovery_tools_scan(request: ScanRequest) -> Result<ScanResponse, String> {
     validate_request_id(&request.request_id)?;
     let started_at_epoch_ms = unix_epoch_ms();
 

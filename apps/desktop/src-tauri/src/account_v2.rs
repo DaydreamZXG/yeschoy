@@ -1257,8 +1257,7 @@ pub struct AccountSessionSnapshot {
     stored_line_id: Option<String>,
 }
 
-#[tauri::command]
-pub fn account_session_snapshot_v2() -> AccountSessionSnapshot {
+pub(crate) fn account_session_read() -> AccountSessionSnapshot {
     let stored = load_stored_session().ok().flatten();
     AccountSessionSnapshot {
         has_stored_session: stored.is_some(),
@@ -2278,9 +2277,8 @@ async fn inspect_inner(
     account_data(request.request_id.clone(), &bootstrap, &access_token).await
 }
 
-#[tauri::command]
-pub async fn account_inspect_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_inspect(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
@@ -2295,7 +2293,7 @@ pub async fn account_inspect_v2(
         .map_err(|_| "account_state_unavailable")?
         .authorization_epoch;
     // 站点慢或 DNS 挂了时，绝不能不返回：整条检查最多 INSPECT_DEADLINE。
-    let inspected = tokio::time::timeout(INSPECT_DEADLINE, inspect_inner(&state, &request)).await;
+    let inspected = tokio::time::timeout(INSPECT_DEADLINE, inspect_inner(state, &request)).await;
     Ok(match inspected {
         Err(_) => {
             log::warn!(
@@ -2351,9 +2349,8 @@ fn device_name() -> Option<String> {
     sanitize_device_name(&raw)
 }
 
-#[tauri::command]
-pub async fn account_begin_authorization_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_authorization_begin(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
@@ -2499,9 +2496,8 @@ pub async fn account_begin_authorization_v2(
     ))
 }
 
-#[tauri::command]
-pub fn account_open_authorization_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) fn account_authorization_open(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
     if !request_is_valid(&request) {
@@ -2573,9 +2569,8 @@ fn auth_error(value: &Value) -> (String, u64) {
     (code, retry)
 }
 
-#[tauri::command]
-pub async fn account_poll_authorization_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_authorization_poll(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
@@ -2598,7 +2593,7 @@ pub async fn account_poll_authorization_v2(
     let Some(mut pending) = pending.filter(|pending| pending.line_id == request.line_id) else {
         // Authorization may already have succeeded while account-data loading
         // failed. Re-inspect the saved session instead of showing signed out.
-        return Ok(match inspect_inner(&state, &request).await {
+        return Ok(match inspect_inner(state, &request).await {
             Ok(projection) => projection,
             Err(error) => failure_projection(request.request_id, error),
         });
@@ -2720,7 +2715,7 @@ pub async fn account_poll_authorization_v2(
         ));
     }
     if let Err(failure) = install_auth_bundle(
-        &state,
+        state,
         &request.line_id,
         envelope.data,
         epoch,
@@ -2731,15 +2726,14 @@ pub async fn account_poll_authorization_v2(
             install_failure(failure),
         ));
     }
-    match inspect_inner(&state, &request).await {
+    match inspect_inner(state, &request).await {
         Ok(projection) => Ok(projection),
         Err(error) => Ok(failure_projection(request.request_id, error)),
     }
 }
 
-#[tauri::command]
-pub fn account_cancel_authorization_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) fn account_authorization_cancel(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
@@ -2761,9 +2755,8 @@ pub fn account_cancel_authorization_v2(
     ))
 }
 
-#[tauri::command]
-pub async fn account_logout_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_logout(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AccountProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
@@ -3018,9 +3011,8 @@ fn parse_notices(
 /// 服务端没宣告这个字段时返回 `available: false`，界面不显示入口 ——
 /// 客户端和服务端谁先发布都不会出错。读取失败同样只是没有公告，
 /// 绝不影响登录或接入。
-#[tauri::command]
-pub async fn account_announcements_read_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_announcements_read(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<AnnouncementsProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
@@ -3049,10 +3041,10 @@ pub async fn account_announcements_read_v2(
     if bootstrap.announcements_path.is_empty() {
         return Ok(unavailable);
     }
-    let Ok(epoch) = native_session_epoch(&state) else {
+    let Ok(epoch) = native_session_epoch(state) else {
         return Ok(unavailable);
     };
-    let Ok((origin, access_token)) = native_session_access(&state, &request.line_id, epoch).await
+    let Ok((origin, access_token)) = native_session_access(state, &request.line_id, epoch).await
     else {
         return Ok(unavailable);
     };
@@ -3109,9 +3101,8 @@ pub struct AnnouncementActionRequest {
 
 /// Follow a notice's button. The renderer names the notice; where it leads
 /// comes from the last read, so a page can never ask to open an arbitrary URL.
-#[tauri::command]
-pub async fn account_announcement_action_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_announcement_follow(
+    state: &AccountV2State,
     request: AnnouncementActionRequest,
 ) -> Result<(), String> {
     let account = AccountRequest {
@@ -3130,7 +3121,7 @@ pub async fn account_announcement_action_v2(
         .cloned()
         .ok_or_else(|| "announcement_action_unavailable".to_owned())?;
     match target {
-        NoticeTarget::Wallet => open_wallet(&state, &account.line_id).await,
+        NoticeTarget::Wallet => open_wallet(state, &account.line_id).await,
         NoticeTarget::Link(url) => {
             let station_origin = account_line_origin(&account.line_id);
             if !notice_link_is_allowed(&url, station_origin.as_deref()) {
@@ -3141,15 +3132,14 @@ pub async fn account_announcement_action_v2(
     }
 }
 
-#[tauri::command]
-pub async fn account_open_wallet_v2(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_wallet_open(
+    state: &AccountV2State,
     request: AccountRequest,
 ) -> Result<(), String> {
     if !request_is_valid(&request) {
         return Err("invalid_account_request".into());
     }
-    open_wallet(&state, &request.line_id).await
+    open_wallet(state, &request.line_id).await
 }
 
 async fn open_wallet(state: &AccountV2State, line_id: &str) -> Result<(), String> {

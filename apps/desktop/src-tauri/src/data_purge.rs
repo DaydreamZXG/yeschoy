@@ -38,8 +38,10 @@ pub struct PurgeRequest {
     remove_app: bool,
 }
 
-#[tauri::command]
-pub async fn purge_all_data_v1(app: tauri::AppHandle, request: PurgeRequest) -> Result<(), String> {
+pub(crate) async fn app_data_purge(
+    app: tauri::AppHandle,
+    request: PurgeRequest,
+) -> Result<(), String> {
     {
         let _permit = crate::shutdown_coordinator::global()
             .admit_operation()

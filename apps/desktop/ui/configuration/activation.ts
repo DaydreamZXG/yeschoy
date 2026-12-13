@@ -382,10 +382,10 @@ export function decodeToolActivation(
 }
 
 export async function scanActivationTargets(): Promise<ActivationTargetScan> {
-  const requestId = nextRequestId("target-scan");
+  const requestId = nextRequestId("activation-targets-scan");
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const raw = await Promise.race([
-    invoke<unknown>("scan_activation_targets_v1", {
+    invoke<unknown>("activation_targets_scan", {
       request: { requestId },
     }),
     new Promise<never>((_resolve, reject) => {
@@ -425,10 +425,10 @@ export async function activateDesktopTool(input: {
       ))
   )
     throw new Error("invalid_model_set");
-  const requestId = nextRequestId("activate");
+  const requestId = nextRequestId("activation-configure");
   input.onRequestId?.(requestId);
   let deadline: ReturnType<typeof setTimeout> | undefined;
-  const nativeRequest = invoke<unknown>("configure_desktop_tool_v2", {
+  const nativeRequest = invoke<unknown>("activation_configure", {
     request: {
       requestId,
       lineId: input.lineId,
@@ -509,7 +509,7 @@ export async function cancelDesktopToolActivation(
 ): Promise<"cancel_requested" | "not_found"> {
   if (!safeText(requestId, 120, false))
     throw new Error("invalid_activation_cancel_request");
-  const raw = await invoke<unknown>("cancel_tool_activation_v1", {
+  const raw = await invoke<unknown>("activation_cancel", {
     request: { requestId },
   });
   if (

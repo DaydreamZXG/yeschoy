@@ -61,7 +61,7 @@ describe("彻底卸载", () => {
     show();
     fireEvent.click(screen.getByTestId("kaifan-settings-purge-action"));
     expect(invoke).not.toHaveBeenCalledWith(
-      "purge_all_data_v1",
+      "app_data_purge",
       expect.anything(),
     );
     expect(screen.getByTestId("kaifan-settings-says")).not.toHaveTextContent(
@@ -70,7 +70,7 @@ describe("彻底卸载", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("kaifan-settings-purge-yes"));
     });
-    expect(invoke).toHaveBeenCalledWith("purge_all_data_v1", {
+    expect(invoke).toHaveBeenCalledWith("app_data_purge", {
       request: { removeApp: true },
     });
     await said("正在退出");
@@ -92,7 +92,7 @@ describe("彻底卸载", () => {
     fireEvent.click(screen.getByTestId("kaifan-settings-purge-action"));
     fireEvent.click(screen.getByText("算了"));
     expect(invoke).not.toHaveBeenCalledWith(
-      "purge_all_data_v1",
+      "app_data_purge",
       expect.anything(),
     );
   });

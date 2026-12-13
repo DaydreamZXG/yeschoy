@@ -215,7 +215,7 @@ where
     W: Fn() -> Option<ToolCredential> + Send + 'static,
 {
     log::warn!("{label} stage=resume_start_failed reason=local_port_busy retry=background");
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         loop {
             tokio::time::sleep(PORT_RETRY_INTERVAL).await;
             let Some(credential) = wanted() else {

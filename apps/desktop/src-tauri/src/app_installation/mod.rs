@@ -475,13 +475,12 @@ fn new_id() -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-#[tauri::command]
-pub async fn manage_app_installation_v2(
-    state: tauri::State<'_, AppInstallationState>,
-    account: tauri::State<'_, AccountV2State>,
+pub(crate) async fn install_manage(
+    state: &AppInstallationState,
+    account: &AccountV2State,
     request: InstallRequest,
 ) -> std::result::Result<InstallProjection, String> {
-    control(&state, &account, request)
+    control(state, account, request)
         .await
         .map_err(str::to_owned)
 }

@@ -27,12 +27,12 @@ export const ACCOUNT_STATUSES = [
 
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
 export type AccountCommand =
-  | "account_inspect_v2"
-  | "account_begin_authorization_v2"
-  | "account_open_authorization_v2"
-  | "account_poll_authorization_v2"
-  | "account_cancel_authorization_v2"
-  | "account_logout_v2";
+  | "account_inspect"
+  | "account_authorization_begin"
+  | "account_authorization_open"
+  | "account_authorization_poll"
+  | "account_authorization_cancel"
+  | "account_logout";
 
 export interface AccountSummary {
   available: boolean;
@@ -578,7 +578,7 @@ export interface AccountSessionSnapshot {
 }
 
 export async function readAccountSessionSnapshot(): Promise<AccountSessionSnapshot> {
-  return invoke<AccountSessionSnapshot>("account_session_snapshot_v2");
+  return invoke<AccountSessionSnapshot>("account_session_read");
 }
 
 export async function runAccountCommand(
@@ -603,7 +603,7 @@ export async function connectWithKey(
   token: string,
 ): Promise<AccountProjection> {
   const requestId = nextRequestId("account");
-  const raw = await invoke<unknown>("account_connect_with_key_v1", {
+  const raw = await invoke<unknown>("account_key_connect", {
     request: { requestId, origin, token },
   });
   const projection = decodeAccountProjection(raw, requestId);
@@ -612,8 +612,8 @@ export async function connectWithKey(
 }
 
 export async function openAccountWallet(lineId: AccountLineId): Promise<void> {
-  const requestId = nextRequestId("wallet");
-  await invoke("account_open_wallet_v2", {
+  const requestId = nextRequestId("account-wallet-open");
+  await invoke("account_wallet_open", {
     request: { requestId, lineId },
   });
 }

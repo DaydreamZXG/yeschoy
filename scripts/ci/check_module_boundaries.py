@@ -45,8 +45,9 @@ LAYERS = {
     "registry": {"tool_registry"},
     # 平台原语：HOME、数据目录、钥匙串、日志、界面语言、窗口外观、退出闸门。
     "platform": {
+        # 领域层发给界面的事件（EventSink）：领域代码靠它发进度，不认识 Tauri。
+        "events",
         "legacy",
-        "linux_renderer",
         "logging",
         # 站点地址的硬规则（原 station_origin）：凭据层和站点层都要用，放在最底下。
         "origin_rules",
@@ -54,7 +55,6 @@ LAYERS = {
         "shutdown_coordinator",
         "storage",
         "ui_language",
-        "window_appearance",
     },
     "net": {"net_route"},
     "catalog": {"model_catalog", "provider_presets", "tool_model_profile"},
@@ -110,9 +110,21 @@ LAYERS = {
         "open_connection",
         "tool_activation",
     },
-    # 组合根一侧：lib.rs/main.rs 不在表里，它们本来就依赖一切。
-    # commands/ 是注册给界面的 Tauri 命令，正在一批批从各模块搬过来。
-    "app": {"app_update", "commands", "data_purge", "feedback", "native_shell", "update_channel"},
+    # 应用壳：lib.rs/main.rs 不在表里，它们本来就依赖一切。只有这一层可以用 Tauri：
+    # commands/ 是注册给界面的全部命令，deep_link 和 tauri_events 把深链接、事件接到
+    # 领域层，其余是窗口、菜单托盘、更新器这些本来就属于框架的东西。
+    "app": {
+        "app_update",
+        "commands",
+        "data_purge",
+        "deep_link",
+        "feedback",
+        "linux_renderer",
+        "native_shell",
+        "tauri_events",
+        "update_channel",
+        "window_appearance",
+    },
 }
 
 _BASE = {"registry", "platform"}
@@ -148,6 +160,9 @@ CRATE_LAYERS = {
 }
 # 领域 crate 一律不许依赖的框架。
 FORBIDDEN_IN_CRATES = ("tauri",)
+# 应用壳 crate 里只有这一层的模块可以写 `tauri::`、`tauri_plugin_*::`。
+FRAMEWORK_LAYER = "app"
+_FRAMEWORK = re.compile(r"(?<![\w$])tauri(?:_plugin_\w+)?\s*::")
 
 # 迁移期现存的违规，格式 "<模块> -> <被引用模块>"。只许删，不许加；P2 之后已经清零。
 KNOWN_VIOLATIONS: frozenset[str] = frozenset()
@@ -341,8 +356,16 @@ def top_modules(lib_rs: str) -> tuple[set[str], set[str]]:
     return modules, test_only
 
 
-def collect(src: Path) -> tuple[dict[str, list[tuple[str, int, str]]], set[str]]:
-    """每个顶层模块的生产代码引用：模块 -> [(文件, 行, 路径)]。"""
+def framework_lines(text: str) -> list[int]:
+    """生产代码里写到 Tauri 的行号（已经过 blank 和 production）。"""
+    return sorted({text.count("\n", 0, m.start()) + 1 for m in _FRAMEWORK.finditer(text)})
+
+
+def collect(
+    src: Path,
+) -> tuple[dict[str, list[tuple[str, int, str]]], set[str], dict[str, list[str]]]:
+    """每个顶层模块的生产代码引用：模块 -> [(文件, 行, 路径)]；以及每个模块写到
+    Tauri 的位置：模块 -> ["文件:行"]。"""
     modules, test_only = top_modules((src / "lib.rs").read_text(encoding="utf-8"))
     files = {
         p.relative_to(src).as_posix(): p.read_text(encoding="utf-8")
@@ -358,15 +381,19 @@ def collect(src: Path) -> tuple[dict[str, list[tuple[str, int, str]]], set[str]]
             if mounted in owner:
                 owner[mounted] = owner[rel]
     refs: dict[str, list[tuple[str, int, str]]] = {m: [] for m in modules - test_only}
+    framework: dict[str, list[str]] = {}
     for rel, text in files.items():
         module = owner[rel]
         if module not in refs or rel.endswith("/tests.rs"):
             continue
-        for line, path in crate_paths(production(blank(text))):
+        code = production(blank(text))
+        for line, path in crate_paths(code):
             target = path.split("::", 1)[0]
             if target in modules and target != module:
                 refs[module].append((rel, line, path))
-    return refs, modules - test_only
+        for line in framework_lines(code):
+            framework.setdefault(module, []).append(f"{rel}:{line}")
+    return refs, modules - test_only, framework
 
 
 def layer_of() -> dict[str, str]:
@@ -418,7 +445,11 @@ def _cycles(edges: dict[str, set[str]]) -> list[tuple[str, ...]]:
     return sorted(found, key=lambda c: (-len(c), c))
 
 
-def analyse(refs: dict[str, list[tuple[str, int, str]]], modules: set[str]) -> dict:
+def analyse(
+    refs: dict[str, list[tuple[str, int, str]]],
+    modules: set[str],
+    framework: "dict[str, list[str]] | None" = None,
+) -> dict:
     owners = layer_of()
     unmapped = sorted(modules - set(owners))
     missing = sorted(set(owners) - modules)
@@ -450,6 +481,12 @@ def analyse(refs: dict[str, list[tuple[str, int, str]]], modules: set[str]) -> d
         "layer_cycles": _cycles(layer_edges),
         "module_cycles": _cycles(module_edges),
         "intra_layer_cycles": _cycles(intra),
+        # 写到 Tauri 的非应用壳模块：领域层要的框架能力一律经 trait 注入（12.4）。
+        "framework_outside_app": {
+            module: places
+            for module, places in sorted((framework or {}).items())
+            if owners.get(module, FRAMEWORK_LAYER) != FRAMEWORK_LAYER
+        },
     }
 
 
@@ -461,6 +498,11 @@ def problems(report: dict, known=None, cycles=None) -> list[str]:
         found.append(f"Modules missing from LAYERS: {report['unmapped']}")
     if report["missing"]:
         found.append(f"LAYERS lists modules that no longer exist: {report['missing']}")
+    for module, places in report.get("framework_outside_app", {}).items():
+        found.append(
+            f"{module} uses Tauri ({', '.join(places[:3])}); only the {FRAMEWORK_LAYER} layer may, "
+            "inject what the domain needs through a trait instead"
+        )
     new = sorted(set(report["violations"]) - known)
     for key in new:
         found.append(f"New boundary violation {key}: " + "; ".join(report["violations"][key][:3]))

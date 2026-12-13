@@ -94,7 +94,7 @@ const PRESETS = [
 /** 原生侧给了厂商表。 */
 const withVendors = () =>
   ipc.mockImplementation(async (command) =>
-    command === "provider_presets_v1" ? PRESETS : null,
+    command === "provider_presets_read" ? PRESETS : null,
   );
 const vendor = (name: RegExp) => screen.findByRole("button", { name });
 const KEY = "sk-test-0000000000000000";
@@ -498,7 +498,7 @@ describe("连接站点", () => {
       fireEvent.click(await vendor(/Kimi Code/));
       fireEvent.click(screen.getByRole("button", { name: /去拿密钥/ }));
       await waitFor(() =>
-        expect(ipc).toHaveBeenCalledWith("provider_open_key_page_v1", {
+        expect(ipc).toHaveBeenCalledWith("provider_key_page_open", {
           id: "kimi_code_cn",
         }),
       );

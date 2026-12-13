@@ -7,17 +7,17 @@ import { invoke } from "./invoke";
 
 /** 打开反馈页（浏览器）。`kind` 是界面上的那几类。 */
 export function openFeedback(kind: string): Promise<unknown> {
-  return invoke("open_feedback_v1", { kind });
+  return invoke("feedback_open", { kind });
 }
 
 /** 打开某家云厂商的取 key 页面。`id` 是预设里的 id。 */
 export function openProviderKeyPage(id: string): Promise<unknown> {
-  return invoke("provider_open_key_page_v1", { id });
+  return invoke("provider_key_page_open", { id });
 }
 
 /** 云厂商预设清单（原样返回，解码在 `kaifan/providers.ts`）。 */
 export function readProviderPresets(): Promise<unknown> {
-  return invoke<unknown>("provider_presets_v1");
+  return invoke<unknown>("provider_presets_read");
 }
 
 /** 用户在「信任这个站点吗」的问话上点了接受或拒绝。 */
@@ -25,7 +25,7 @@ export function answerStationTrust(
   origin: string,
   accept: boolean,
 ): Promise<unknown> {
-  return invoke("station_connect_confirm_origin_v1", { origin, accept });
+  return invoke("station_origin_confirm", { origin, accept });
 }
 
 /**
@@ -33,23 +33,23 @@ export function answerStationTrust(
  * 失败时抛出原因码字符串。
  */
 export function purgeAllData(): Promise<unknown> {
-  return invoke("purge_all_data_v1", { request: { removeApp: true } });
+  return invoke("app_data_purge", { request: { removeApp: true } });
 }
 
 export function readDesktopExitState(): Promise<unknown> {
-  return invoke<unknown>("read_desktop_exit_state");
+  return invoke<unknown>("app_exit_state_read");
 }
 
 export function dismissDesktopExitPrompt(): Promise<unknown> {
-  return invoke("dismiss_desktop_exit_prompt");
+  return invoke("app_exit_prompt_dismiss");
 }
 
 export function backgroundDesktopAssistant(): Promise<unknown> {
-  return invoke("background_desktop_assistant");
+  return invoke("app_background");
 }
 
 export function quitDesktopAssistant(
   restoreSettings: boolean,
 ): Promise<unknown> {
-  return invoke<unknown>("quit_desktop_assistant", { restoreSettings });
+  return invoke<unknown>("app_quit", { restoreSettings });
 }

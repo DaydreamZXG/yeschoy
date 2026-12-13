@@ -8,7 +8,7 @@ export async function runNativeUpdate(
   action: UpdateAction,
   expectedVersion = "",
 ): Promise<UpdateProjection> {
-  const raw = await invoke<unknown>("manage_desktop_update_v1", {
+  const raw = await invoke<unknown>("update_manage", {
     request: { requestId, action, expectedVersion },
   });
   const projection = decodeUpdateProjection(raw, requestId);

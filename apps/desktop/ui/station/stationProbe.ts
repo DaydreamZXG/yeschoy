@@ -68,7 +68,7 @@ export async function probeStation(
   token?: string,
 ): Promise<StationProbeResult | null> {
   try {
-    const raw = await invoke<unknown>("station_probe_v1", {
+    const raw = await invoke<unknown>("station_probe", {
       request: token ? { origin, token } : { origin },
     });
     return decodeProbe(raw);

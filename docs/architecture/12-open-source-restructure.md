@@ -440,6 +440,25 @@ R2 之后实测（同一台机器，增量）：
 | touch `yeschoy-platform` 一个文件后同上 | 9.5 秒（下游 crate 都要重查） | — |
 | `pnpm test:unit` | 67 个文件、731 个用例 | 不变 |
 
+### R3 实施记录
+
+领域模块不再认识 Tauri：`#[tauri::command]`、`State`、`AppHandle`、`Emitter`、`tauri::async_runtime` 只出现在应用壳的 app 层。40 条命令全部搬进 `apps/desktop/src-tauri/src/commands/`（按领域 13 个文件），`commands/mod.rs` 的 `handler()` 是唯一的 `generate_handler!`，命令按 12.7 改名。
+
+和设计不一样、或者设计没写到的地方：
+
+- **`EventSink` 只有一个对象安全的方法。** `yeschoy-platform::events` 里是 `trait EventSink { fn emit_json(&self, event: &'static str, payload: serde_json::Value) -> Result<(), EmitFailed> }`，泛型的 `emit(sink, event, &payload)` 是自由函数，这样领域代码可以收 `&dyn EventSink`。应用壳的实现是 `tauri_events::TauriEvents`：`broadcast(app)` 发给所有窗口，`to_main(app)` 只发主窗口（原来用 `emit_to("main")` 的几处）。
+- **深链接接线单独成文件。** `deep_link.rs::wire(app)` 管 station-trust-sync 监听和 `yeschoy://connect` 网址，`station_connect` 只剩普通函数，收 `EventSink` 和状态引用。
+- **回环 OAuth 拆成「开始」和「后台跑」两步。** `station_loopback_oauth_begin` 返回 `(结果, Option<LoopbackFlow>)`，命令层拿到 `LoopbackFlow` 后自己 spawn `LoopbackFlow::run`，领域侧不再 spawn。
+- **手动位置的父窗口用 `isize`。** `location_pick(owner_window: isize, …)`：Windows 上是 HWND，其他平台传 0，领域侧不再拿 `WebviewWindow`。
+- **有几块仍在应用壳、而且仍用 Tauri。** `app_update`、`data_purge`、`native_shell`、`feedback`、`linux_renderer`、`window_appearance` 本来就是在操作窗口、更新器或进程，归到 app 层，不再假装是领域模块。`linux_renderer`、`window_appearance` 从 platform 层挪到 app 层。
+- **框架守卫。** `check_module_boundaries.py` 新增 `framework_outside_app`：app 层以外的生产代码出现 `tauri::`、`use tauri`、`#[tauri::command]` 就失败（`test_only_the_app_layer_may_use_tauri`）。
+- **`spawn` 换成 tokio。** `local_bridge`、`tool_activation/connections`、`terminal_launch` 原来用 `tauri::async_runtime::spawn`/`spawn_blocking`，改成 `tokio::spawn`/`tokio::task::spawn_blocking`；Tauri 本身就跑在 tokio 运行时上，行为不变。
+- **requestId 前缀跟着改名。** 例如 `connection-manage`、`activation-configure`、`catalog-refresh`、`location`。前缀只出现在日志和回显里，后端不按前缀判断。
+- **`exit_restore` 守卫跟着挪。** 退出命令搬到 `commands/app.rs`，它进了 `exit_restore_fixture_binary_matches_current_sources` 的清单，另加一条断言：IPC 退出只在前端明确要求时才还原（`restore_settings.unwrap_or(false)`）。
+- **`ipc_contract.rs` 读 `commands/mod.rs`。** 命令清单从 `handler()` 里解析，不再读 `lib.rs`。
+
+R3 之后：`run-rust-tests.py` 1030 个通过（多出的是 `events` 的测试）、4 个按名单跳过；`pnpm test:unit` 731 个用例；模块分层检查 64 个模块、0 违规。
+
 ## 12.13 待定的问题
 
 1. **crate 粒度。** 本章按 11 个领域 crate 设计，和现有的层一一对应。如果 R2 测出编译时间明显变长，先合并 net 进 platform、install 进 tools。要不要一开始就合并，由维护者定。

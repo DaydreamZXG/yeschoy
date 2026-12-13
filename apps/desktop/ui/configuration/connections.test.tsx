@@ -75,7 +75,7 @@ describe("reversible local connections", () => {
       await waitFor(() => expect(result.current.error).toBe(true));
       expect(result.current.errorInfo?.code).toBe(expected);
       expect(result.current.errorInfo?.requestId).toMatch(
-        /^connections-[a-z0-9]+-\d+$/,
+        /^connection-manage-[a-z0-9]+-\d+$/,
       );
       expect(result.current.errorInfo?.message).not.toMatch(
         /private|secret-key/,
@@ -156,7 +156,9 @@ describe("reversible local connections", () => {
       expect(result.current.errorInfo?.code).toBe(
         "connection_partial_unavailable",
       );
-      expect(result.current.errorInfo?.requestId).toMatch(/^connections-/);
+      expect(result.current.errorInfo?.requestId).toMatch(
+        /^connection-manage-/,
+      );
       expect(
         result.current.connections.filter((c) => c.state === "not_connected"),
       ).toHaveLength(12);
@@ -214,7 +216,7 @@ describe("reversible local connections", () => {
     await act(async () => {
       await result.current.restore("pi");
     });
-    expect(native).toHaveBeenLastCalledWith("manage_tool_connections_v1", {
+    expect(native).toHaveBeenLastCalledWith("connection_manage", {
       request: {
         requestId: expect.any(String),
         operation: "restore",
@@ -223,9 +225,7 @@ describe("reversible local connections", () => {
       },
     });
     expect(
-      native.mock.calls.every(
-        (call) => call[0] === "manage_tool_connections_v1",
-      ),
+      native.mock.calls.every((call) => call[0] === "connection_manage"),
     ).toBe(true);
   });
   it("retains the last local state when reading it fails", async () => {

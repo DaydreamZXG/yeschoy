@@ -107,7 +107,7 @@ src/                     React 渲染进程（Vite root = src/，入口 src/inde
   dev/                   mockIpc.ts + uxaudit.html：在浏览器里用假 IPC 预览界面（?s=<场景>）
   assets/                brand/、icons/（应用图标）、roster/portrait/*.webp、roster/chibi/<id>-<mood>.webp
 apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
-  src/lib.rs             组合根：Builder、插件、state、命令注册（generate_handler!）、启动时恢复本地转发、关闭/退出流程
+  src/lib.rs             组合根：Builder、插件、state、启动时恢复本地转发、关闭/退出流程；命令注册在 commands/mod.rs
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
   src/<名字>.rs、src/<名字>/   顶层模块共 60 个，分成 13 层，登记在 scripts/ci/check_module_boundaries.py（见 4.4）；目录没有按层摆
   src/tool_registry.rs   13 个接入应用的唯一清单（ToolId 枚举 + TOOLS 表），快照在 contracts/tool-registry.golden.json
@@ -172,17 +172,18 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   5. `setup` 里依次做：窗口外观、macOS 菜单、`storage::gather_scattered`、`station_trust::initialize`、`probe_marks::initialize`（必须在 `gather_scattered` 之后，它的文件可能刚被收拢过来）、深链接线、`register_runtime_stops`。
   6. 后台恢复任务：先拿 `ACTIVATION_LOCK`（和接入、还原互斥），串行做 `follow_client_location` 和 `refresh_model_profiles`，再并行恢复各个本地转发。Codex、Hermes、OpenClaw 必须等 `shell_environment::initialize()` 完成，因为它们读登录 shell 里的 `CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_*`；Claude Code、Claude Desktop、OpenCode、Cline 立刻并行恢复。
 - **Tauri 命令约定**：
-  - Rust 函数名用 snake_case，通常带版本后缀 `_v1`/`_v2`，或 `_read_only`。
+  - 命令名一律 `<领域>_<对象>_<动作>`（如 `account_authorization_begin`、`activation_configure`），不带 `_v1`/`_v2` 后缀：线上格式的版本由载荷里的 `schemaVersion` 承担。改名表见 `docs/architecture/12-open-source-restructure.md` 12.7。
+  - 命令全部在应用壳的 `commands/`（按领域分文件），只做三件事：从 Tauri state 取出领域对象、调领域函数、原样返回。领域模块不写 `tauri::`，要发进度事件就接 `events::EventSink`（应用壳的 `tauri_events.rs` 实现它）；`check_module_boundaries.py` 守着，只有 app 层的模块可以用 Tauri。
   - 请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。
   - 错误返回稳定的 snake_case 原因码字符串（例如 `activation_already_running`），由前端翻译成文案。
-  - 新命令必须加进 `lib.rs` 的 `generate_handler!`，同时写进 `contracts/ipc-commands.golden.json`（`ipc_contract.rs` 和 `src/dev/ipcContract.test.ts` 会检查两边一致）。
+  - 新命令必须加进 `commands/mod.rs` 的 `generate_handler!`，同时写进 `contracts/ipc-commands.golden.json`（`ipc_contract.rs` 和 `src/dev/ipcContract.test.ts` 会检查两边一致）。
   - `capabilities/default.json` 只放行了 `core:default` 和窗口控制，其他能力一律通过自定义命令提供。
 - **关闭与退出**：
   - `CloseRequested` 一律被拦下，不会直接退出。窗口自带的关闭按钮和设置里的「退出客户端」走界面里的对话框（`Shutdown.tsx`）；Alt+F4、任务栏和托盘菜单走系统的关闭：Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`。
   - 平常的选择只有「恢复原设置并退出」「后台运行」「取消」，没有「直接退出」：不还原就退出的话，靠本机转发的 Codex 和 Claude 桌面版会指向一个没人运行的转发。
   - 退出时只有用户选「恢复原设置并退出」才会还原设置（`begin_user_shutdown(…, true)`）。应用内更新只做 `request_shutdown` 和 `drain_desktop_runtimes`；Windows 安装器要求关闭时走 `begin_user_shutdown(…, false)`。这两条路**永远不还原用户设置**，有测试守着（`exit_restore.rs`）。
   - 还原失败时应用保持运行，可以重试，也可以选「保留剩余设置并退出」（只有这时才出现这个选项）。
-  - 「彻底卸载」（`purge_all_data_v1`）是另一条路：先还原，任何一个应用还原失败、或还有 `.sealed` 残留，就什么都不删。
+  - 「彻底卸载」（`app_data_purge`）是另一条路：先还原，任何一个应用还原失败、或还有 `.sealed` 残留，就什么都不删。
 - **数据目录**：用 `legacy::data_root(home)` 取，通常是 `~/.yeschoy`，迁移未完成时可能还是 `~/.kaifan`，不要硬编码。运行期文件统一放在数据目录下：`logs/`、`state/`（station_trust、probe_marks、更新恢复标记）、`cache/`（安装包缓存），见 `storage.rs`；旧位置的文件会在启动时迁过来。设置页「彻底卸载」走 `data_purge.rs`。
 - **日志**：自写的 `logging.rs`，只记录 Info 及以上，格式为 `component stage=<snake> key=value`。**只记阶段、错误类别和耗时，不记请求体、密钥、账户或路径内容。** 日志位置：`<data_root>/logs/yeschoy.log`（通常是 `~/.yeschoy/logs/yeschoy.log`）。
 - **网络**：站点流量走 `net_route`（`SendWithFallback`）。它跟随系统代理；只有在**连接尚未建立**时才换线路重试。连接建立或响应开始后**绝不重发**，因为站点按次计费。更新器单独使用 reqwest 0.12（`reqwest_updater`）。
@@ -257,7 +258,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 - 本模块自己的 `config_error`；带本地转发的适配器还有 `resume_if_configured`，启动时由 `lib.rs` 的后台恢复任务调用。
 - 生成配置内容的函数必须是纯函数，接收 `existing: Option<&[u8]>` 和 `home: &Path`，这样测试不会碰到真实的 HOME。
 
-### 5.2 接入事务的顺序（`configure_desktop_tool_v2`）
+### 5.2 接入事务的顺序（`activation_configure`）
 
 入口在 `tool_activation.rs`，步骤在 `tool_activation/configure.rs`，`attempt` 从上往下读就是顺序（完整的表在 `docs/architecture/11-architecture-after-refactor.md` 的 11.7）：
 
@@ -340,7 +341,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 不要新建 `zh-TW.json`、`ja.json` 之类的语言文件。
   - 所有用户可见的文字都用 `useTranslation()` 的 `t("…")`。键按命名空间组织：`kaifan.<屏幕>.*`、`configuration.*`、`roster.<id>.*` 等。
   - `src/i18n/i18n.test.ts` 要求：`en` 和 `zh` 的键集合完全一致；`en` 里不能有中文；`{{占位符}}` 两边一一对应。
-  - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `set_ui_language_v1`（在 `native_shell.rs`，顺带重建菜单）记进 `crates/yeschoy-platform/src/ui_language.rs`。
+  - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `app_ui_language_set`（在 `native_shell.rs`，顺带重建菜单）记进 `crates/yeschoy-platform/src/ui_language.rs`。
 - **禁止在代码里写中文**：`src/i18n/noInlineChinese.test.ts` 规定，`src/**` 下非测试的 `.ts`/`.tsx` 文件去掉注释后，不能出现中文、CJK 标点（U+3000–303F）或全角字符（U+FF00–FFEF）。
   - 豁免名单只有 4 个文件：`configuration/billing.ts`、`diagnostics/contract.ts`、`i18n/language.ts`、`dev/mockIpc.ts`。
   - 豁免不再需要时，测试同样会失败。

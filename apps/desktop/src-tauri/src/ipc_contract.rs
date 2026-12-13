@@ -9,20 +9,20 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 const GOLDEN: &str = include_str!("../../../../contracts/ipc-commands.golden.json");
-const LIB: &str = include_str!("lib.rs");
+const HANDLER: &str = include_str!("commands/mod.rs");
 
 /// `generate_handler![...]` 里每一项路径的最后一段，也就是前端 invoke 用的名字。
 fn registered() -> Vec<String> {
     const OPEN: &str = "generate_handler![";
-    let start = LIB
+    let start = HANDLER
         .find(OPEN)
-        .expect("generate_handler! not found in lib.rs")
+        .expect("generate_handler! not found in commands/mod.rs")
         + OPEN.len();
     let end = start
-        + LIB[start..]
+        + HANDLER[start..]
             .find(']')
             .expect("generate_handler! is not closed");
-    LIB[start..end]
+    HANDLER[start..end]
         .lines()
         .map(|line| line.split("//").next().unwrap_or_default())
         .flat_map(|line| line.split(','))

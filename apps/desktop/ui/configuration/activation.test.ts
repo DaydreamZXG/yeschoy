@@ -23,7 +23,7 @@ const report = (stage: string) => {
   }) => void;
   const { requestId } = (
     native.mock.calls.find(
-      ([command]) => command === "configure_desktop_tool_v2",
+      ([command]) => command === "activation_configure",
     )![1] as { request: { requestId: string } }
   ).request;
   hear({
@@ -244,9 +244,9 @@ describe("desktop tool activation boundary", () => {
       billingGroup: "国模特价分组",
     });
     expect(result.status).toBe("ready");
-    expect(native).toHaveBeenCalledWith("configure_desktop_tool_v2", {
+    expect(native).toHaveBeenCalledWith("activation_configure", {
       request: {
-        requestId: expect.stringMatching(/^activate-/),
+        requestId: expect.stringMatching(/^activation-configure-/),
         lineId: "global_accelerated",
         toolId: "codex_desktop",
         modelId: "glm-5.3",
@@ -274,7 +274,7 @@ describe("desktop tool activation boundary", () => {
       restartRunningApp: true,
     });
     expect(result.status).toBe("application_running");
-    expect(native).toHaveBeenCalledWith("configure_desktop_tool_v2", {
+    expect(native).toHaveBeenCalledWith("activation_configure", {
       request: expect.objectContaining({ restartRunningApp: true }),
     });
   });
@@ -282,7 +282,7 @@ describe("desktop tool activation boundary", () => {
   it("recovers the renderer and requests native cancellation after a hard deadline", async () => {
     vi.useFakeTimers();
     native.mockImplementation((command, args) => {
-      if (command === "cancel_tool_activation_v1") {
+      if (command === "activation_cancel") {
         return Promise.resolve({
           requestId: (args as { request: { requestId: string } }).request
             .requestId,
@@ -303,8 +303,8 @@ describe("desktop tool activation boundary", () => {
     );
     await vi.advanceTimersByTimeAsync(ACTIVATION_REQUEST_DEADLINE_MS);
     await assertion;
-    expect(native).toHaveBeenCalledWith("cancel_tool_activation_v1", {
-      request: { requestId: expect.stringMatching(/^activate-/) },
+    expect(native).toHaveBeenCalledWith("activation_cancel", {
+      request: { requestId: expect.stringMatching(/^activation-configure-/) },
     });
   });
 
@@ -312,7 +312,7 @@ describe("desktop tool activation boundary", () => {
     vi.useFakeTimers();
     let finish: (value: unknown) => void = () => undefined;
     native.mockImplementation((command, args) => {
-      if (command === "cancel_tool_activation_v1")
+      if (command === "activation_cancel")
         return Promise.resolve({
           requestId: (args as { request: { requestId: string } }).request
             .requestId,
@@ -338,7 +338,7 @@ describe("desktop tool activation boundary", () => {
     await vi.advanceTimersByTimeAsync(ACTIVATION_REQUEST_DEADLINE_MS * 5);
     expect(settled).not.toHaveBeenCalled();
     expect(native).not.toHaveBeenCalledWith(
-      "cancel_tool_activation_v1",
+      "activation_cancel",
       expect.anything(),
     );
 
@@ -355,7 +355,7 @@ describe("desktop tool activation boundary", () => {
   it("still gives up when a later step hangs: only the time left before the untimed step remains", async () => {
     vi.useFakeTimers();
     native.mockImplementation((command, args) => {
-      if (command === "cancel_tool_activation_v1")
+      if (command === "activation_cancel")
         return Promise.resolve({
           requestId: (args as { request: { requestId: string } }).request
             .requestId,
@@ -385,7 +385,7 @@ describe("desktop tool activation boundary", () => {
   it("keeps the deadline while a desktop app is being opened: nobody is picking a folder there", async () => {
     vi.useFakeTimers();
     native.mockImplementation((command, args) => {
-      if (command === "cancel_tool_activation_v1")
+      if (command === "activation_cancel")
         return Promise.resolve({
           requestId: (args as { request: { requestId: string } }).request
             .requestId,
@@ -407,8 +407,8 @@ describe("desktop tool activation boundary", () => {
     report("opening_application");
     await vi.advanceTimersByTimeAsync(ACTIVATION_REQUEST_DEADLINE_MS - 1000);
     await assertion;
-    expect(native).toHaveBeenCalledWith("cancel_tool_activation_v1", {
-      request: { requestId: expect.stringMatching(/^activate-/) },
+    expect(native).toHaveBeenCalledWith("activation_cancel", {
+      request: { requestId: expect.stringMatching(/^activation-configure-/) },
     });
   });
 
@@ -435,8 +435,10 @@ describe("desktop tool activation boundary", () => {
       "cursorpp",
       "zcode",
     ]);
-    expect(native).toHaveBeenCalledWith("scan_activation_targets_v1", {
-      request: { requestId: expect.stringMatching(/^target-scan-/) },
+    expect(native).toHaveBeenCalledWith("activation_targets_scan", {
+      request: {
+        requestId: expect.stringMatching(/^activation-targets-scan-/),
+      },
     });
   });
 
@@ -527,7 +529,7 @@ describe("desktop tool activation boundary", () => {
     await expect(cancelDesktopToolActivation("activate-safe")).resolves.toBe(
       "cancel_requested",
     );
-    expect(native).toHaveBeenCalledWith("cancel_tool_activation_v1", {
+    expect(native).toHaveBeenCalledWith("activation_cancel", {
       request: { requestId: "activate-safe" },
     });
     await expect(cancelDesktopToolActivation("bad\nrequest")).rejects.toThrow(

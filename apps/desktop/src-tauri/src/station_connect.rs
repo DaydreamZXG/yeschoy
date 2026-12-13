@@ -5,13 +5,12 @@
 
 use reqwest::Url;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Listener, Manager, Runtime};
-use tauri_plugin_deep_link::DeepLinkExt;
 
 use crate::account_v2::{
     account_project_line_after_connect, install_station_connect_session,
     line_id_for_station_connect_origin, station_connect_projection_failure_reason, AccountV2State,
 };
+use crate::events::{self, EventSink};
 use crate::origin_rules::connect_origin_is_acceptable;
 use crate::platform::open_system_browser;
 use crate::station_connect_exchange::{exchange_connect_code, station_connect_exchange_enabled};
@@ -105,15 +104,19 @@ pub(crate) fn handle_connect_url(raw: &str) -> StationConnectHandleOutcome {
     }
 }
 
-fn deliver_connect_urls<R: Runtime, S: AsRef<str>>(app: &AppHandle<R>, urls: &[S]) {
+/// 把收到的 `yeschoy://connect` 网址逐个处理。已信任的站点交给 `exchange` 去兑换
+/// 连接码（应用壳在后台任务里跑 [`run_station_connect_exchange`]）；第一次见到的
+/// 站点先暂存、发事件问用户。
+pub(crate) fn deliver_connect_urls<S: AsRef<str>>(
+    events: &dyn EventSink,
+    urls: &[S],
+    exchange: &dyn Fn(StationConnectRequest),
+) {
     for url in urls {
         match handle_connect_url(url.as_ref()) {
             StationConnectHandleOutcome::Accepted(request) => {
                 if crate::station_trust::is_trusted(&request.origin) {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        run_station_connect_exchange(&app, request).await;
-                    });
+                    exchange(request);
                 } else {
                     // 第一次见到的站点：先问用户，不静默兑换连接码。
                     log::info!(
@@ -123,7 +126,7 @@ fn deliver_connect_urls<R: Runtime, S: AsRef<str>>(app: &AppHandle<R>, urls: &[S
                     let origin = request.origin.clone();
                     crate::station_trust::hold(request);
                     emit_station_connect_progress(
-                        app,
+                        events,
                         StationConnectProgressEvent {
                             phase: "confirm_required",
                             origin: Some(origin),
@@ -138,7 +141,7 @@ fn deliver_connect_urls<R: Runtime, S: AsRef<str>>(app: &AppHandle<R>, urls: &[S
             StationConnectHandleOutcome::Rejected(error) => {
                 log::warn!("station_connect stage=delivery_rejected error={error:?}");
                 emit_station_connect_progress(
-                    app,
+                    events,
                     StationConnectProgressEvent {
                         phase: "rejected",
                         origin: None,
@@ -152,12 +155,12 @@ fn deliver_connect_urls<R: Runtime, S: AsRef<str>>(app: &AppHandle<R>, urls: &[S
     }
 }
 
-pub(crate) fn emit_station_connect_progress<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn emit_station_connect_progress(
+    events: &dyn EventSink,
     event: StationConnectProgressEvent,
 ) {
-    if let Err(error) = app.emit(STATION_CONNECT_PROGRESS_EVENT, event) {
-        log::warn!("station_connect stage=emit_progress_failed error={error}");
+    if events::emit(events, STATION_CONNECT_PROGRESS_EVENT, &event).is_err() {
+        log::warn!("station_connect stage=emit_progress_failed");
     }
 }
 
@@ -189,13 +192,14 @@ fn install_failure_reason_is_recoverable(reason: &str) -> bool {
     reason != "connect_auth_contract"
 }
 
-async fn run_station_connect_exchange<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) async fn run_station_connect_exchange(
+    events: &dyn EventSink,
+    state: &AccountV2State,
     request: StationConnectRequest,
 ) {
     let origin = request.origin.clone();
     emit_station_connect_progress(
-        app,
+        events,
         StationConnectProgressEvent {
             phase: "connecting",
             origin: Some(origin.clone()),
@@ -210,7 +214,7 @@ async fn run_station_connect_exchange<R: Runtime>(
             request.origin
         );
         emit_station_connect_progress(
-            app,
+            events,
             StationConnectProgressEvent {
                 phase: "failed",
                 origin: Some(origin),
@@ -225,21 +229,20 @@ async fn run_station_connect_exchange<R: Runtime>(
         "station_connect stage=exchange_started origin={}",
         request.origin
     );
-    let state = app.state::<AccountV2State>();
     match exchange_connect_code(&request.origin, &request.code).await {
         Ok(bundle) => {
             let line_id = line_id_for_station_connect_origin(&request.origin);
-            match install_station_connect_session(&state, &line_id, bundle) {
+            match install_station_connect_session(state, &line_id, bundle) {
                 Ok(()) => {
                     log::info!(
                         "station_connect stage=exchange_installed origin={} line_id={}",
                         request.origin,
                         line_id
                     );
-                    match account_project_line_after_connect(&state, &line_id).await {
+                    match account_project_line_after_connect(state, &line_id).await {
                         Ok(projection) if projection.is_signed_in() => {
                             emit_station_connect_progress(
-                                app,
+                                events,
                                 StationConnectProgressEvent {
                                     phase: "signed_in",
                                     origin: Some(origin),
@@ -256,7 +259,7 @@ async fn run_station_connect_exchange<R: Runtime>(
                                 projection.reason_code()
                             );
                             emit_station_connect_progress(
-                                app,
+                                events,
                                 StationConnectProgressEvent {
                                     phase: "failed",
                                     origin: Some(origin),
@@ -275,7 +278,7 @@ async fn run_station_connect_exchange<R: Runtime>(
                                 reason_code
                             );
                             emit_station_connect_progress(
-                                app,
+                                events,
                                 StationConnectProgressEvent {
                                     phase: "failed",
                                     origin: Some(origin),
@@ -294,7 +297,7 @@ async fn run_station_connect_exchange<R: Runtime>(
                         reason
                     );
                     emit_station_connect_progress(
-                        app,
+                        events,
                         StationConnectProgressEvent {
                             phase: "failed",
                             origin: Some(origin),
@@ -313,7 +316,7 @@ async fn run_station_connect_exchange<R: Runtime>(
                 error.reason_code()
             );
             emit_station_connect_progress(
-                app,
+                events,
                 StationConnectProgressEvent {
                     phase: "failed",
                     origin: Some(origin),
@@ -326,56 +329,26 @@ async fn run_station_connect_exchange<R: Runtime>(
     }
 }
 
-/// Wire `tauri-plugin-deep-link` and drain any URLs already captured at startup.
-pub(crate) fn wire_station_connect_deep_link<R: Runtime>(
-    app: &AppHandle<R>,
-) -> Result<(), tauri_plugin_deep_link::Error> {
-    // 界面就绪后会发这个事件：把冷启动时暂存、还没问过用户的站点重发一遍。
-    let app_for_sync = app.clone();
-    app.listen("yeschoy://station-trust-sync", move |_| {
-        for origin in crate::station_trust::pending_origins() {
-            emit_station_connect_progress(
-                &app_for_sync,
-                StationConnectProgressEvent {
-                    phase: "confirm_required",
-                    origin: Some(origin),
-                    line_id: None,
-                    reason_code: None,
-                    recoverable: true,
-                },
-            );
-        }
-    });
-    let app_for_events = app.clone();
-    app.deep_link().on_open_url(move |event| {
-        let urls = event
-            .urls()
-            .into_iter()
-            .map(|url| url.to_string())
-            .collect::<Vec<_>>();
-        deliver_connect_urls(&app_for_events, &urls);
-    });
-
-    if let Some(urls) = app.deep_link().get_current()? {
-        let urls = urls
-            .into_iter()
-            .map(|url| url.to_string())
-            .collect::<Vec<_>>();
-        deliver_connect_urls(app, &urls);
+/// 界面就绪后会要一次：把冷启动时暂存、还没问过用户的站点重发一遍。
+pub(crate) fn resend_pending_confirmations(events: &dyn EventSink) {
+    for origin in crate::station_trust::pending_origins() {
+        emit_station_connect_progress(
+            events,
+            StationConnectProgressEvent {
+                phase: "confirm_required",
+                origin: Some(origin),
+                line_id: None,
+                reason_code: None,
+                recoverable: true,
+            },
+        );
     }
-
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if let Err(error) = app.deep_link().register_all() {
-        log::warn!("station_connect stage=register_all_failed error={error}");
-    }
-
-    Ok(())
 }
 
 /// 用户在确认框里的选择：`accept=true` 记住该站点并继续兑换连接码。
-#[tauri::command]
-pub async fn station_connect_confirm_origin_v1(
-    app: AppHandle,
+pub(crate) async fn station_origin_confirm(
+    events: &dyn EventSink,
+    state: &AccountV2State,
     origin: String,
     accept: bool,
 ) -> Result<(), String> {
@@ -384,7 +357,7 @@ pub async fn station_connect_confirm_origin_v1(
     let pending = crate::station_trust::take(&canonical);
     if !accept {
         emit_station_connect_progress(
-            &app,
+            events,
             StationConnectProgressEvent {
                 phase: "failed",
                 origin: Some(canonical),
@@ -398,7 +371,7 @@ pub async fn station_connect_confirm_origin_v1(
     crate::station_trust::trust(&canonical).map_err(str::to_owned)?;
     match pending {
         Some(request) => {
-            run_station_connect_exchange(&app, request).await;
+            run_station_connect_exchange(events, state, request).await;
             Ok(())
         }
         None => Err("connect_code_expired".to_owned()),
@@ -406,13 +379,11 @@ pub async fn station_connect_confirm_origin_v1(
 }
 
 /// 记住一个用户亲手输入并确认过的站点（首页「输入站点地址」入口）。
-#[tauri::command]
-pub fn station_trust_origin_v1(origin: String) -> Result<String, String> {
+pub(crate) fn station_origin_trust(origin: String) -> Result<String, String> {
     crate::station_trust::trust(&origin).map_err(str::to_owned)
 }
 
-#[tauri::command]
-pub fn station_connect_open_connect_page_v1(origin: String) -> Result<(), String> {
+pub(crate) fn station_connect_page_open(origin: String) -> Result<(), String> {
     let canonical = connect_origin_is_acceptable(&origin)
         .ok_or_else(|| "connect_origin_not_acceptable".to_string())?;
     if !crate::station_trust::is_trusted(&canonical) {

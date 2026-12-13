@@ -35,10 +35,10 @@ export async function openConnection(
 ): Promise<OpenResult> {
   if (!(OPENABLE_TOOLS as readonly string[]).includes(toolId))
     throw Error("invalid_open_target");
-  const requestId = nextRequestId("open");
+  const requestId = nextRequestId("connection-open");
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const raw = await Promise.race([
-    invoke<unknown>("open_tool_connection_v1", {
+    invoke<unknown>("connection_open", {
       request: { requestId, toolId },
     }),
     new Promise<never>((_resolve, reject) => {

@@ -82,10 +82,9 @@ pub(crate) fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
 
 /// 渲染层启动时和换语言时各调一次。只认得已经完整翻译的两种；别的值反序列化不过，保持现状。
 /// 命令放在这里而不是 `ui_language`：换了语言要顺带重建菜单，`ui_language` 只管记住值。
-#[tauri::command]
-pub(crate) fn set_ui_language_v1(app: AppHandle, language: Language) -> bool {
+pub(crate) fn app_ui_language_set<R: Runtime>(app: &AppHandle<R>, language: Language) -> bool {
     ui_language::set(language);
-    refresh_menu(&app);
+    refresh_menu(app);
     true
 }
 

@@ -30,7 +30,7 @@ function validRemoteCatalog(overrides: Partial<unknown> = {}) {
   };
 }
 
-/** The native reply shape of `refresh_model_catalog_v1`. */
+/** The native reply shape of `catalog_refresh`. */
 function nativeReply(over: Record<string, unknown> = {}) {
   return {
     requestId: "catalog-test",
@@ -127,7 +127,7 @@ describe("refreshModelCatalog adopts what the native side adopted", () => {
       modelCount: 1,
     });
     expect(native).toHaveBeenCalledWith(
-      "refresh_model_catalog_v1",
+      "catalog_refresh",
       expect.objectContaining({ requestId: expect.any(String) }),
     );
     expect(

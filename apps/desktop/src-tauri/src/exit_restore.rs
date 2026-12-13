@@ -210,6 +210,10 @@ mod tests {
         assert!(updater.contains("drain_desktop_runtimes(app).await"));
         assert!(!updater.contains("begin_user_shutdown"));
         assert!(lib.contains("begin_user_shutdown(window.app_handle().clone(), true)"));
+        let quit_command = include_str!("commands/app.rs");
+        assert!(
+            quit_command.contains("begin_user_shutdown(app, restore_settings.unwrap_or(false))")
+        );
         let lifecycle = include_str!("tool_adapters/desktop_lifecycle.rs");
         let normal = function_body(lifecycle, "pub(crate) async fn quit_for_exit_restore");
         assert!(!normal.contains("blocking_force_quit("));
@@ -224,6 +228,7 @@ mod tests {
         for (name, compiled) in [
             ("exit_restore.rs", include_str!("exit_restore.rs")),
             ("lib.rs", include_str!("lib.rs")),
+            ("commands/app.rs", include_str!("commands/app.rs")),
             ("tool_activation.rs", include_str!("tool_activation.rs")),
             (
                 "tool_activation/configure.rs",

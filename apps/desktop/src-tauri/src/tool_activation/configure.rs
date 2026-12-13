@@ -1,4 +1,4 @@
-//! 接入一个应用：`configure_desktop_tool_v2` 的事务本体。
+//! 接入一个应用：`activation_configure` 的事务本体。
 //!
 //! `attempt` 从上往下读就是接入的顺序，每一段是一个具名函数：
 //!
@@ -96,8 +96,8 @@ fn log_stage(request: &ToolActivationRequest, started: std::time::Instant, name:
 
 /// 每一步都要用的东西：请求、取消信号、进度事件和排障时间线。
 struct Context<'a> {
-    /// 发进度事件用。生产里一定有；测试没有 Tauri 窗口、造不出这个类型，传 `None`。
-    app: Option<&'a tauri::AppHandle>,
+    /// 发进度事件用。生产里一定有；测试不看进度，传 `None`。
+    events: Option<&'a dyn EventSink>,
     request: &'a ToolActivationRequest,
     tool: ToolId,
     account: &'a AccountV2State,
@@ -112,21 +112,21 @@ struct Context<'a> {
 
 impl<'a> Context<'a> {
     fn enter(
-        app: &'a tauri::AppHandle,
+        events: &'a dyn EventSink,
         request: &'a ToolActivationRequest,
         tool: ToolId,
         cancellation: &'a ActivationCancellation,
         account: &'a AccountV2State,
         runtimes: Runtimes<'a>,
     ) -> Step<Self> {
-        emit_activation_progress(app, request, "queued", 0);
+        emit_activation_progress(events, request, "queued", 0);
         let started = std::time::Instant::now();
         log_stage(request, started, "enter");
         let permit = shutdown_coordinator::global()
             .admit_operation()
             .map_err(|_| failed(cancel_reason(cancellation)))?;
         Ok(Self {
-            app: Some(app),
+            events: Some(events),
             request,
             tool,
             account,
@@ -170,8 +170,8 @@ impl<'a> Context<'a> {
     }
 
     fn progress(&self, stage: &'static str, completed_steps: u8) {
-        if let Some(app) = self.app {
-            emit_activation_progress(app, self.request, stage, completed_steps);
+        if let Some(events) = self.events {
+            emit_activation_progress(events, self.request, stage, completed_steps);
         }
     }
 
@@ -190,7 +190,7 @@ impl<'a> Context<'a> {
 }
 
 pub(super) async fn run(
-    app: &tauri::AppHandle,
+    events: &dyn EventSink,
     request: &ToolActivationRequest,
     tool: ToolId,
     cancellation: &ActivationCancellation,
@@ -198,7 +198,7 @@ pub(super) async fn run(
     installations: &AppInstallationState,
     runtimes: Runtimes<'_>,
 ) -> ToolActivationProjection {
-    let outcome = match Context::enter(app, request, tool, cancellation, account, runtimes) {
+    let outcome = match Context::enter(events, request, tool, cancellation, account, runtimes) {
         Ok(ctx) => attempt(&ctx, installations).await,
         Err(refused) => Err(refused),
     };
@@ -820,7 +820,7 @@ async fn take_over_existing(
 ) -> Step<()> {
     use crate::claude_login_takeover::{Failure, Outcome};
     // 同意已经拿到了（`displace_claude_login`），这里才真的动钥匙串 —— 系统
-    // 会弹一次授权框。挪走而不是删掉，`manage_tool_connections_v1` 的 restore
+    // 会弹一次授权框。挪走而不是删掉，`connection_manage` 的 restore
     // 分支会把它搬回去；在那之前若接入失败或被取消，回滚时就得搬回去
     // （`restore_displaced_login`），所以记住这次到底有没有挪。
     if ctx.tool == ToolId::ClaudeCode && ctx.request.displace_claude_login {
@@ -1350,7 +1350,7 @@ async fn start_local_adapter(
 /// 抽成函数是因为它曾经被写死在 `if desktop_lifecycle::requires_reload(..)`
 /// 里面：那个条件只对 `claude_desktop` / `codex_desktop` 为真，里面再判
 /// `claude_code` 是两个互斥条件相与 —— 整段代码一次都没执行过，而当时的测试
-/// 直接 mock 了 `configure_desktop_tool_v2` 的返回，走的是界面契约，根本没到
+/// 直接 mock 了 `activation_configure` 的返回，走的是界面契约，根本没到
 /// 这里。判定独立出来才有东西可测。
 ///
 /// `present` 是惰性的：探测要 shell 出去查钥匙串，只有 claude_code 且尚未
@@ -1623,7 +1623,7 @@ mod tests {
 
         fn context<'a>(&'a self, request: &'a ToolActivationRequest) -> Context<'a> {
             Context {
-                app: None,
+                events: None,
                 request,
                 tool: ToolId::Cursorpp,
                 account: &self.account,

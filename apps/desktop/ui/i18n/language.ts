@@ -67,7 +67,7 @@ export function applyHtmlLang(value: Language): void {
  */
 export function announceLanguageToNative(value: Language): void {
   void import("../ipc/invoke")
-    .then(({ invoke }) => invoke("set_ui_language_v1", { language: value }))
+    .then(({ invoke }) => invoke("app_ui_language_set", { language: value }))
     .catch(() => {
       /* 原生侧不在（浏览器预览）或命令不存在（旧版壳）都不是错误。 */
     });

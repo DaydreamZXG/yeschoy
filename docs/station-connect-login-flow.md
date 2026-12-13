@@ -13,21 +13,21 @@ Derived from code and `docs/station-connect-protocol.md` — not a product spec.
 | Step | What happens |
 |------|----------------|
 | Boot | `App` mounts `useAccountSession(accountLineId)` (`src/App.tsx`). Default `accountLineId` is `mainland_optimized`. |
-| Session hook | **`useAccountSession`** (`src/account/useAccountSession.ts`) runs a mount `useEffect` that calls `execute("account_inspect_v2")` unless skipped (see §5 / PR #46 follow-up). |
-| Native inspect | **`account_inspect_v2`** → **`inspect_inner`** (`src-tauri/src/account_v2.rs`): `fetch_bootstrap(line_id)` (HTTPS), then **`refresh_access`**. With no keyring entry, **`load_stored_session`** is empty → **`SessionExpired`** → projection **`signed_out`** (or **`authorization_unavailable`** if bootstrap says device auth off). |
+| Session hook | **`useAccountSession`** (`src/account/useAccountSession.ts`) runs a mount `useEffect` that calls `execute("account_inspect")` unless skipped (see §5 / PR #46 follow-up). |
+| Native inspect | **`account_inspect`** → **`inspect_inner`** (`src-tauri/src/account_v2.rs`): `fetch_bootstrap(line_id)` (HTTPS), then **`refresh_access`**. With no keyring entry, **`load_stored_session`** is empty → **`SessionExpired`** → projection **`signed_out`** (or **`authorization_unavailable`** if bootstrap says device auth off). |
 | UI | **`showStationConnectWelcomeStrip`** (`src/workbench/AppLibraryView.tsx`) is true for `signed_out` / missing status → welcome strip + **`StationConnectOriginForm`**. Parallel: **`scanActivationTargets`** runs for app cards (separate from account). |
 | Official-only | **`isOfficialDistribution()`** (`src/distribution/identity.ts`) hides OSS soft-traffic CTA; form still prefills **`REFERENCE_STATION_ORIGIN`** (`src/distribution/softTraffic.ts` → `https://yeschoy.com`). |
 
-**PR #46:** if **`account_session_snapshot_v2`** reports no keyring session, **skip** `account_inspect_v2` on startup; set **`idleSignedOutProjection`** and `loading: false` immediately. Manual **`refresh()`** still inspects.
+**PR #46:** if **`account_session_read`** reports no keyring session, **skip** `account_inspect` on startup; set **`idleSignedOutProjection`** and `loading: false` immediately. Manual **`refresh()`** still inspects.
 
-**Stale keyring follow-up:** when a session exists in the keyring, startup still runs **`account_inspect_v2`** once in the background (`silent` + `startup` options in **`useAccountSession`**): `loading` stays false so「我的应用」welcome + **`StationConnectOriginForm`** stay clean; no **`stationConnectPage.accountChecking`** hint on the origin form. Startup inspect does **not** use the bounded retry schedule (manual **`refresh()`** still retries transient failures). Native requests remain capped at **`REQUEST_TIMEOUT`** (20s) per attempt in **`account_v2.rs`**.
+**Stale keyring follow-up:** when a session exists in the keyring, startup still runs **`account_inspect`** once in the background (`silent` + `startup` options in **`useAccountSession`**): `loading` stays false so「我的应用」welcome + **`StationConnectOriginForm`** stay clean; no **`stationConnectPage.accountChecking`** hint on the origin form. Startup inspect does **not** use the bounded retry schedule (manual **`refresh()`** still retries transient failures). Native requests remain capped at **`REQUEST_TIMEOUT`** (20s) per attempt in **`account_v2.rs`**.
 
 ## 2) User enters station origin on「我的应用」
 
 | Step | Code |
 |------|------|
 | Form | **`StationConnectOriginForm`** (`src/workbench/StationConnectOriginForm.tsx`): validates with **`canonicalStationHttpsOrigin`** (`connect/stationConnectPage.ts`). |
-| Open browser | **`openStationConnectPage`** → IPC **`station_connect_open_connect_page_v1`** opens `{origin}/desktop/connect?auto=1`. Page **`connect/entry.ts`** auto-issues + deep-links when the site session cookie is present; button stays for sign-in / retry. |
+| Open browser | **`openStationConnectPage`** → IPC **`station_connect_page_open`** opens `{origin}/desktop/connect?auto=1`. Page **`connect/entry.ts`** auto-issues + deep-links when the site session cookie is present; button stays for sign-in / retry. |
 | Line switch | **`onLineChange(lineIdForStationConnectOrigin(origin))`** → `App` updates **`accountLineId`** (synthetic id `station_connect:https://…` or catalog line for canonical origins — see **`line_id_for_station_connect_origin`** in Rust). |
 
 Draft origin is stored in `localStorage` key **`yeschoy.stationConnectOriginDraft`**.
@@ -48,8 +48,8 @@ Draft origin is stored in `localStorage` key **`yeschoy.stationConnectOriginDraf
 
 | Entry | Flow |
 |-------|------|
-| Account page | **`AccountView`**: primary **`beginAuthorization()`** → **`account_begin_authorization_v2`** (`account_v2.rs`): bootstrap, `POST` device authorization, stores **`runtime.pending`**, opens browser to `https://yeschoy.com/desktop-authorize?…`. |
-| Poll | **`useAccountSession`** polls **`account_poll_authorization_v2`** while `projection.status === "authorization_pending"`. |
+| Account page | **`AccountView`**: primary **`beginAuthorization()`** → **`account_authorization_begin`** (`account_v2.rs`): bootstrap, `POST` device authorization, stores **`runtime.pending`**, opens browser to `https://yeschoy.com/desktop-authorize?…`. |
+| Poll | **`useAccountSession`** polls **`account_authorization_poll`** while `projection.status === "authorization_pending"`. |
 | Loopback OAuth | Optional **`beginStationConnectLoopbackOauth`** (`src/account/stationConnectLoopback.ts`) when capabilities allow — alternate browser login for station lines. |
 | Catalog lines | `mainland_optimized` / `global_accelerated` use connectivity catalog origins; third-party stations use station-connect line ids (§2). |
 
@@ -59,7 +59,7 @@ Station connect (§3) and device authorization (§4) are **parallel** ways to ob
 
 | Trigger | Location |
 |---------|----------|
-| **App start** | No keyring session: skip inspect (§1). Keyring session present: one silent `account_inspect_v2` (no startup retries). |
+| **App start** | No keyring session: skip inspect (§1). Keyring session present: one silent `account_inspect` (no startup retries). |
 | **Manual refresh** | `accountSession.refresh()` — library account banner, account page, station-connect failure retry, etc. |
 | **After deep link** | **`useStationConnect`** on `signed_in` progress phase. |
 | **Line change** | `execute` dependency on `lineId` re-runs mount effect. |
@@ -98,7 +98,7 @@ Alternative: Account →「网页登录」→ approve device code in browser (ca
 
 | Item | Status |
 |------|--------|
-| No keyring session ⇒ skip startup `account_inspect` | **`account_session_snapshot_v2`** + **`useAccountSession`** |
+| No keyring session ⇒ skip startup `account_inspect` | **`account_session_read`** + **`useAccountSession`** |
 | Stale keyring ⇒ silent single startup inspect, no welcome checking chrome | **`useAccountSession`** `silent` / `startup` |
 | Form / sign-in not blocked by `loading` | Done |
 | Relay line preference (`localStorage` + stored session line) | **`accountLinePreference.ts`**, **`App.applyAccountLine`** |

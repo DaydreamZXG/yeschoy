@@ -88,7 +88,7 @@ export function useAccountSession(
       latest.current += 1;
       const current = latest.current;
       if (!options?.silent) setLoading(true);
-      if (command === "account_begin_authorization_v2") {
+      if (command === "account_authorization_begin") {
         authorizationLine.current = lineId;
         transientStreak.current = 0;
       }
@@ -97,7 +97,7 @@ export function useAccountSession(
         let transportFailure = false;
         const previous = projectionRef.current;
         const retryDelays =
-          command === "account_inspect_v2" &&
+          command === "account_inspect" &&
           !options?.startup &&
           (!previous || isTransientStatus(previous.status))
             ? INITIAL_INSPECTION_RETRY_DELAYS_MS
@@ -107,7 +107,7 @@ export function useAccountSession(
           try {
             result = await runAccountCommand(
               command,
-              command === "account_poll_authorization_v2"
+              command === "account_authorization_poll"
                 ? authorizationLine.current
                 : lineId,
             );
@@ -177,7 +177,7 @@ export function useAccountSession(
     void (async () => {
       const pending = projectionRef.current?.status === "authorization_pending";
       if (pending) {
-        await execute("account_poll_authorization_v2");
+        await execute("account_authorization_poll");
         return;
       }
       let snapshot: Awaited<ReturnType<typeof readAccountSessionSnapshot>>;
@@ -205,7 +205,7 @@ export function useAccountSession(
       if (cached) setProjection(cached);
       setLoading(false);
       setStationCheck("checking");
-      await execute("account_inspect_v2", { silent: true, startup: true });
+      await execute("account_inspect", { silent: true, startup: true });
       if (!cancelled) {
         setStationCheck((current) =>
           current === "checking" ? "unreachable" : current,
@@ -229,7 +229,7 @@ export function useAccountSession(
       return;
     }
     const timer = window.setTimeout(
-      () => void execute("account_poll_authorization_v2"),
+      () => void execute("account_authorization_poll"),
       Math.max(1, projection.pollAfterSeconds) * 1000,
     );
     return () => window.clearTimeout(timer);
@@ -242,12 +242,12 @@ export function useAccountSession(
     lastError,
     refresh: () => {
       setStationCheck("checking");
-      return execute("account_inspect_v2");
+      return execute("account_inspect");
     },
-    beginAuthorization: () => execute("account_begin_authorization_v2"),
-    openAuthorization: () => execute("account_open_authorization_v2"),
-    cancelAuthorization: () => execute("account_cancel_authorization_v2"),
-    logout: () => execute("account_logout_v2"),
+    beginAuthorization: () => execute("account_authorization_begin"),
+    openAuthorization: () => execute("account_authorization_open"),
+    cancelAuthorization: () => execute("account_authorization_cancel"),
+    logout: () => execute("account_logout"),
     openWallet: async () => {
       try {
         await openAccountWallet(lineId);

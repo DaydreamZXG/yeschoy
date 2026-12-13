@@ -40,9 +40,7 @@ async function openSettingsChoice() {
   await flush();
 }
 function quitCalls() {
-  return native.mock.calls.filter(
-    ([command]) => command === "quit_desktop_assistant",
-  );
+  return native.mock.calls.filter(([command]) => command === "app_quit");
 }
 
 beforeEach(() => {
@@ -53,9 +51,8 @@ beforeEach(() => {
   vi.mocked(useConnections).mockReturnValue(null);
   native.mockReset();
   native.mockImplementation(async (command) => {
-    if (command === "read_desktop_exit_state")
-      return { closeRequested, shutdown };
-    if (command === "quit_desktop_assistant") {
+    if (command === "app_exit_state_read") return { closeRequested, shutdown };
+    if (command === "app_quit") {
       shutdown = { status: "exiting" };
       return shutdown;
     }
@@ -88,13 +85,11 @@ describe("global desktop close choice and cooperative exit", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("手头有活记得先存");
     fireEvent.click(screen.getByRole("button", { name: "恢复原设置并退出" }));
     await flush();
-    expect(native).toHaveBeenCalledWith("quit_desktop_assistant", {
+    expect(native).toHaveBeenCalledWith("app_quit", {
       restoreSettings: true,
     });
     expect(
-      native.mock.calls.some(
-        ([command]) => command === "manage_tool_connections_v1",
-      ),
+      native.mock.calls.some(([command]) => command === "connection_manage"),
     ).toBe(false);
   });
   it("offers no preserve exit until restoration has failed", async () => {
@@ -202,7 +197,7 @@ describe("global desktop close choice and cooperative exit", () => {
     await openSettingsChoice();
     fireEvent.click(screen.getByRole("button", { name: "后台运行" }));
     await flush();
-    expect(native).toHaveBeenCalledWith("background_desktop_assistant");
+    expect(native).toHaveBeenCalledWith("app_background");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(quitCalls()).toHaveLength(0);
   });
@@ -211,8 +206,8 @@ describe("global desktop close choice and cooperative exit", () => {
     await openSettingsChoice();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(native).toHaveBeenCalledWith("dismiss_desktop_exit_prompt");
-    expect(native).not.toHaveBeenCalledWith("background_desktop_assistant");
+    expect(native).toHaveBeenCalledWith("app_exit_prompt_dismiss");
+    expect(native).not.toHaveBeenCalledWith("app_background");
     expect(quitCalls()).toHaveLength(0);
   });
 
@@ -248,9 +243,9 @@ describe("global desktop close choice and cooperative exit", () => {
   it("a pending IPC becomes recoverable after 20 seconds without cancelling its promise", async () => {
     let finish: (value: unknown) => void = () => {};
     native.mockImplementation(async (command) => {
-      if (command === "read_desktop_exit_state")
+      if (command === "app_exit_state_read")
         return { closeRequested: false, shutdown: null };
-      if (command === "quit_desktop_assistant")
+      if (command === "app_quit")
         return new Promise((resolve) => {
           finish = resolve;
         });
@@ -281,7 +276,7 @@ describe("global desktop close choice and cooperative exit", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试退出" }));
     await flush();
     expect(quitCalls()).toHaveLength(2);
-    expect(native).not.toHaveBeenCalledWith("background_desktop_assistant");
+    expect(native).not.toHaveBeenCalledWith("app_background");
   });
 
   it("can dismiss progress with Escape without undoing the confirmed exit", async () => {

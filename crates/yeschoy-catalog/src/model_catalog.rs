@@ -323,7 +323,7 @@ impl CatalogProjection {
     }
 }
 
-/// `refresh_model_catalog_v1` 的拉取和校验。命令本身在 `lib.rs`：换上新目录之后还要改写
+/// `catalog_refresh` 的拉取和校验。命令本身在 `lib.rs`：换上新目录之后还要改写
 /// 已接好的应用，那是上层 `connection_recovery` 的事，目录这一层不认识它。
 pub async fn refresh(request_id: String) -> Result<CatalogProjection, String> {
     if request_id.is_empty()

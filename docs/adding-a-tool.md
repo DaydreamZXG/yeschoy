@@ -54,7 +54,7 @@ OpenCode 和 Codex CLI 都已支持：`tool_adapters/opencode.rs`；Codex CLI �
   - `desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS` 里加一项（名字和 bundle id 从注册表取，这里只决定参不参加检测、排第几）。
   - `desktop_app_discovery.rs` 和 `desktop_app_discovery_core.rs` 里按 slug 补各平台的认法：macOS 的 `.app` 名、Windows 的 exe 名和包名、Linux 的文件名（ZCode 在 `desktop_app_discovery.rs` 里就有十来处）。
   - `manual_locations.rs` 里 Windows 文件选择框的 exe 过滤名（漏了退成 `*.exe`，不报错）。
-  - 命令行应用不用改这些：它们按注册表里的 `executable` 名走 `tool_discovery::discover_candidates`。`tool_discovery_core.rs` 的 `TOOL_SPECS` 只给界面不调用的 `scan_tools_read_only` 用，也不用补。
+  - 命令行应用不用改这些：它们按注册表里的 `executable` 名走 `tool_discovery::discover_candidates`。`tool_discovery_core.rs` 的 `TOOL_SPECS` 只给界面不调用的 `discovery_tools_scan` 用，也不用补。
 - `app_installation/catalog.rs`：安装引导链接（YesChoy 不负责安装的应用不用改，例如 Cursor++）。
 - 需要本地转发时：新增转发模块（用 `local_bridge/` 的骨架和 `pipeline.rs`），或复用 `opencode_bridge` 的路由；在 `lib.rs` 里加 `resume_if_configured`（读登录 shell 环境变量的放进等 `shell_environment::initialize()` 的那一组）和 `register_runtime_stops` 里的停止注册。新增的顶层模块要在 `scripts/ci/check_module_boundaries.py` 的 `LAYERS` 里登记，不登记的话 `run-rust-tests.py` 一开头就失败。改转发前先跑 `cargo test --lib local_bridge`：`local_bridge/tests.rs` 是三座桥一致性的契约测试。
 - 适配器读环境变量时（例如设置目录被挪走的那种）：把变量名导出成适配器里的常量，加进 `shell_environment.rs` 的 `WANTED` 和 `CLEARED_BEFORE_PROBE`，并照 `the_probe_asks_for_the_variable_that_relocates_opencode_settings` 补一条测试，没有这条测试，漏加变量不会有任何提示。往返守卫那边的 `recovery_env_overrides`（`connection_recovery.rs` 的测试模块）也要列上这个变量，否则在设了它的开发机上，守卫会写到真目录里。

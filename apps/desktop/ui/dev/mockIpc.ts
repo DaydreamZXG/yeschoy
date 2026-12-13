@@ -409,21 +409,21 @@ function targets(requestId: string) {
 let keyLine: string | null = null;
 
 const handlers: Record<string, (a: Args) => unknown> = {
-  account_session_snapshot_v2: () => ({
+  account_session_read: () => ({
     hasStoredSession: scenario !== "signed_out",
     storedLineId:
       keyLine ?? (scenario === "signed_out" ? null : "mainland_optimized"),
   }),
-  account_inspect_v2: (a) => account(rid(a), scenario),
-  account_connect_with_key_v1: (a) => {
+  account_inspect: (a) => account(rid(a), scenario),
+  account_key_connect: (a) => {
     // 连上之后就一直是连着的，这样能演到「连上 → 回首页」。
     scenario = "signed_in";
     keyLine = `station_key:${(a as { request: { origin: string } }).request.origin}`;
     return account(rid(a), "signed_in");
   },
-  station_connect_open_connect_page_v1: () => null,
+  station_connect_page_open: () => null,
   // 和 provider_presets.rs 那张表同样的形状；拿密钥的网页用占位地址。
-  provider_presets_v1: () => [
+  provider_presets_read: () => [
     {
       id: "zhipu_coding",
       openaiPath: "/api/coding/paas/v4",
@@ -604,17 +604,17 @@ const handlers: Record<string, (a: Args) => unknown> = {
       common: true,
     },
   ],
-  provider_open_key_page_v1: () => null,
-  open_feedback_v1: () => null,
-  purge_all_data_v1: () => null,
-  account_poll_authorization_v2: (a) => account(rid(a), scenario),
-  account_open_authorization_v2: (a) => account(rid(a), scenario),
-  account_begin_authorization_v2: (a) => account(rid(a), "signed_out"),
-  account_cancel_authorization_v2: (a) => account(rid(a), "signed_out"),
-  account_logout_v2: (a) => account(rid(a), "signed_out"),
-  account_open_wallet_v2: () => null,
+  provider_key_page_open: () => null,
+  feedback_open: () => null,
+  app_data_purge: () => null,
+  account_authorization_poll: (a) => account(rid(a), scenario),
+  account_authorization_open: (a) => account(rid(a), scenario),
+  account_authorization_begin: (a) => account(rid(a), "signed_out"),
+  account_authorization_cancel: (a) => account(rid(a), "signed_out"),
+  account_logout: (a) => account(rid(a), "signed_out"),
+  account_wallet_open: () => null,
   // 演示用公告：`?s=no_notices` 时退回「服务端还没宣告」。
-  account_announcements_read_v2: () =>
+  account_announcements_read: () =>
     scenario === "no_notices"
       ? { available: false }
       : {
@@ -642,8 +642,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
             },
           ],
         },
-  account_announcement_action_v2: () => null,
-  manage_tool_connections_v1: (a) => {
+  account_announcement_follow: () => null,
+  connection_manage: (a) => {
     const request = (a as { request?: { operation?: string; toolId?: string } })
       .request;
     return connections(
@@ -651,9 +651,9 @@ const handlers: Record<string, (a: Args) => unknown> = {
       request?.operation === "restore" ? (request.toolId ?? "") : "",
     );
   },
-  station_trust_origin_v1: (a) => (a as { origin: string }).origin,
-  station_connect_confirm_origin_v1: () => null,
-  station_probe_v1: async (a) => {
+  station_origin_trust: (a) => (a as { origin: string }).origin,
+  station_origin_confirm: () => null,
+  station_probe: async (a) => {
     const r = (a as { request: { origin: string; token?: string } }).request;
     const origin = r.origin.startsWith("http")
       ? r.origin
@@ -697,7 +697,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
         : [],
     };
   },
-  open_tool_connection_v1: (a) => {
+  connection_open: (a) => {
     const r = (a as { request: { requestId: string; toolId: string } }).request;
     return {
       schemaVersion: 2,
@@ -707,33 +707,33 @@ const handlers: Record<string, (a: Args) => unknown> = {
       reasonCode: "opened",
     };
   },
-  scan_activation_targets_v1: (a) => targets(rid(a)),
-  manual_location_pick: (a) => ({ requestId: rid(a), outcome: "cancelled" }),
-  manual_location_clear: (a) => ({ requestId: rid(a), outcome: "cleared" }),
-  configure_desktop_tool_v2: (a) => activationResult(a),
-  manage_app_installation_v2: (a) => installation(a),
-  read_desktop_exit_state: () => ({ closeRequested: false, shutdown: null }),
-  dismiss_desktop_exit_prompt: () => null,
-  background_desktop_assistant: () => null,
+  activation_targets_scan: (a) => targets(rid(a)),
+  location_pick: (a) => ({ requestId: rid(a), outcome: "cancelled" }),
+  location_clear: (a) => ({ requestId: rid(a), outcome: "cleared" }),
+  activation_configure: (a) => activationResult(a),
+  install_manage: (a) => installation(a),
+  app_exit_state_read: () => ({ closeRequested: false, shutdown: null }),
+  app_exit_prompt_dismiss: () => null,
+  app_background: () => null,
   // 预览里没有真的退出：停在进度那一屏，选没选「还原」看得出区别。
-  quit_desktop_assistant: (a) => ({
+  app_quit: (a) => ({
     status: (a as { restoreSettings?: boolean }).restoreSettings
       ? "restoring_settings"
       : "exiting",
   }),
-  cancel_tool_activation_v1: (a) => ({
+  activation_cancel: (a) => ({
     requestId: rid(a),
     status: "cancel_requested",
   }),
   // 不演远端目录：界面照常用内置的那份。
-  refresh_model_catalog_v1: (a) => ({
+  catalog_refresh: (a) => ({
     schemaVersion: 1,
     requestId: rid(a),
     status: "bundled",
     reasonCode: "not_newer",
   }),
-  set_ui_language_v1: () => null,
-  manage_desktop_update_v1: (a) => {
+  app_ui_language_set: () => null,
+  update_manage: (a) => {
     // `?s=update_ready` 报有新版本；其余场景查完就是「已经是最新」。
     const asked =
       (a as { request?: { action?: string } }).request?.action === "check";
@@ -757,7 +757,7 @@ const internals = {
   invoke: async (cmd: string, args: Args = {}) => {
     if (cmd.startsWith("plugin:event|")) return 0;
     // `?s=offline` 让每个读取命令都失败，用来看「后端整个够不着」那一屏。
-    if (scenario === "offline" && cmd !== "read_desktop_exit_state") {
+    if (scenario === "offline" && cmd !== "app_exit_state_read") {
       throw new Error("offline");
     }
     const handler = handlers[cmd];

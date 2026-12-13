@@ -141,6 +141,31 @@ class RatchetTest(unittest.TestCase):
         files["contract.rs"] = "fn y() { crate::tool_activation::anything(); }"
         self.assertEqual(list(self.report(files)["violations"]), ["storage -> tool_activation"])
 
+    def test_only_the_app_layer_may_use_tauri(self):
+        modules = sorted(m for members in LAYERS.values() for m in members)
+        files = {"lib.rs": "".join(f"mod {m};\n" for m in modules), **{f"{m}.rs": "" for m in modules}}
+        files["native_shell.rs"] = "use tauri::AppHandle;\n#[tauri::command]\nfn f() {}"
+        files["station_connect.rs"] = "\n".join(
+            [
+                "// tauri::AppHandle in a comment",
+                'const S: &str = "tauri::Emitter";',
+                "#[cfg(test)]",
+                "mod tests { use tauri::Manager; }",
+            ]
+        )
+        self.assertEqual(self.report(files)["framework_outside_app"], {})
+        files["station_connect.rs"] = "fn x() {\n    tauri::async_runtime::spawn(async {});\n}"
+        files["manual_locations.rs"] = "use tauri_plugin_dialog::DialogExt;"
+        report = self.report(files)
+        self.assertEqual(
+            report["framework_outside_app"],
+            {"manual_locations": ["manual_locations.rs:1"], "station_connect": ["station_connect.rs:2"]},
+        )
+        self.assertRegex(
+            "\n".join(problems(report, frozenset(), frozenset())),
+            r"station_connect uses Tauri \(station_connect.rs:2\)",
+        )
+
     def test_intra_layer_cycles_are_named_both_ways(self):
         modules = sorted(m for members in LAYERS.values() for m in members)
         files = {"lib.rs": "".join(f"mod {m};\n" for m in modules), **{f"{m}.rs": "" for m in modules}}

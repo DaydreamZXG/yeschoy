@@ -10,13 +10,13 @@ use std::{
 
 use reqwest::header::CONTENT_TYPE;
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Runtime};
 
 use crate::account_v2::{
     account_project_line_after_connect, fetch_desktop_bootstrap, install_station_connect_session,
     line_id_for_station_connect_origin, loopback_oauth_enabled_for_bootstrap,
     station_connect_origin_from_line_id, station_connect_projection_failure_reason, AccountV2State,
 };
+use crate::events::EventSink;
 use crate::oauth_pkce::{
     CallbackOutcome, DeviceMetadata, PkceFailure, PreparedAuthorization, SensitiveFormRequest,
 };
@@ -48,8 +48,7 @@ pub struct StationConnectLoopbackBeginResult {
     reason_code: String,
 }
 
-#[tauri::command]
-pub async fn station_connect_loopback_capabilities_v1(
+pub(crate) async fn station_loopback_capabilities_read(
     line_id: String,
 ) -> Result<StationConnectLoopbackCapabilities, String> {
     let (available, reason) = loopback_capabilities(&line_id).await;
@@ -59,35 +58,56 @@ pub async fn station_connect_loopback_capabilities_v1(
     })
 }
 
-#[tauri::command]
-pub async fn station_connect_begin_loopback_oauth_v1<R: Runtime>(
-    app: AppHandle<R>,
+/// 浏览器已经打开、等回调的那一段。调用方把它放进后台任务里跑。
+pub(crate) struct LoopbackFlow {
     line_id: String,
-) -> Result<StationConnectLoopbackBeginResult, String> {
+    origin: String,
+}
+
+impl LoopbackFlow {
+    pub(crate) async fn run(
+        self,
+        events: &dyn EventSink,
+        loopback: &StationConnectLoopbackState,
+        account: &AccountV2State,
+    ) {
+        run_loopback_oauth_flow(events, loopback, account, self.line_id, self.origin).await;
+    }
+}
+
+/// 准备回调、打开浏览器。开始了就连同要在后台跑的 [`LoopbackFlow`] 一起返回。
+pub(crate) async fn station_loopback_oauth_begin(
+    loopback_state: &StationConnectLoopbackState,
+    line_id: String,
+) -> Result<(StationConnectLoopbackBeginResult, Option<LoopbackFlow>), String> {
     let (available, reason) = loopback_capabilities(&line_id).await;
     if !available {
-        return Ok(StationConnectLoopbackBeginResult {
-            started: false,
-            reason_code: reason.to_owned(),
-        });
+        return Ok((
+            StationConnectLoopbackBeginResult {
+                started: false,
+                reason_code: reason.to_owned(),
+            },
+            None,
+        ));
     }
     let origin = station_connect_origin_from_line_id(&line_id)
         .and_then(connect_origin_is_acceptable)
         .ok_or_else(|| "connect_origin_not_acceptable".to_owned())?;
-    let loopback_state = app.state::<StationConnectLoopbackState>();
     let prepared = match PreparedAuthorization::prepare_for_loopback_origin(&origin).await {
         Ok(value) => value,
         Err(error) => {
-            return Ok(StationConnectLoopbackBeginResult {
-                started: false,
-                reason_code: pkce_failure_reason_code(error).to_owned(),
-            });
+            return Ok((
+                StationConnectLoopbackBeginResult {
+                    started: false,
+                    reason_code: pkce_failure_reason_code(error).to_owned(),
+                },
+                None,
+            ));
         }
     };
     let browser_url = prepared.browser_url().to_owned();
     {
         let mut active = loopback_state
-            .inner()
             .active
             .lock()
             .map_err(|_| "connect_loopback_unavailable".to_owned())?;
@@ -97,30 +117,29 @@ pub async fn station_connect_begin_loopback_oauth_v1<R: Runtime>(
         *active = Some(ActiveLoopback { prepared });
     }
     if open_system_browser(&browser_url).is_err() {
-        let _ = cancel_active_loopback(loopback_state.inner());
-        return Ok(StationConnectLoopbackBeginResult {
-            started: false,
-            reason_code: "connect_browser_open_failed".to_owned(),
-        });
+        let _ = cancel_active_loopback(loopback_state);
+        return Ok((
+            StationConnectLoopbackBeginResult {
+                started: false,
+                reason_code: "connect_browser_open_failed".to_owned(),
+            },
+            None,
+        ));
     }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        run_loopback_oauth_flow(app, line_id, origin).await;
-    });
-    Ok(StationConnectLoopbackBeginResult {
-        started: true,
-        reason_code: String::new(),
-    })
+    Ok((
+        StationConnectLoopbackBeginResult {
+            started: true,
+            reason_code: String::new(),
+        },
+        Some(LoopbackFlow { line_id, origin }),
+    ))
 }
 
-#[tauri::command]
-pub fn station_connect_cancel_loopback_oauth_v1<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) fn station_loopback_oauth_cancel(
+    state: &StationConnectLoopbackState,
 ) -> Result<(), String> {
-    let state = app.state::<StationConnectLoopbackState>();
-    cancel_active_loopback(state.inner()).map_err(|code| code.to_owned())
+    cancel_active_loopback(state).map_err(|code| code.to_owned())
 }
-
 async fn loopback_capabilities(line_id: &str) -> (bool, &'static str) {
     if station_connect_origin_from_line_id(line_id).is_none() {
         return (false, "connect_loopback_unavailable");
@@ -162,24 +181,29 @@ fn cancel_active_loopback(state: &StationConnectLoopbackState) -> Result<(), &'s
     Ok(())
 }
 
-async fn run_loopback_oauth_flow<R: Runtime>(app: AppHandle<R>, line_id: String, origin: String) {
+async fn run_loopback_oauth_flow(
+    events: &dyn EventSink,
+    loopback: &StationConnectLoopbackState,
+    account: &AccountV2State,
+    line_id: String,
+    origin: String,
+) {
     emit_station_connect_progress(
-        &app,
+        events,
         station_connect_progress_event("connecting", Some(origin.clone()), None, None, false),
     );
     let prepared = {
-        let state = app.state::<StationConnectLoopbackState>();
-        let mut active = match state.inner().active.lock() {
+        let mut active = match loopback.active.lock() {
             Ok(value) => value,
             Err(_) => {
-                emit_failure(&app, &origin, None, "connect_loopback_unavailable", false);
+                emit_failure(events, &origin, None, "connect_loopback_unavailable", false);
                 return;
             }
         };
         match active.take() {
             Some(entry) => entry.prepared,
             None => {
-                emit_failure(&app, &origin, None, "connect_loopback_unavailable", true);
+                emit_failure(events, &origin, None, "connect_loopback_unavailable", true);
                 return;
             }
         }
@@ -189,7 +213,7 @@ async fn run_loopback_oauth_flow<R: Runtime>(app: AppHandle<R>, line_id: String,
     let metadata = match DeviceMetadata::generate(None) {
         Ok(value) => value,
         Err(error) => {
-            emit_failure(&app, &origin, None, pkce_failure_reason_code(error), true);
+            emit_failure(events, &origin, None, pkce_failure_reason_code(error), true);
             return;
         }
     };
@@ -197,31 +221,31 @@ async fn run_loopback_oauth_flow<R: Runtime>(app: AppHandle<R>, line_id: String,
     let authorization_code = loop {
         if Instant::now() >= deadline {
             prepared.cancel();
-            emit_failure(&app, &origin, None, "connect_loopback_expired", true);
+            emit_failure(events, &origin, None, "connect_loopback_expired", true);
             return;
         }
         match prepared.accept_one(CALLBACK_POLL).await {
             Ok(CallbackOutcome::AuthorizationCode(code)) => break code,
             Ok(CallbackOutcome::NoRequest) => continue,
             Ok(CallbackOutcome::AccessDenied) => {
-                emit_failure(&app, &origin, None, "connect_oauth_denied", true);
+                emit_failure(events, &origin, None, "connect_oauth_denied", true);
                 return;
             }
             Ok(CallbackOutcome::Cancelled) => {
-                emit_failure(&app, &origin, None, "connect_loopback_cancelled", true);
+                emit_failure(events, &origin, None, "connect_loopback_cancelled", true);
                 return;
             }
             Ok(CallbackOutcome::Expired) => {
-                emit_failure(&app, &origin, None, "connect_loopback_expired", true);
+                emit_failure(events, &origin, None, "connect_loopback_expired", true);
                 return;
             }
             Ok(CallbackOutcome::AlreadyHandled) => {
-                emit_failure(&app, &origin, None, "connect_loopback_busy", true);
+                emit_failure(events, &origin, None, "connect_loopback_busy", true);
                 return;
             }
             Ok(CallbackOutcome::Rejected(_)) => continue,
             Err(error) => {
-                emit_failure(&app, &origin, None, pkce_failure_reason_code(error), true);
+                emit_failure(events, &origin, None, pkce_failure_reason_code(error), true);
                 return;
             }
         }
@@ -230,35 +254,35 @@ async fn run_loopback_oauth_flow<R: Runtime>(app: AppHandle<R>, line_id: String,
     let exchange = match prepared.build_code_exchange_request(authorization_code, &metadata) {
         Ok(value) => value,
         Err(error) => {
-            emit_failure(&app, &origin, None, pkce_failure_reason_code(error), true);
+            emit_failure(events, &origin, None, pkce_failure_reason_code(error), true);
             return;
         }
     };
 
     match post_oauth_token(&exchange).await {
-        Ok(bundle) => install_and_project(&app, &line_id, &origin, bundle).await,
-        Err(reason) => emit_failure(&app, &origin, None, reason, true),
+        Ok(bundle) => install_and_project(events, account, &line_id, &origin, bundle).await,
+        Err(reason) => emit_failure(events, &origin, None, reason, true),
     }
 }
 
-async fn install_and_project<R: Runtime>(
-    app: &AppHandle<R>,
+async fn install_and_project(
+    events: &dyn EventSink,
+    account_state: &AccountV2State,
     line_id: &str,
     origin: &str,
     bundle: crate::account_v2::StationConnectAuthBundle,
 ) {
-    let account_state = app.state::<AccountV2State>();
     let synthetic_line = line_id_for_station_connect_origin(origin);
     let line_id = if line_id.is_empty() {
         synthetic_line.as_str()
     } else {
         line_id
     };
-    match install_station_connect_session(&account_state, line_id, bundle) {
-        Ok(()) => match account_project_line_after_connect(&account_state, line_id).await {
+    match install_station_connect_session(account_state, line_id, bundle) {
+        Ok(()) => match account_project_line_after_connect(account_state, line_id).await {
             Ok(projection) if projection.is_signed_in() => {
                 emit_station_connect_progress(
-                    app,
+                    events,
                     station_connect_progress_event(
                         "signed_in",
                         Some(origin.to_owned()),
@@ -269,29 +293,35 @@ async fn install_and_project<R: Runtime>(
                 );
             }
             Ok(projection) => {
-                emit_failure(app, origin, Some(line_id), projection.reason_code(), true);
+                emit_failure(
+                    events,
+                    origin,
+                    Some(line_id),
+                    projection.reason_code(),
+                    true,
+                );
             }
             Err(failure) => {
                 let (reason, recoverable) = station_connect_projection_failure_reason(failure);
-                emit_failure(app, origin, Some(line_id), reason, recoverable);
+                emit_failure(events, origin, Some(line_id), reason, recoverable);
             }
         },
         Err(reason) => {
             let recoverable = reason != "connect_auth_contract";
-            emit_failure(app, origin, None, reason, recoverable);
+            emit_failure(events, origin, None, reason, recoverable);
         }
     }
 }
 
-fn emit_failure<R: Runtime>(
-    app: &AppHandle<R>,
+fn emit_failure(
+    events: &dyn EventSink,
     origin: &str,
     line_id: Option<&str>,
     reason: &str,
     recoverable: bool,
 ) {
     emit_station_connect_progress(
-        app,
+        events,
         station_connect_progress_event(
             "failed",
             Some(origin.to_owned()),

@@ -245,9 +245,8 @@ impl std::fmt::Debug for KeyConnectRequest {
 }
 
 /// 用粘贴的站点网址和密钥连接。先真的问站点一次，站点认这把密钥才保存。
-#[tauri::command]
-pub async fn account_connect_with_key_v1(
-    state: tauri::State<'_, AccountV2State>,
+pub(crate) async fn account_key_connect(
+    state: &AccountV2State,
     request: KeyConnectRequest,
 ) -> Result<AccountProjection, String> {
     let _permit = crate::shutdown_coordinator::global()
