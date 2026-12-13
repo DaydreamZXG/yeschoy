@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-10-20",
+  "verifiedAt": "2026-12-13",
   "models": [
     {
       "id": "gpt-6-astra",
@@ -10,6 +10,16 @@
       "contextWindow": 1050000,
       "maxOutputTokens": 128000,
       "sources": ["https://developers.openai.com/api/docs/models/gpt-6-astra"],
+      "toolUse": true
+    },
+    {
+      "id": "gpt-6.3-astra",
+      "displayName": "GPT-6.3 Astra",
+      "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+      "input": ["text", "image"],
+      "contextWindow": 1050000,
+      "maxOutputTokens": 128000,
+      "sources": ["https://developers.openai.com/api/docs/models/gpt-6.3-astra"],
       "toolUse": true
     },
     {
