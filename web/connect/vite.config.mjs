@@ -8,7 +8,7 @@ export default defineConfig({
   root,
   build: {
     emptyOutDir: false,
-    outDir: path.resolve(root, "../public"),
+    outDir: path.resolve(root, "../site"),
     lib: {
       entry: path.resolve(root, "entry.ts"),
       name: "YeschoyConnectBundle",

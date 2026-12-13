@@ -33,7 +33,7 @@ SHA=<上游新的 commit>
 for f in error.rs json_canonical.rs sse.rs tool_media.rs \
          providers/codex_chat_common.rs providers/codex_responses_sse.rs; do
   curl -sSL "https://raw.githubusercontent.com/farion1231/cc-switch/$SHA/src-tauri/src/proxy/$f" \
-    -o src-tauri/src/proxy/$f
+    -o apps/desktop/src-tauri/src/proxy/$f
 done
 # 更新下面的 sha256 与上面的提交号，然后 cargo test --lib
 ```

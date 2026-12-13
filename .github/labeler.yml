@@ -4,9 +4,9 @@
 frontend:
   - changed-files:
       - any-glob-to-any-file:
-          - "src/**"
-          - "connect/**"
-          - "download/**"
+          - "apps/desktop/ui/**"
+          - "web/connect/**"
+          - "web/download/**"
           - "vite.config.ts"
           - "vitest.config.ts"
           - "postcss.config.cjs"
@@ -17,12 +17,12 @@ frontend:
 backend:
   - changed-files:
       - any-glob-to-any-file:
-          - "src-tauri/**"
+          - "apps/desktop/src-tauri/**"
 
 i18n:
   - changed-files:
       - any-glob-to-any-file:
-          - "src/i18n/locales/**"
+          - "apps/desktop/ui/i18n/locales/**"
 
 actions:
   - changed-files:
@@ -35,8 +35,8 @@ dependencies:
           - "package.json"
           - "pnpm-lock.yaml"
           - "pnpm-workspace.yaml"
-          - "src-tauri/Cargo.toml"
-          - "src-tauri/Cargo.lock"
+          - "apps/desktop/src-tauri/Cargo.toml"
+          - "apps/desktop/src-tauri/Cargo.lock"
 
 documentation:
   - changed-files:
@@ -46,11 +46,11 @@ documentation:
           - "LICENSE"
 
 # The vendored CC Switch code and the only files allowed to reach into it
-# (see proxy::tests in src-tauri/src/proxy/mod.rs).
+# (see proxy::tests in apps/desktop/src-tauri/src/proxy/mod.rs).
 proxy:
   - changed-files:
       - any-glob-to-any-file:
-          - "src-tauri/src/proxy/**"
-          - "src-tauri/src/provider.rs"
-          - "src-tauri/src/codex_responses_bridge.rs"
-          - "src-tauri/src/claude_chat_bridge.rs"
+          - "apps/desktop/src-tauri/src/proxy/**"
+          - "apps/desktop/src-tauri/src/provider.rs"
+          - "apps/desktop/src-tauri/src/codex_responses_bridge.rs"
+          - "apps/desktop/src-tauri/src/claude_chat_bridge.rs"

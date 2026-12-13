@@ -27,7 +27,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "src-tauri" / "src"
+SRC = ROOT / "apps" / "desktop" / "src-tauri" / "src"
 
 # 由下往上。每层能依赖哪些层写在 ALLOWED 里，不靠这个顺序推断；顺序只用来排版。
 LAYERS = {

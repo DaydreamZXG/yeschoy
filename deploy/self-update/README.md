@@ -4,14 +4,14 @@
 
 ## 现行发布流程（`release.yml`）
 
-在 GitHub Actions 里手动运行 **YesChoy Release**，填三个参数：`version`（必须等于 `package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`、`src-tauri/tauri.conf.json` 里的版本）、`mode`（先 `dry-run`，再 `publish`）、`notes`（1–600 字）。
+在 GitHub Actions 里手动运行 **YesChoy Release**，填三个参数：`version`（必须等于 `package.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`、`apps/desktop/src-tauri/tauri.conf.json` 里的版本）、`mode`（先 `dry-run`，再 `publish`）、`notes`（1–600 字）。
 
 1. **gate**（ubuntu-24.04）：`publish` 只能从 `main` 运行；四处版本一致，并且严格大于最新的 GitHub release；依次跑 `pnpm typecheck`、`pnpm test:unit`、`deploy/yeschoy-app` 和 `scripts/ci` 两组 Python unittest、`cargo fmt --check`。
 2. **renderer**：`pnpm build:renderer`，把 `dist/` 交给后面三个打包任务。
 3. **windows**（ubuntu-24.04）：`scripts/ci/setup-windows-cross.sh` 装好 cargo-xwin、Zig 和 NSIS，再用 `build-local.mjs windows community <输出目录>` 交叉编译。没有 Authenticode 签名。
 4. **macos**（macos-15）：临时钥匙串导入 Developer ID 证书；`build-local.mjs macos community`；`notarize-local.mjs` 公证 App 和 DMG（`scripts/ci/notarize-wait.sh` 轮询结果）；最后 `build-local.mjs macos-finalize`。
 5. **linux**（ubuntu-22.04，glibc 较老，打出来的包在新发行版上也能跑）：`build-local.mjs linux community` 打 AppImage 和 deb。
-6. **release**：`community-release.mjs` 用 `src-tauri/community-updater.pub` 逐个验签，写出 `latest.json` 和 `SHA256SUMS.txt`。`publish` 模式下要先在 `yeschoy-release` 环境审批，然后 `gh release create v<版本> --latest`，再跑 `scripts/ci/mirror-gitee-release.py` 镜像到 Gitee。镜像这一步失败不会挡住 GitHub 发布。
+6. **release**：`community-release.mjs` 用 `apps/desktop/src-tauri/community-updater.pub` 逐个验签，写出 `latest.json` 和 `SHA256SUMS.txt`。`publish` 模式下要先在 `yeschoy-release` 环境审批，然后 `gh release create v<版本> --latest`，再跑 `scripts/ci/mirror-gitee-release.py` 镜像到 Gitee。镜像这一步失败不会挡住 GitHub 发布。
 
 三个打包任务都从 `yeschoy-signing` 环境取密钥：`UPDATER_KEY_COMMUNITY`（社区版更新签名私钥）。macOS 另外需要 `APPLE_DEVELOPER_ID_P12`、`APPLE_DEVELOPER_ID_P12_PASSWORD`、`KEYCHAIN_PASSWORD`，以及公证用的 `APPLE_API_KEY_P8`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER_ID`（或者 `APPLE_ID`、`APPLE_APP_PASSWORD`、`APPLE_TEAM_ID`）。镜像 Gitee 用 `GITEE_TOKEN`，没配置就跳过。缺了哪一项，对应任务在第一步就会失败，并列出缺失的名字。
 
@@ -24,7 +24,7 @@ node deploy/self-update/build-local.mjs <windows|macos|macos-finalize|linux> com
 ```
 
 - 输出目录必须在仓库的 `release/internal/` 下（已被 gitignore）；脚本不会覆盖已有的安装包。
-- 固定用 Rust 1.94.0（开发和 CI 用 1.95）。社区版构建会注入 `src-tauri/community-updater.pub` 作为更新公钥。
+- 固定用 Rust 1.94.0（开发和 CI 用 1.95）。社区版构建会注入 `apps/desktop/src-tauri/community-updater.pub` 作为更新公钥。
 - 可选环境变量：`YESCHOY_MODEL_CATALOG_URL`（远程模型目录，必须是 https）、`YESCHOY_MODEL_CATALOG_PUBKEY`（目录的 minisign 公钥，设了客户端就要求目录带签名）、`YESCHOY_CARGO_XWIN`、`YESCHOY_NSIS_HOME`、`YESCHOY_ZIG`。
 - `official`、`partner` 两个旧版别仍然被接受，只用于桥接：设 `YESCHOY_BRIDGE_TO_COMMUNITY=1` 时按社区版编译，但用旧通道的密钥签名，让旧版用户最后一次从旧通道升级到社区版。
 
@@ -59,7 +59,7 @@ node deploy/self-update/build-local.mjs <windows|macos|macos-finalize|linux> com
 - 朋友版 Windows：`https://ergou.qzz.io/releases/partner/yeschoy-windows-x86_64-installer.exe`
 - 朋友版 macOS：`https://ergou.qzz.io/releases/partner/yeschoy-macos-universal-installer.dmg`
 
-版别由构建时登录确认页配置决定，不读取用户会话、IPC 或网址参数。账户/API/线路配置没有因为分通道而更换。两版各有独立的 Tauri 公钥；注册表见 `src-tauri/update-channels.json`。这是更新通道隔离，不是同时安装两个独立应用：两版仍使用同一应用标识和安装目录。
+版别由构建时登录确认页配置决定，不读取用户会话、IPC 或网址参数。账户/API/线路配置没有因为分通道而更换。两版各有独立的 Tauri 公钥；注册表见 `apps/desktop/src-tauri/update-channels.json`。这是更新通道隔离，不是同时安装两个独立应用：两版仍使用同一应用标识和安装目录。
 
 ## 当时的本地流程
 
@@ -81,7 +81,7 @@ python3 publish_variant.py publish --root /srv/yeschoy-download/public \
 
 构件固定存放于 `/updates/releases/{variant}/{version}/`，同一路径不可换字节。发布器同时把上述永久下载名原子指向已验签的对应安装包；受保护回滚会恢复上一版永久下载。清单依次原子替换，健康状态最后更新；两份清单不是跨文件数据库事务。私有发布水位阻止重复发布/降级，包括撤回后重放。
 
-8. `probe_variant_release.py --version 0.4.16 --channel-config src-tauri/update-channels.json --candidate /本次候选目录 --minisign /minisign路径` 验证两版公网清单、完整构件 SHA-256、真实签名、Range、健康状态和旧通道 204。探针没有安装或启动用户应用，不能代替真实设备端到端更新验收。
+8. `probe_variant_release.py --version 0.4.16 --channel-config apps/desktop/src-tauri/update-channels.json --candidate /本次候选目录 --minisign /minisign路径` 验证两版公网清单、完整构件 SHA-256、真实签名、Range、健康状态和旧通道 204。探针没有安装或启动用户应用，不能代替真实设备端到端更新验收。
 
 ## 回滚和单通道停用
 
@@ -123,7 +123,7 @@ Environment `yeschoy-signing`：`UPDATER_KEY_OFFICIAL`、`UPDATER_KEY_PARTNER`�
 
 ## 第一步：生成私有候选构件
 
-在 GitHub Actions 手动运行 `Yeschoy Signed Update Candidate`，输入与 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 完全一致的稳定版本号。任务会完成依赖审计、前后端测试、Windows 原生签名以及 macOS 签名/公证，并生成保留 14 天的私有 artifact。
+在 GitHub Actions 手动运行 `Yeschoy Signed Update Candidate`，输入与 `package.json`、`apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml` 完全一致的稳定版本号。任务会完成依赖审计、前后端测试、Windows 原生签名以及 macOS 签名/公证，并生成保留 14 天的私有 artifact。
 
 所需 Secrets：
 

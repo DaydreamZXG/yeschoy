@@ -6,7 +6,7 @@ import path from "node:path";
 
 const script = path.resolve(
   __dirname,
-  "../../scripts/qa/verify-model-catalog.mjs",
+  "../../../../scripts/qa/verify-model-catalog.mjs",
 );
 
 function verify(models: unknown[]) {

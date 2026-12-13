@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Write one edition's Tauri/minisign updater key where local-signing.mjs looks
-# for it, plus the matching .pub taken from src-tauri/update-channels.json.
+# for it, plus the matching .pub taken from apps/desktop/src-tauri/update-channels.json.
 # Input: UPDATER_KEY = base64 of ~/.config/yeschoy-release/updater-v2/<variant>.key
 # Usage: restore-updater-key.sh official|partner
 set -euo pipefail
@@ -26,5 +26,5 @@ const key = variant === "community"
   : (JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[variant] || {}).publicKey;
 if (!key) throw new Error("no public key for " + process.argv[2]);
 fs.writeFileSync(process.argv[3], key + "\n", { mode: 0o600 });
-' "$repo/src-tauri/update-channels.json" "$variant" "$key.pub"
+' "$repo/apps/desktop/src-tauri/update-channels.json" "$variant" "$key.pub"
 echo "Restored $variant updater key (contents not shown)."

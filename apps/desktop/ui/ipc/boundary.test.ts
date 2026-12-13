@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
  * 剩下的内联判断（比如 `!Array.isArray(x)` 夹在一长串条件里）不在守卫范围：
  * 它们不是「一份可以抽出来的实现」，抽了反而更难读。
  */
-const SRC = resolve(process.cwd(), "src");
+const SRC = resolve(process.cwd(), "apps/desktop/ui");
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {

@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const SRC = resolve(process.cwd(), "src");
+const SRC = resolve(process.cwd(), "apps/desktop/ui");
 // 汉字之外还要抓 CJK 标点（U+3000–303F）和全角符号（U+FF00–FFEF）：
 // 顿号、全角分号这类分隔符曾经就是从这条守卫底下溜过去的，英文界面里
 // 于是出现 "Claude Desktop、Codex Desktop"。

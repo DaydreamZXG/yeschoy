@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
  * - account/ 不 import configuration/。接入协议（configuration/）要消费会话
  *   （account/），反过来会绕成环；两边共用的线路 ID 放在 account/lineId.ts。
  */
-const SRC = resolve(process.cwd(), "src");
+const SRC = resolve(process.cwd(), "apps/desktop/ui");
 
 const DOMAINS = [
   "account",

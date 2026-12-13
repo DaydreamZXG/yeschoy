@@ -25,7 +25,7 @@ fn main() {
         "community" => "{}".to_owned(),
         "official" | "partner" => std::fs::read_to_string(&channels_path).unwrap_or_else(|_| {
             panic!(
-                "YESCHOY_DISTRIBUTION={distribution} needs src-tauri/update-channels.json \
+                "YESCHOY_DISTRIBUTION={distribution} needs apps/desktop/src-tauri/update-channels.json \
                  (official release pipeline only)"
             )
         }),

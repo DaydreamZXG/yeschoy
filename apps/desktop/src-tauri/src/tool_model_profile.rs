@@ -243,7 +243,7 @@ pub(crate) struct Catalog {
 pub(crate) fn bundled() -> &'static Catalog {
     static BUNDLED: OnceLock<Catalog> = OnceLock::new();
     BUNDLED.get_or_init(|| {
-        serde_json::from_str(include_str!("../../src/model-profiles/catalog.json"))
+        serde_json::from_str(include_str!("../../ui/model-profiles/catalog.json"))
             .expect("validated bundled model profiles")
     })
 }
@@ -700,9 +700,10 @@ mod tests {
     /// 一致；已知不一致的几条在向量文件里分别写了两边的答案和原因。
     #[test]
     fn capability_lookup_follows_the_shared_vectors() {
-        let vectors: Value =
-            serde_json::from_str(include_str!("../../contracts/model-lookup.vectors.json"))
-                .expect("vectors are valid JSON");
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/model-lookup.vectors.json"
+        ))
+        .expect("vectors are valid JSON");
         assert_eq!(vectors["schemaVersion"], 1);
         let cases = vectors["cases"].as_array().expect("cases");
         assert!(!cases.is_empty());
@@ -804,7 +805,7 @@ mod tests {
             models: Vec<ModelProfile>,
         }
         let catalog: Catalog =
-            serde_json::from_str(include_str!("../../src/model-profiles/catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../ui/model-profiles/catalog.json")).unwrap();
         assert!(!catalog.models.is_empty());
         // xAI documents no numeric text-output cap for these two ("No text
         // output limit" / the model card omits one). Leaving the field off
@@ -1212,7 +1213,7 @@ mod tests {
         assert!(profile("gpt-6-astra-custom").is_none());
         assert_eq!(display_name("unknown/model"), "unknown/model");
         let catalog: Value =
-            serde_json::from_str(include_str!("../../src/model-profiles/catalog.json")).unwrap();
+            serde_json::from_str(include_str!("../../ui/model-profiles/catalog.json")).unwrap();
         let mut ids = std::collections::HashSet::new();
         for model in catalog["models"].as_array().unwrap() {
             let id = model["id"].as_str().unwrap();

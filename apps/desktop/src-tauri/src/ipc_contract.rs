@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-const GOLDEN: &str = include_str!("../../contracts/ipc-commands.golden.json");
+const GOLDEN: &str = include_str!("../../../../contracts/ipc-commands.golden.json");
 const LIB: &str = include_str!("lib.rs");
 
 /// `generate_handler![...]` 里每一项路径的最后一段，也就是前端 invoke 用的名字。

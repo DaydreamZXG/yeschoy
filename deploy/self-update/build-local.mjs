@@ -13,13 +13,13 @@ assert(requestedOutput);
 const output = resolve(requestedOutput);
 assert(output.startsWith(`${repo}/release/internal/`));
 const version = JSON.parse(readFileSync(`${repo}/package.json`)).version;
-assert.equal(version, JSON.parse(readFileSync(`${repo}/src-tauri/tauri.conf.json`)).version);
+assert.equal(version, JSON.parse(readFileSync(`${repo}/apps/desktop/src-tauri/tauri.conf.json`)).version);
 assert.match(version, /^\d+\.\d+\.\d+$/);
 const origin = variant === 'partner' ? 'https://ai.yeschoy.io' : 'https://yeschoy.com';
 // 社区版：不编入 ergou 更新源，从 GitHub Releases 更新。YESCHOY_BRIDGE_TO_COMMUNITY=1 时
 // official/partner 也按社区版编译（用旧通道的密钥签名），让老用户最后一次从旧通道更新到社区版。
 const community = variant === 'community' || process.env.YESCHOY_BRIDGE_TO_COMMUNITY === '1';
-const communityPublicKey = readFileSync(`${repo}/src-tauri/community-updater.pub`, 'utf8').trim();
+const communityPublicKey = readFileSync(`${repo}/apps/desktop/src-tauri/community-updater.pub`, 'utf8').trim();
 const prefix = `yeschoy-${version}-${variant}`;
 const folder = `${output}/${platform.startsWith('macos') ? 'macos' : platform}`;
 mkdirSync(`${folder}/public`, { recursive: true });
@@ -62,11 +62,11 @@ function run(command, args, overrides = {}, timeout = 1800000) {
 }
 function snapshot() {
   const files = execFileSync('git', ['ls-files', '-c', '-o', '--exclude-standard'], { cwd: repo, encoding: 'utf8' }).trim().split('\n')
-    .filter(p => /^(src\/|src-tauri\/|package.json$|pnpm-lock.yaml$|vite.config|tsconfig)/.test(p) && !p.startsWith('src-tauri/target/'));
+    .filter(p => /^(apps\/desktop\/|contracts\/|package.json$|pnpm-lock.yaml$|vite.config|tsconfig)/.test(p) && !p.startsWith('apps/desktop/apps/desktop/src-tauri/target/'));
   return Object.fromEntries([...new Set(files)].sort().map(p => [p, hash(`${repo}/${p}`)]));
 }
 function buildEvidence(target) {
-  const base = `${repo}/src-tauri/target/${target}/release/build`;
+  const base = `${repo}/apps/desktop/src-tauri/target/${target}/release/build`;
   const outputs = readdirSync(base).filter(n => n.startsWith('yeschoy-desktop-')).map(n => join(base, n, 'output'))
     .filter(p => existsSync(p)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
   const latest = outputs[0];
@@ -85,17 +85,17 @@ if (platform === 'windows') {
   const destination = `${folder}/public/${prefix}-windows-x86_64-installer.exe`;
   assert(!existsSync(destination), 'Refusing to replace an existing installer');
   const zig = process.env.YESCHOY_ZIG || `${homedir()}/.cache/uv/archive-v0/9UrQOgeLIxroVAWO/ziglang/zig`;
-  run(process.env.YESCHOY_CARGO_XWIN || `${homedir()}/.local/bin/cargo-xwin`, ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--target', 'x86_64-pc-windows-msvc', '--bin', 'yeschoy-desktop', '--features', 'custom-protocol', '--locked', '--offline'], {
+  run(process.env.YESCHOY_CARGO_XWIN || `${homedir()}/.local/bin/cargo-xwin`, ['build', '--manifest-path', 'apps/desktop/src-tauri/Cargo.toml', '--release', '--target', 'x86_64-pc-windows-msvc', '--bin', 'yeschoy-desktop', '--features', 'custom-protocol', '--locked', '--offline'], {
     // Linux CI uses clang-cl: its xwin sysroot has the case-variant header links
     // (Windows.h) that a case-insensitive Mac disk never needed.
     XWIN_CROSS_COMPILER: process.env.YESCHOY_XWIN_CROSS_COMPILER || 'clang', STATIC_VCRUNTIME: 'false', RUSTFLAGS: '-C target-feature=+crt-static -C target-feature=+crt-static',
-    CARGO_TARGET_DIR: `${repo}/src-tauri/target`, RC: `${repo}/deploy/self-update/llvm-rc`, YESCHOY_ZIG: zig,
+    CARGO_TARGET_DIR: `${repo}/apps/desktop/src-tauri/target`, RC: `${repo}/deploy/self-update/llvm-rc`, YESCHOY_ZIG: zig,
   });
   const build = buildEvidence('x86_64-pc-windows-msvc');
   const resource = resolve(build.output, '../out/resource.rc');
   assert(readFileSync(resource, 'utf8').includes(`FILEVERSION ${version.split('.').join(', ')}, 0`));
   assert(statSync(resolve(resource, '../resource.lib')).size > 0);
-  const exe = `${repo}/src-tauri/target/x86_64-pc-windows-msvc/release/yeschoy-desktop.exe`;
+  const exe = `${repo}/apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/yeschoy-desktop.exe`;
   const binary = readFileSync(exe), pe = binary.readUInt32LE(0x3c);
   assert.equal(binary.readUInt16LE(pe + 4), 0x8664);
   assert.equal(binary.readUInt16LE(pe + 24 + 68), 2);
@@ -114,7 +114,7 @@ if (platform === 'windows') {
   const bootstrapper = readFileSync(webview2);
   assert.equal(bootstrapper.toString('latin1', 0, 2), 'MZ', 'WebView2 bootstrapper is not a Windows executable');
   assert(bootstrapper.length > 500000, 'WebView2 bootstrapper looks truncated');
-  run(`${nsis}/bin/makensis`, [`-DAPP_EXE=${payload}`, `-DWEBVIEW2_BOOTSTRAPPER=${webview2}`, `-DOUTPUT_EXE=${destination}`, `-DAPP_ICON=${repo}/src-tauri/icons/icon.ico`, `-DAPP_VERSION=${version}`, 'src-tauri/windows/installer.nsi'], { NSISDIR: `${nsis}/share/nsis` });
+  run(`${nsis}/bin/makensis`, [`-DAPP_EXE=${payload}`, `-DWEBVIEW2_BOOTSTRAPPER=${webview2}`, `-DOUTPUT_EXE=${destination}`, `-DAPP_ICON=${repo}/apps/desktop/src-tauri/icons/icon.ico`, `-DAPP_VERSION=${version}`, 'apps/desktop/src-tauri/windows/installer.nsi'], { NSISDIR: `${nsis}/share/nsis` });
   sign(destination);
   save('build-inspection', { platform, variant, version, commit, authorizationPageOrigin: origin, build, resourceSha256: hash(resource), payloadSha256: hash(payload), webview2BootstrapperSha256: hash(webview2), installerSha256: hash(destination), codeSigned: false, updaterSignatureCreated: true, installedApplicationLaunched: false });
 } else if (platform === 'macos') {
@@ -125,7 +125,7 @@ if (platform === 'windows') {
   run('pnpm', ['exec', 'tauri', 'build', '--ci', '--target', 'universal-apple-darwin', '--bundles', 'app', '--config', config, '--', '--locked', '--offline']);
   mkdirSync(stage, { recursive: true });
   const app = `${stage}/YesChoy.app`;
-  run('ditto', [`${repo}/src-tauri/target/universal-apple-darwin/release/bundle/macos/YesChoy.app`, app]);
+  run('ditto', [`${repo}/apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/macos/YesChoy.app`, app]);
   symlinkSync('/Applications', `${stage}/Applications`);
   run('codesign', ['--verify', '--deep', '--strict', '--all-architectures', app]);
   const binary = `${app}/Contents/MacOS/yeschoy-desktop`;
@@ -143,7 +143,7 @@ if (platform === 'windows') {
   const config = `${folder}/build-config.json`;
   writeFileSync(config, JSON.stringify({ bundle: { active: true, createUpdaterArtifacts: false } }));
   run('pnpm', ['exec', 'tauri', 'build', '--ci', '--target', target, '--bundles', 'appimage,deb', '--config', config, '--', '--locked', '--offline']);
-  const bundle = `${repo}/src-tauri/target/${target}/release/bundle`;
+  const bundle = `${repo}/apps/desktop/src-tauri/target/${target}/release/bundle`;
   const only = (dir, extension) => {
     const found = readdirSync(`${bundle}/${dir}`).filter(name => name.endsWith(extension) && name.includes(`_${version}_`));
     assert.equal(found.length, 1, `expected one ${extension} in ${bundle}/${dir}, got ${found}`);
@@ -151,7 +151,7 @@ if (platform === 'windows') {
   };
   copyFileSync(only('appimage', '.AppImage'), destination.appimage);
   copyFileSync(only('deb', '.deb'), destination.deb);
-  const elf = readFileSync(`${repo}/src-tauri/target/${target}/release/yeschoy-desktop`);
+  const elf = readFileSync(`${repo}/apps/desktop/src-tauri/target/${target}/release/yeschoy-desktop`);
   assert.equal(elf.toString('latin1', 1, 4), 'ELF');
   assert.equal(elf.readUInt16LE(18), 0x3e);
   const control = run('dpkg-deb', ['--field', destination.deb, 'Package', 'Version', 'Architecture']);

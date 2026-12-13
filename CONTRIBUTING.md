@@ -59,25 +59,25 @@ Run them from the repository root; some tests read files relative to it.
 For Rust backend (run `pnpm build:renderer` once first):
 
 ```bash
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py      # the same test run as CI
-cd src-tauri && cargo test --lib <filter> # one module while iterating
+cd apps/desktop/src-tauri && cargo test --lib <filter> # one module while iterating
 ```
 
 ## Code Style
 
 - **Frontend**: Prettier with default settings, strict TypeScript (`pnpm typecheck`). The project has no ESLint.
 - **Backend**: `cargo fmt` for formatting, `cargo clippy` with `-D warnings` for linting.
-- **Tauri commands**: Rust function names are snake_case, usually with a version suffix (`_v1`, `_v2`). Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`src-tauri/src/lib.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `src/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
+- **Tauri commands**: Rust function names are snake_case, usually with a version suffix (`_v1`, `_v2`). Request and response structs use `#[serde(rename_all = "camelCase", deny_unknown_fields)]`. A new command must be registered in `generate_handler!` (`apps/desktop/src-tauri/src/lib.rs`), listed in `contracts/ipc-commands.golden.json`, and stubbed in `src/dev/mockIpc.ts`; the IPC contract tests fail otherwise.
 
 Run all checks before submitting:
 
 ```bash
 pnpm typecheck && pnpm format:check && pnpm test:unit
 pnpm build:renderer
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py
 ```
 
@@ -197,25 +197,25 @@ pnpm dev
 Rust 后端命令（先跑一次 `pnpm build:renderer`）：
 
 ```bash
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py      # 和 CI 一样的跑法
-cd src-tauri && cargo test --lib <过滤词>  # 开发时只跑一个模块
+cd apps/desktop/src-tauri && cargo test --lib <过滤词>  # 开发时只跑一个模块
 ```
 
 ## 代码规范
 
 - **前端**：Prettier 默认配置格式化，严格 TypeScript（`pnpm typecheck`）。项目没有 ESLint。
 - **后端**：`cargo fmt` 格式化，`cargo clippy` 以 `-D warnings` 检查。
-- **Tauri 命令**：Rust 函数名用 snake_case，通常带版本后缀（`_v1`、`_v2`）；请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`src-tauri/src/lib.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `src/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
+- **Tauri 命令**：Rust 函数名用 snake_case，通常带版本后缀（`_v1`、`_v2`）；请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。新命令必须注册进 `generate_handler!`（`apps/desktop/src-tauri/src/lib.rs`），写进 `contracts/ipc-commands.golden.json`，并在 `src/dev/mockIpc.ts` 里补假实现，否则 IPC 契约测试会失败。
 
 提交前运行所有检查：
 
 ```bash
 pnpm typecheck && pnpm format:check && pnpm test:unit
 pnpm build:renderer
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 python3 scripts/ci/run-rust-tests.py
 ```
 

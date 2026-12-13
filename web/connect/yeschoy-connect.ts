@@ -1,6 +1,6 @@
 /**
  * YesChoy station connect — browser-side issue + deep-link navigation.
- * Bundled to `public/connect.js` for https://yeschoy.app/connect.js
+ * Bundled to `web/site/connect.js` for https://yeschoy.app/connect.js
  */
 
 export const CONNECT_CODES_ISSUE_PATH = "/api/desktop/v2/connect-codes";

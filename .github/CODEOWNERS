@@ -9,4 +9,4 @@
 # Most sensitive paths — CI/signing/release and the Rust backend. Listed
 # explicitly so they stay locked even if the global rule above is relaxed later.
 /.github/         @DaydreamZXG
-/src-tauri/       @DaydreamZXG
+/apps/desktop/src-tauri/ @DaydreamZXG

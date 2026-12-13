@@ -63,7 +63,7 @@ jobs:
           toolchain: "1.89"
 
       - name: Run real discovery
-        working-directory: src-tauri
+        working-directory: apps/desktop/src-tauri
         run: |
-          mkdir -p ../dist
+          mkdir -p ../../../dist
           cargo test --lib e2e_macos_workbuddy_is_discovered -- --ignored --nocapture

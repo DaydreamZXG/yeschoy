@@ -16,10 +16,10 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["src/*"]
+      "@/*": ["apps/desktop/ui/*"]
     },
     "types": ["vitest/globals"]
   },
-  "include": ["src/**/*", "tests/**/*", "connect/**/*", "download/**/*"],
+  "include": ["apps/desktop/ui/**/*", "tests/**/*", "web/connect/**/*", "web/download/**/*"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

@@ -31,7 +31,9 @@ function sources(directory: string, extensions: string[]): string[] {
  */
 function pipelineReasonCodes(): string[] {
   const codes = new Set<string>();
-  for (const file of sources(resolve(root, "src-tauri/src"), [".rs"])) {
+  for (const file of sources(resolve(root, "apps/desktop/src-tauri/src"), [
+    ".rs",
+  ])) {
     const text = readFileSync(file, "utf8");
     const testModule = text.search(/^#\[cfg\(test\)\]\s*\r?\nmod tests/m);
     const body = (testModule === -1 ? text : text.slice(0, testModule))
@@ -56,7 +58,11 @@ describe("activation failure copy", () => {
     // `i18n/locales/*.json`，原因码跟着走。只扫 `.ts`/`.tsx` 的话，一个码只要
     // 还在别处的 switch 里出现过就算通过 —— 这条测试自己的注释警告的就是这种
     // 「过了但什么也没守住」。
-    const rendered = sources(resolve(root, "src"), [".ts", ".tsx", ".json"])
+    const rendered = sources(resolve(root, "apps/desktop/ui"), [
+      ".ts",
+      ".tsx",
+      ".json",
+    ])
       .filter((file) => !file.includes(".test."))
       .map((file) => readFileSync(file, "utf8"))
       .join("\n");

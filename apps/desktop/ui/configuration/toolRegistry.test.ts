@@ -5,7 +5,7 @@ import { ACTIVATION_TOOL_IDS } from "./activation";
 import { RETIRED_APPS, WORKBENCH_APPS } from "../workbench/appCatalog";
 
 /**
- * 原生注册表（src-tauri/src/tool_registry.rs 的 TOOLS）的快照
+ * 原生注册表（apps/desktop/src-tauri/src/tool_registry.rs 的 TOOLS）的快照
  * contracts/tool-registry.golden.json 和前端的应用名单对齐。快照本身由 Rust 的
  * tool_registry 测试守着：表一改，那边先红，重写快照以后这里接着核对前端。
  */

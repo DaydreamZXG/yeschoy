@@ -4,7 +4,7 @@ import { hasExactKeys, isRecord } from "../ipc/contract";
 import { invoke } from "../ipc/invoke";
 import { nextRequestId } from "../ipc/requestId";
 
-// 和原生注册表（src-tauri/src/tool_registry.rs 的 TOOLS）同一批应用、同一个顺序，
+// 和原生注册表（apps/desktop/src-tauri/src/tool_registry.rs 的 TOOLS）同一批应用、同一个顺序，
 // 由 toolRegistry.test.ts 对照 contracts/tool-registry.golden.json 检查。
 // 增删工具：先改注册表并重写快照，再同步这里和 appCatalog。
 export const ACTIVATION_TOOL_IDS = [

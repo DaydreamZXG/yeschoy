@@ -2,7 +2,7 @@ import {
   canonicalStationHttpsOrigin,
   lineIdForStationConnectOrigin,
   stationConnectPageUrl,
-} from "../../connect/stationConnectPage";
+} from "../../../../web/connect/stationConnectPage";
 import type { AccountLineId } from "./lineId";
 import {
   isOfficialDistribution,

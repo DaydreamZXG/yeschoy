@@ -16,7 +16,7 @@
 - 用户挑一位「AI 同学」。每位同学对应一个模型家族：橘子/Claude、阿青/GPT、小星/Gemini、小黑/Grok、小鲸/DeepSeek、小千/Qwen、小月/Kimi、小谱/GLM、小豆/Doubao，未识别的模型归「转校生」`new`。
 - 一键把本机的 AI 应用接到站点上：写入它们的配置文件，必要时在本地起转发；一键还原时，只撤掉 YesChoy 写的那部分。
 - 仓库：`DaydreamZXG/yeschoy`（GitHub，默认分支 `main`），Gitee 镜像 `zeng-xiangguo/yeschoy`。
-- 许可：MIT。项目起源于 CC Switch 的分叉，`src-tauri/src/proxy/` 原样保留了上游代码，见 `THIRD_PARTY_NOTICES.md`。
+- 许可：MIT。项目起源于 CC Switch 的分叉，`apps/desktop/src-tauri/src/proxy/` 原样保留了上游代码，见 `THIRD_PARTY_NOTICES.md`。
 - 当前版本：`0.5.8`。
 
 技术栈：
@@ -59,15 +59,15 @@ pnpm build:download      # 重新生成 public/download.js（已提交进仓库�
 
 `pnpm lint` **不存在**，仓库里没有 ESLint 依赖、配置或脚本。测试要在仓库根目录跑，因为有的测试按 `process.cwd()` 读文件。
 
-### Rust（`src-tauri/`）
+### Rust（`apps/desktop/src-tauri/`）
 
 ```bash
 pnpm build:renderer      # 必须先有 dist/：custom-protocol 和 generate_context! 要用
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 python3 scripts/ci/check_module_boundaries.py   # 模块分层检查：文本扫描，不用编译，不到一秒
 python3 scripts/ci/run-rust-tests.py       # 和 CI 一样的跑法（见第 7 节）；一开头就会跑上一条
-cd src-tauri && cargo test --lib <过滤词>  # 本地按模块跑
+cd apps/desktop/src-tauri && cargo test --lib <过滤词>  # 本地按模块跑
 ```
 
 ### Python（部署和 CI 脚本，只在发布门禁里跑）
@@ -103,7 +103,7 @@ src/                     React 渲染进程（Vite root = src/，入口 src/inde
   i18n/                  index.ts、language.ts、locales/{zh,en}.json，以及两个守卫测试
   dev/                   mockIpc.ts + uxaudit.html：在浏览器里用假 IPC 预览界面（?s=<场景>）
   assets/                brand/、icons/（应用图标）、roster/portrait/*.webp、roster/chibi/<id>-<mood>.webp
-src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
+apps/desktop/src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
   src/lib.rs             组合根：Builder、插件、state、命令注册（generate_handler!）、启动时恢复本地转发、关闭/退出流程
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
   src/<名字>.rs、src/<名字>/   顶层模块共 60 个，分成 13 层，登记在 scripts/ci/check_module_boundaries.py（见 4.4）；目录没有按层摆
@@ -206,7 +206,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ### 4.4 模块分层
 
-`src-tauri/src` 的顶层模块（`src/<名字>.rs` 或 `src/<名字>/`）分成 13 层：registry、platform、net、catalog、proxy、station、credentials、bridges、tools、recovery、install、activation、app。每个模块属于哪一层、每一层能引用哪些层，只写在 `scripts/ci/check_module_boundaries.py` 的 `LAYERS` 和 `ALLOWED` 里（逐层的模块清单见 `docs/architecture/11-architecture-after-refactor.md` 的 11.3）。目录没有按层搬；`lib.rs` 和 `main.rs` 是组合根，不受限。
+`apps/desktop/src-tauri/src` 的顶层模块（`src/<名字>.rs` 或 `src/<名字>/`）分成 13 层：registry、platform、net、catalog、proxy、station、credentials、bridges、tools、recovery、install、activation、app。每个模块属于哪一层、每一层能引用哪些层，只写在 `scripts/ci/check_module_boundaries.py` 的 `LAYERS` 和 `ALLOWED` 里（逐层的模块清单见 `docs/architecture/11-architecture-after-refactor.md` 的 11.3）。目录没有按层搬；`lib.rs` 和 `main.rs` 是组合根，不受限。
 
 写代码时记住几条：
 
@@ -219,7 +219,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ## 5. 接入的应用（适配器）
 
-工具 ID、顺序和固定属性只在 `src-tauri/src/tool_registry.rs` 的 `TOOLS` 里写一次，Rust 其余地方从它派生或对 `ToolId` 穷尽匹配。改了表要用 `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry` 重写 `contracts/tool-registry.golden.json`。
+工具 ID、顺序和固定属性只在 `apps/desktop/src-tauri/src/tool_registry.rs` 的 `TOOLS` 里写一次，Rust 其余地方从它派生或对 `ToolId` 穷尽匹配。改了表要用 `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry` 重写 `contracts/tool-registry.golden.json`。
 
 - 前端仍手写：`src/configuration/activation.ts` 的 `ACTIVATION_TOOL_IDS`（顺序同 `TOOLS`）和 `src/workbench/appCatalog.ts`（名字同 `display_name`）。`src/configuration/toolRegistry.test.ts` 拿 golden 快照核对两者，`appCatalog.test.ts` 另外核对它们彼此一致。
 
@@ -303,16 +303,16 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 8. **上游请求不重试**，因为会重复计费。唯一的例外是 Claude 转发在上下文溢出时重试一次。
 9. **站点信任**：第一次连接某个站点，必须由用户在应用里点「信任并继续」。网页触发的 `yeschoy://connect` 不能静默完成登录。内置可信站点只有 `https://yeschoy.com` 和 `https://ai.yeschoy.io`。站点地址必须是 HTTPS，不能是 IP 字面量（`station_origin::connect_origin_is_acceptable`，`connect/stationConnectPage.ts` 里有一份对应实现）。
 10. **出错就关闭（fail closed）**：社区版没有内置公钥时直接禁用更新器，**不跳过签名校验**；发行渠道只在编译期决定，不从登录态或 IPC 推断。
-11. **不要提交或重新生成更新签名密钥**：`src-tauri/community-updater.pub` 是社区版更新的信任根。
+11. **不要提交或重新生成更新签名密钥**：`apps/desktop/src-tauri/community-updater.pub` 是社区版更新的信任根。
 
 ---
 
 ## 7. 不能改或改了会连带出错的地方
 
-- **`src-tauri/src/proxy/`**：从 CC Switch 逐字节拷贝。
+- **`apps/desktop/src-tauri/src/proxy/`**：从 CC Switch 逐字节拷贝。
   - `proxy::tests::vendored_files_are_unmodified` 会校验 sha256（清单在 `proxy/mod.rs` 和 `proxy/VENDOR.md`）。
   - `only_the_bridges_reach_into_the_vendored_code` 规定只有 `codex_responses_bridge.rs` 和 `claude_chat_bridge.rs` 可以引用 `proxy::`。
-  - 需要改行为时，在这两个桥接文件里包一层。`src-tauri/src/provider.rs` 也必须和上游字段完全一致。
+  - 需要改行为时，在这两个桥接文件里包一层。`apps/desktop/src-tauri/src/provider.rs` 也必须和上游字段完全一致。
 - **模块分层**（`scripts/ci/check_module_boundaries.py`，见 4.4）：越界引用、新模块没登记、出现名单之外的模块环，都会失败。它由 `run-rust-tests.py` 最先调用，`ci.yml` 里没有单独的步骤；脚本自己的单测是 `scripts/ci/test_check_module_boundaries.py`。
 - **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查 14 个文件的源码：`exit_restore.rs`、`lib.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs` 及 `tool_activation/{configure,connections,models,tokens}.rs`、`connection_recovery.rs` 及 `connection_recovery/{merge,follow}.rs`、`tool_credentials.rs`、`shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 14 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
 - **`scripts/ci/run-rust-tests.py`**：
@@ -326,7 +326,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 改了 `connect/` 就要 `pnpm build:connect`，并一起提交 `public/connect.js`。它里面不能出现 `ergou`（`scripts/qa/station-connect-t8-security-regression.sh` 会检查）。
   - `download/` 同理，对应 `public/download.js`。
 - **静态站与应用的数据联动**：`public/` 首页上的同学名字和台词抄自 `src/i18n/locales/zh.json` 的 `roster.*`，颜色抄自 `src/kaifan/roster.ts`。改一边要同步另一边（见 `docs/yeschoy-app-landing.md`）。
-- **`src-tauri/update-channels.json`**：只给 official/partner 构建用，T8 脚本会断言里面的 ergou 端点保持不变。
+- **`apps/desktop/src-tauri/update-channels.json`**：只给 official/partner 构建用，T8 脚本会断言里面的 ergou 端点保持不变。
 
 ---
 
@@ -337,7 +337,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 不要新建 `zh-TW.json`、`ja.json` 之类的语言文件。
   - 所有用户可见的文字都用 `useTranslation()` 的 `t("…")`。键按命名空间组织：`kaifan.<屏幕>.*`、`configuration.*`、`roster.<id>.*` 等。
   - `src/i18n/i18n.test.ts` 要求：`en` 和 `zh` 的键集合完全一致；`en` 里不能有中文；`{{占位符}}` 两边一一对应。
-  - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `set_ui_language_v1`（在 `native_shell.rs`，顺带重建菜单）记进 `src-tauri/src/ui_language.rs`。
+  - 原生侧（Windows 对话框、菜单、OAuth 页面）的语言由 `set_ui_language_v1`（在 `native_shell.rs`，顺带重建菜单）记进 `apps/desktop/src-tauri/src/ui_language.rs`。
 - **禁止在代码里写中文**：`src/i18n/noInlineChinese.test.ts` 规定，`src/**` 下非测试的 `.ts`/`.tsx` 文件去掉注释后，不能出现中文、CJK 标点（U+3000–303F）或全角字符（U+FF00–FFEF）。
   - 豁免名单只有 4 个文件：`configuration/billing.ts`、`diagnostics/contract.ts`、`i18n/language.ts`、`dev/mockIpc.ts`。
   - 豁免不再需要时，测试同样会失败。
@@ -364,7 +364,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ## 9. Rust 约定与测试
 
-- **测试位置**：内联 `#[cfg(test)] mod tests`，`app_installation/tests.rs` 是例外。没有 `src-tauri/tests/` 目录（`autotests = false`），doctest 关闭。异步测试用 `#[tokio::test]`。
+- **测试位置**：内联 `#[cfg(test)] mod tests`，`app_installation/tests.rs` 是例外。没有 `apps/desktop/src-tauri/tests/` 目录（`autotests = false`），doctest 关闭。异步测试用 `#[tokio::test]`。
 - **测试隔离**：绝不碰真实的 HOME 和系统钥匙串。
   - `Store::open`、`tool_credentials::load/store`、`operation_lock()`、`user_home()`、`legacy::move_in()` 都会碰真实环境。测试时改用带 `_at`/`_in` 后缀、或通过 trait 注入依赖的版本。
   - 内存版钥匙串替身：`legacy::tests::Memory`、`tool_credentials` 的 `FixtureStore`/`Rotating`、`tool_activation` 的 `FakeTokens`。
@@ -428,9 +428,9 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 一次版本提升（例如 `release: 版本 0.5.8 (#32)`）只改以下 4 个文件，发布门禁会逐一核对：
 
 - `package.json` 的 `version`
-- `src-tauri/Cargo.toml` 的 `version`
-- `src-tauri/Cargo.lock` 中 `yeschoy-desktop` 的版本
-- `src-tauri/tauri.conf.json` 的 `version`
+- `apps/desktop/src-tauri/Cargo.toml` 的 `version`
+- `apps/desktop/src-tauri/Cargo.lock` 中 `yeschoy-desktop` 的版本
+- `apps/desktop/src-tauri/tauri.conf.json` 的 `version`
 
 ### 流程
 
@@ -507,10 +507,10 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 | `src/**` 的 TS/TSX | `pnpm typecheck`、`pnpm test:unit`（或相关测试文件）、`pnpm format:check` |
 | 用户可见文案 | 同时改 `zh.json` 和 `en.json`，然后 `pnpm exec vitest run src/i18n` |
 | `connect/`、`download/` | `pnpm test:unit`；`pnpm build:connect` 或 `pnpm build:download`，并提交 `public/*.js` |
-| `src-tauri/**` | `pnpm build:renderer`（第一次）、`cargo fmt --check`、`cargo clippy … -D warnings`、相关模块的 `cargo test --lib <模块>`；改动较大时跑 `python3 scripts/ci/run-rust-tests.py` |
+| `apps/desktop/src-tauri/**` | `pnpm build:renderer`（第一次）、`cargo fmt --check`、`cargo clippy … -D warnings`、相关模块的 `cargo test --lib <模块>`；改动较大时跑 `python3 scripts/ci/run-rust-tests.py` |
 | 适配器、还原、退出相关 | 额外跑 `cargo test --lib exit_restore` 和 `cargo test --lib connection_recovery` |
 | 本地转发（`*_bridge.rs`、`local_bridge/`） | `cargo test --lib local_bridge`（三座桥一致性的契约测试），再跑改到的那座桥自己的测试 |
-| 新增、删除、挪动 `src-tauri/src` 的顶层模块，或加了跨模块引用 | `python3 scripts/ci/check_module_boundaries.py`；想看趋势再跑 `python3 docs/architecture/tools/module_graph.py` |
+| 新增、删除、挪动 `apps/desktop/src-tauri/src` 的顶层模块，或加了跨模块引用 | `python3 scripts/ci/check_module_boundaries.py`；想看趋势再跑 `python3 docs/architecture/tools/module_graph.py` |
 | 新增 IPC 命令或工具 | Rust 和前端两侧的测试都跑，并更新 `src/dev/mockIpc.ts`；新增应用照 `docs/adding-a-tool.md` |
 | `deploy/yeschoy-app/` | `python3 -B -m unittest discover -s deploy/yeschoy-app` |
 | `scripts/ci/*.py` | `python3 -B -m unittest discover -s scripts/ci` |

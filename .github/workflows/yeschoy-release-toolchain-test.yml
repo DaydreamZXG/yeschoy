@@ -60,10 +60,10 @@ jobs:
           dir="$HOME/.config/yeschoy-release/updater-v2"
           mkdir -p "$dir" && chmod 700 "$dir"
           pnpm exec tauri signer generate --ci -p '' -w "$dir/community.key" > /dev/null
-          cp "$dir/community.key.pub" src-tauri/community-updater.pub
+          cp "$dir/community.key.pub" apps/desktop/src-tauri/community-updater.pub
           # The real path's key check, against the throwaway key.
           scripts/ci/verify-updater-key.sh community
-      - run: cargo +1.94.0 fetch --locked --manifest-path src-tauri/Cargo.toml
+      - run: cargo +1.94.0 fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: build-local.mjs windows community
         run: node deploy/self-update/build-local.mjs windows community "$GITHUB_WORKSPACE/$OUT"
       - name: Show build log on failure
@@ -75,7 +75,7 @@ jobs:
           ls -la "$OUT/windows/public"
           cat "$OUT/windows/evidence/community-build-inspection.json"
           exe="$(ls "$OUT"/windows/public/*-installer.exe)"
-          base64 --decode < src-tauri/community-updater.pub > key.pub
+          base64 --decode < apps/desktop/src-tauri/community-updater.pub > key.pub
           base64 --decode < "$exe.sig" > "$RUNNER_TEMP/exe.minisig"
           minisign -Vm "$exe" -x "$RUNNER_TEMP/exe.minisig" -p key.pub
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -6,7 +6,7 @@
  * sha256 matches, the schema validates, and `verifiedAt` is strictly newer
  * than the copy compiled into the running build. So publishing the same
  * content the app already ships is a no-op by design, and bumping
- * `verifiedAt` in src/model-profiles/catalog.json is what makes a new
+ * `verifiedAt` in apps/desktop/ui/model-profiles/catalog.json is what makes a new
  * revision take effect without shipping a release.
  *
  * The sha256 file sits on the same host as the catalog, so it only catches
@@ -43,7 +43,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = path.resolve(here, "../../src/model-profiles/catalog.json");
+const source = path.resolve(here, "../../apps/desktop/ui/model-profiles/catalog.json");
 
 const argv = process.argv.slice(2);
 const flag = (name) => {

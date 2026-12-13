@@ -3,7 +3,7 @@
  *
  * Official Yeschoy release pipelines set `VITE_YESCHOY_DISTRIBUTION=official`
  * together with `YESCHOY_DISTRIBUTION=official|partner` (see
- * deploy/self-update/build-local.mjs and src-tauri/build.rs). That pair is the
+ * deploy/self-update/build-local.mjs and apps/desktop/src-tauri/build.rs). That pair is the
  * product equivalent of an `OFFICIAL_BUILD` flag: only then is the ergou
  * update channel compiled in and the optional lightweight yeschoy.app link shown.
  *

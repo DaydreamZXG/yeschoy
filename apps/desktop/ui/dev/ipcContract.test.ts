@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 /**
  * 原生命令清单（contracts/ipc-commands.golden.json）和前端对齐：
  * 界面实际调用的命令、mockIpc 的假实现、清单里的状态三者一致。
- * 原生那一侧（generate_handler!）由 src-tauri/src/ipc_contract.rs 对照。
+ * 原生那一侧（generate_handler!）由 apps/desktop/src-tauri/src/ipc_contract.rs 对照。
  */
 
 interface Entry {
@@ -28,8 +28,8 @@ const active = golden.commands
  * 下面的引用扫描照样看得到；新增这种写法要先登记到这里，免得调用藏起来。
  */
 const VARIABLE_INVOKE_FILES = [
-  "src/account/session.ts",
-  "src/installation/manualLocationApi.ts",
+  "apps/desktop/ui/account/session.ts",
+  "apps/desktop/ui/installation/manualLocationApi.ts",
 ];
 
 function walk(dir: string): string[] {
@@ -40,13 +40,13 @@ function walk(dir: string): string[] {
 }
 
 /** 界面代码：src 下非测试的 ts/tsx，不含 src/dev（浏览器预览用的假后端）。 */
-const sources = walk(resolve(ROOT, "src"))
+const sources = walk(resolve(ROOT, "apps/desktop/ui"))
   .map((full) => relative(ROOT, full).split("\\").join("/"))
   .filter(
     (file) =>
       /\.tsx?$/.test(file) &&
       !/\.test\.tsx?$/.test(file) &&
-      !file.startsWith("src/dev/"),
+      !file.startsWith("apps/desktop/ui/dev/"),
   )
   .map((file) => ({ file, text: readFileSync(resolve(ROOT, file), "utf8") }));
 
@@ -84,7 +84,10 @@ describe("contracts/ipc-commands.golden.json", () => {
   });
 
   it("mockIpc 正好为 active 项提供假实现", () => {
-    const mock = readFileSync(resolve(ROOT, "src/dev/mockIpc.ts"), "utf8");
+    const mock = readFileSync(
+      resolve(ROOT, "apps/desktop/ui/dev/mockIpc.ts"),
+      "utf8",
+    );
     const start = mock.search(/const handlers\b[^\n]*=\s*\{\n/);
     expect(start, "handlers table not found in mockIpc.ts").toBeGreaterThan(-1);
     const end = mock.indexOf("\n};\n", start);

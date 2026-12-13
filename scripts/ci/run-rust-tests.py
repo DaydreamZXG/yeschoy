@@ -190,7 +190,7 @@ def verify(root: Path = ROOT) -> int:
             "test",
             "--locked",
             "--manifest-path",
-            "src-tauri/Cargo.toml",
+            "apps/desktop/src-tauri/Cargo.toml",
             "--lib",
             "--no-run",
             "--message-format=json",

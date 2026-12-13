@@ -354,8 +354,8 @@ mod tests {
 
     use super::*;
 
-    const GOLDEN_PATH: &str = "../contracts/tool-registry.golden.json";
-    const GOLDEN: &str = include_str!("../../contracts/tool-registry.golden.json");
+    const GOLDEN_PATH: &str = "../../../contracts/tool-registry.golden.json";
+    const GOLDEN: &str = include_str!("../../../../contracts/tool-registry.golden.json");
 
     fn snapshot() -> Value {
         let tools: Vec<Value> = TOOLS

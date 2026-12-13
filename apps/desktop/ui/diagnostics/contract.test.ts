@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import nativeFixtures from "../../contracts/fixtures/connectivity-native.json";
+import nativeFixtures from "../../../../contracts/fixtures/connectivity-native.json";
 import {
   CONNECTIVITY_LINES,
   decodeConnectivityProjection,

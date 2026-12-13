@@ -82,7 +82,7 @@ jobs:
 
       - name: Run real discovery
         shell: pwsh
-        working-directory: src-tauri
+        working-directory: apps/desktop/src-tauri
         run: |
-          New-Item -ItemType Directory -Force -Path ..\dist | Out-Null
+          New-Item -ItemType Directory -Force -Path ..\..\..\dist | Out-Null
           cargo test --lib e2e_windows_dsh_desktop_is_discovered -- --ignored --nocapture

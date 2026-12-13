@@ -17,7 +17,10 @@ const readSource = (relative: string) =>
 describe("Windows installer localization", () => {
   it("keeps both supported installer formats in Simplified Chinese", () => {
     const config = JSON.parse(
-      readFileSync(resolve(process.cwd(), "src-tauri/tauri.conf.json"), "utf8"),
+      readFileSync(
+        resolve(process.cwd(), "apps/desktop/src-tauri/tauri.conf.json"),
+        "utf8",
+      ),
     );
 
     expect(config.bundle.windows.nsis).toEqual({
@@ -33,20 +36,30 @@ describe("Windows installer localization", () => {
   });
 
   it("installs WebView2 from the official installer when it is missing", () => {
-    const standalone = readSource("src-tauri/windows/installer.nsi");
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
     const build = readSource("deploy/self-update/build-local.mjs");
 
     expect(standalone).toContain("{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
-    expect(standalone).toContain('File "/oname=$PLUGINSDIR\\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2_BOOTSTRAPPER}"');
+    expect(standalone).toContain(
+      'File "/oname=$PLUGINSDIR\\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2_BOOTSTRAPPER}"',
+    );
     const main = standalone.slice(standalone.indexOf('Section "安装 YesChoy"'));
-    expect(main.indexOf("Call KaifanEnsureWebView2")).toBeLessThan(main.indexOf("SectionEnd"));
+    expect(main.indexOf("Call KaifanEnsureWebView2")).toBeLessThan(
+      main.indexOf("SectionEnd"),
+    );
     expect(build).toContain("-DWEBVIEW2_BOOTSTRAPPER=");
   });
 
   it("stops every supported installed executable before an upgrade writes files", () => {
-    const hook = readSource("src-tauri/windows/installer-hooks.nsh");
-    const standalone = readSource("src-tauri/windows/installer.nsi");
-    const native = readSource("src-tauri/src/lib.rs");
+    const hook = readSource(
+      "apps/desktop/src-tauri/windows/installer-hooks.nsh",
+    );
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
+    const native = readSource("apps/desktop/src-tauri/src/lib.rs");
 
     const eventName = "Local\\YesChoyDesktopInstallerShutdown_v1";
     expect(hook).toContain(eventName);
@@ -113,7 +126,9 @@ describe("Windows installer localization", () => {
   });
 
   it("retires installs under earlier names only after the new files are written", () => {
-    const standalone = readSource("src-tauri/windows/installer.nsi");
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
     const retire = standalone.match(
       /^Function KaifanRetireOldName\n([\s\S]*?)^FunctionEnd/m,
     )?.[1];
@@ -139,7 +154,9 @@ describe("Windows installer localization", () => {
   });
 
   it("clears the Tauri-installed 开饭 test build from both installers", () => {
-    const hook = readSource("src-tauri/windows/installer-hooks.nsh");
+    const hook = readSource(
+      "apps/desktop/src-tauri/windows/installer-hooks.nsh",
+    );
     const retire = hook.match(
       /^Function KaifanRetireTestBuild\n([\s\S]*?)^FunctionEnd/m,
     )?.[1];
@@ -165,7 +182,9 @@ describe("Windows installer localization", () => {
     expect(hook).toMatch(
       /^!macro NSIS_HOOK_POSTINSTALL\n\s+Call KaifanRetireTestBuild\n!macroend/m,
     );
-    const standalone = readSource("src-tauri/windows/installer.nsi");
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
     expect(
       standalone.match(
         /^Function KaifanRetireOldName\n([\s\S]*?)^FunctionEnd/m,
@@ -178,7 +197,9 @@ describe("Windows installer localization", () => {
   });
 
   it("handles Tauri updater launches without an unattended directory wizard", () => {
-    const standalone = readSource("src-tauri/windows/installer.nsi");
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
     const initialization =
       standalone.match(/^Function \.onInit\n([\s\S]*?)^FunctionEnd/m)?.[1] ??
       "";
@@ -195,7 +216,9 @@ describe("Windows installer localization", () => {
   });
 
   it("always restarts the assistant after a successful standalone upgrade", () => {
-    const standalone = readSource("src-tauri/windows/installer.nsi");
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
 
     expect(standalone).toContain("Function .onInstSuccess");
     expect(standalone).toContain(

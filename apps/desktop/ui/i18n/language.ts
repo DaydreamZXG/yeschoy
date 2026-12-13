@@ -58,7 +58,7 @@ export function applyHtmlLang(value: Language): void {
 }
 
 /**
- * 把语言告诉原生侧（`src-tauri/src/ui_language.rs`）。
+ * 把语言告诉原生侧（`apps/desktop/src-tauri/src/ui_language.rs`）。
  *
  * 原生自己画的东西 —— Windows 关闭窗口时的 MessageBox、安装项的位置标签、
  * OAuth 回调页 —— 不经过 i18next，只能靠这一句知道该说哪种语言。

@@ -101,8 +101,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            src-tauri/target
-          key: ${{ runner.os }}-${{ runner.arch }}-yeschoy-ci-v1-${{ hashFiles('rust-toolchain.toml', 'src-tauri/Cargo.lock') }}
+            apps/desktop/src-tauri/target
+          key: ${{ runner.os }}-${{ runner.arch }}-yeschoy-ci-v1-${{ hashFiles('rust-toolchain.toml', 'apps/desktop/src-tauri/Cargo.lock') }}
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -124,10 +124,10 @@ jobs:
           python-version: "3.12"
 
       - name: Check current Rust formatting
-        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
+        run: cargo fmt --check --manifest-path apps/desktop/src-tauri/Cargo.toml
 
       - name: Clippy current native targets
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
 
       # Use the runner's native temporary directories. Never invoke Cargo with
       # TEMP/TMP redirected to a WSL UNC path (the original LNK1327 failure).
@@ -135,4 +135,4 @@ jobs:
         run: python scripts/ci/run-rust-tests.py
 
       - name: Compile application binary (not an installer)
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --bin yeschoy-desktop
+        run: cargo build --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --bin yeschoy-desktop

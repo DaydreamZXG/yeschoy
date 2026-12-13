@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
  * 2. `kaifan.css` 只放 `@import`，顺序就是层叠顺序；`styles/` 下的文件一份都不能
  *    漏掉（漏了的那份不会报错，只是样式悄悄没了）。
  */
-const KAIFAN = resolve(process.cwd(), "src/kaifan");
+const KAIFAN = resolve(process.cwd(), "apps/desktop/ui/kaifan");
 
 const SHORT_CLASSES =
   `a alt app ask b b2 bad bar bc big bk bp br bx c cd chk cl cn cnp cta d
