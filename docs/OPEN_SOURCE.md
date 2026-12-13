@@ -16,7 +16,9 @@
 1. 在 GitHub 仓库 Settings → Secrets and variables → Actions → **Variables** 里新建 `DEPLOY_HOST`，值填下载服务器地址。发版流程不再把 IP 写在源码里。
 2. 远程模型目录：在同一页 **Variables** 里新建 `YESCHOY_MODEL_CATALOG_URL`，官方仓库填 `https://ergou.qzz.io/apps/model-catalog.json`。`yeschoy-release.yml` 的 windows/macos 打包步骤只在官方仓库（`DaydreamZXG/yeschoy`）读取它；fork 或变量为空时不编入地址，客户端只用内置目录。**其他站点不要填 ergou 的地址**，要用远程目录请换成自己的 https 地址并自己发布。本地 `build-local.mjs` 同样读这个环境变量（必须 https://，空值不编入）。
    - 客户端行为：启动时拉取 `<地址>` 和 `<地址>.sha256`，sha256 不符、schema 不合法、`verifiedAt` 不比当前新、网络失败时都保留当前目录（缓存或内置），不会变空。
-   - 发布：`node scripts/ops/publish-model-catalog.mjs --to /srv/yeschoy-download/public/apps`（在下载服务器上执行），发布前把 `catalog.json` 的 `verifiedAt` 改成新日期。
+   - 发布：`src/model-profiles/catalog.json` 合入 `main` 后会触发 **Publish YesChoy model catalog**。工作流验证目录并将 JSON 和 SHA-256 一起提交到专用 `model-catalog` 分支；变更内容时必须提高 `verifiedAt`。也可在 `main` 上手动运行，内容不变时复用已发布提交。
+   - [GitHub Raw 正式源](https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json)与 [Gitee Raw 国内镜像](https://gitee.com/zeng-xiangguo/yeschoy/raw/model-catalog/model-catalog.json)均在原地址加 `.sha256` 读取校验文件。镜像使用 `yeschoy-release` 下的 `GITEE_TOKEN`，只更新 Gitee 的 `model-catalog` 分支；失败会告警，可手动重跑，不影响 GitHub 发布。
+   - 旧客户端仍访问 ergou；过渡期可在下载服务器用 `node scripts/ops/publish-model-catalog.mjs --to /srv/yeschoy-download/public/apps` 同步同一版目录。该工作流不改安装包或应用内更新源。
 3. 如果官方包要用安装包镜像，把 `YESCHOY_APP_MIRROR_HOST`、`YESCHOY_APP_MIRROR_ADDR` 作为 env 加到上述打包步骤里（值从仓库变量读取）。不加也能用，只是没有镜像。
 
 ## 站点接入
