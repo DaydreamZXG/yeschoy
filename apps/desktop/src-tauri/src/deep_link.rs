@@ -1,6 +1,8 @@
 //! `yeschoy://connect` 深链接的接线：插件收到的网址交给 `station_connect`，
 //! 兑换连接码放进后台任务。规则都在 `station_connect` 里，这里只管 Tauri。
 
+use std::sync::Mutex;
+
 use tauri::{AppHandle, Listener, Manager, Runtime};
 use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -16,6 +18,11 @@ pub(crate) fn wire<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri_plugin_de
         station_connect::resend_pending_confirmations(&TauriEvents::broadcast(
             app_for_sync.clone(),
         ));
+        // 先重发旧的待确认站点，再处理等界面的链接：后者会自己发 confirm_required，不会重复。
+        let waiting = std::mem::take(&mut *waiting_for_renderer());
+        if !waiting.is_empty() {
+            process(&app_for_sync, &waiting);
+        }
     });
     let app_for_events = app.clone();
     app.deep_link().on_open_url(move |event| {
@@ -43,12 +50,26 @@ pub(crate) fn wire<R: Runtime>(app: &AppHandle<R>) -> Result<(), tauri_plugin_de
     Ok(())
 }
 
+/// 窗口刚从轻量后台重建、界面还没挂好监听时收到的链接。这时发出的进度事件没人听，
+/// 等界面发来 station-trust-sync 再处理。
+fn waiting_for_renderer() -> std::sync::MutexGuard<'static, Vec<String>> {
+    static WAITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn deliver<R: Runtime>(app: &AppHandle<R>, urls: &[String]) {
-    // 窗口在轻量后台里被释放了的话先建回来：要用户在界面里点「信任并继续」。
-    // 新界面挂载后会发 station-trust-sync，把这里暂存的站点再要一遍。
-    if !urls.is_empty() {
-        crate::native_shell::restore_released_window(app);
+    if urls.is_empty() {
+        return;
     }
+    // 窗口在轻量后台里被释放了的话先建回来：要用户在界面里点「信任并继续」。
+    if crate::native_shell::restore_released_window(app) {
+        waiting_for_renderer().extend_from_slice(urls);
+        return;
+    }
+    process(app, urls);
+}
+
+fn process<R: Runtime>(app: &AppHandle<R>, urls: &[String]) {
     let exchange = |request: StationConnectRequest| {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {

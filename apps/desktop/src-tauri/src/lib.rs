@@ -231,7 +231,7 @@ pub fn run() {
 /// 托盘菜单里的「退出…」：问的是退出时应用的设置怎么办。
 fn ask_how_to_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     #[cfg(target_os = "windows")]
-    if let Some(window) = native_shell::main_window(app) {
+    if let Some(window) = native_shell::show_main_window(app) {
         handle_windows_close(&window.as_ref().window());
     }
     #[cfg(not(target_os = "windows"))]
@@ -239,12 +239,7 @@ fn ask_how_to_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 fn focus_main_webview<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    native_shell::hide_tray(app);
-    if let Some(window) = native_shell::main_window(app) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    let _ = native_shell::show_main_window(app);
 }
 
 fn register_runtime_stops(app: &tauri::AppHandle) -> Result<(), std::io::Error> {
@@ -325,11 +320,7 @@ fn request_close_choice<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     // Persist the intent in memory until acknowledged. A click before the
     // renderer listener is ready is read back when the global host mounts.
     shutdown().request_close_choice();
-    native_shell::hide_tray(app);
-    if let Some(window) = native_shell::main_window(app) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    if let Some(window) = native_shell::show_main_window(app) {
         if window.emit(CLOSE_CHOICE_EVENT, ()).is_err() {
             log::warn!("desktop_shutdown stage=close_choice_emit_failed");
         }

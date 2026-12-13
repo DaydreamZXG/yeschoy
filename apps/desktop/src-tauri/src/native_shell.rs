@@ -118,10 +118,7 @@ pub(crate) fn show_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             TRAY_OPEN => crate::focus_main_webview(app),
-            TRAY_QUIT => {
-                crate::focus_main_webview(app);
-                crate::ask_how_to_close(app);
-            }
+            TRAY_QUIT => crate::ask_how_to_close(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -147,8 +144,6 @@ pub(crate) fn hide_tray<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// 系统提示框的按钮文字跟着系统语言走：英文 Windows 上正文写「是/否」，按钮却是 Yes/No。
-/// 在提示框出现的那一刻把三个按钮改成我们自己的字，正文就能照着按钮写。
 /// 轻量后台里把窗口销毁时置位，由紧接着的那次 `ExitRequested` 消费掉（见 `take_window_release`）。
 static RELEASING_WINDOW: AtomicBool = AtomicBool::new(false);
 
@@ -165,11 +160,9 @@ pub(crate) fn prepare_main_window<R: Runtime>(webview: &WebviewWindow<R>) -> tau
     Ok(())
 }
 
-/// 取主窗口；在轻量后台里被释放了，就按 tauri.conf.json 里的那份配置重新建一个。
-pub(crate) fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
-    if let Some(window) = app.get_webview_window("main") {
-        return Some(window);
-    }
+/// 按 tauri.conf.json 里的那份配置把主窗口重新建出来。`focus` 为假时不抢焦点：
+/// 用户正在别的应用里干活，网页发来的连接请求不该把他拽过来。
+fn rebuild_main_window<R: Runtime>(app: &AppHandle<R>, focus: bool) -> Option<WebviewWindow<R>> {
     RELEASING_WINDOW.store(false, Ordering::SeqCst);
     let config = app
         .config()
@@ -178,8 +171,8 @@ pub(crate) fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindo
         .iter()
         .find(|window| window.label == "main")?
         .clone();
-    let built =
-        tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|builder| builder.build());
+    let built = tauri::WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|builder| builder.focused(focus).build());
     match built {
         Ok(window) => {
             if let Err(error) = prepare_main_window(&window) {
@@ -195,13 +188,35 @@ pub(crate) fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindo
     }
 }
 
+/// 取主窗口；在轻量后台里被释放了就重建一个。
+fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    app.get_webview_window("main")
+        .or_else(|| rebuild_main_window(app, true))
+}
+
+/// 把主窗口拿到最前面（需要时先重建），然后收起托盘。
+/// 重建失败时托盘留着：那是用户唯一的回来和退出入口。
+pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    let window = main_window(app)?;
+    hide_tray(app);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    Some(window)
+}
+
 /// 窗口在轻量后台里被释放了才重建，不抢焦点。给不该把窗口拉到前面、
 /// 但又需要界面在场的事件用（比如网页发来的连接请求）。
-pub(crate) fn restore_released_window<R: Runtime>(app: &AppHandle<R>) {
-    if app.get_webview_window("main").is_none() {
-        hide_tray(app);
-        let _ = main_window(app);
+/// 返回真表示这次新建了窗口，界面还在加载，发给它的事件要等它就绪。
+pub(crate) fn restore_released_window<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if app.get_webview_window("main").is_some() {
+        return false;
     }
+    let Some(_) = rebuild_main_window(app, false) else {
+        return false;
+    };
+    hide_tray(app);
+    true
 }
 
 /// 窗口收进托盘，界面整个释放，只留进程里的本地转发。
@@ -227,6 +242,8 @@ pub(crate) fn release_to_tray<R: Runtime>(window: &Window<R>) -> Result<(), Stri
         })
         .map_err(|_| "window_release_failed".to_string())
 }
+/// 系统提示框的按钮文字跟着系统语言走：英文 Windows 上正文写「是/否」，按钮却是 Yes/No。
+/// 在提示框出现的那一刻把三个按钮改成我们自己的字，正文就能照着按钮写。
 #[cfg(target_os = "windows")]
 pub(crate) mod labeled_message_box {
     use std::cell::RefCell;
