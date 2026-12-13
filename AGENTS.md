@@ -3,6 +3,8 @@
 本文件写给在这个仓库里干活的代码代理（以及新来的人）。内容来自对整个仓库的通读，涉及路径、命令和约束时尽量给出出处。和代码冲突时以代码为准，并顺手修正本文件。
 
 > 本文件已提交进仓库（Q8）。`CLAUDE.md`、`GEMINI.md` 等别名文件仍被 `.gitignore` 忽略；用别名的代理请直接读本文件。
+>
+> 想先看全貌：根目录的 `ARCHITECTURE.md` 是一页索引，`docs/architecture/11-architecture-after-refactor.md` 是重构之后的现状，每条结论带出处，也列了已知的不一致和没验证的部分。本文件讲干活的规矩，那边讲结构。
 
 ---
 
@@ -63,7 +65,8 @@ pnpm build:download      # 重新生成 public/download.js（已提交进仓库�
 pnpm build:renderer      # 必须先有 dist/：custom-protocol 和 generate_context! 要用
 cargo fmt --check --manifest-path src-tauri/Cargo.toml
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-python3 scripts/ci/run-rust-tests.py       # 和 CI 一样的跑法（见第 9 节）
+python3 scripts/ci/check_module_boundaries.py   # 模块分层检查：文本扫描，不用编译，不到一秒
+python3 scripts/ci/run-rust-tests.py       # 和 CI 一样的跑法（见第 7 节）；一开头就会跑上一条
 cd src-tauri && cargo test --lib <过滤词>  # 本地按模块跑
 ```
 
@@ -84,8 +87,8 @@ python3 -B -m unittest discover -s scripts/ci
 src/                     React 渲染进程（Vite root = src/，入口 src/index.html → main.tsx）
   main.tsx               先 import "./legacyStorage"（必须第一），再 import "./kaifan/entry"
   kaifan/                当前全部界面（「开饭」）。KaifanApp.tsx 是唯一根组件，没有路由
-                         Stage/Boot/Connect/Card/Ledger/News/Settings/Reveal/TrustAsk/Shutdown/WindowBar/Drawer/Fx
-                         Join.tsx（只做编排）+ JoinPick/JoinApps/JoinAlong/JoinNotes/JoinFooter/JoinWork（子组件）+ joinScan/joinPricing/joinActivate（三个 hook）
+                         Stage/Boot/Connect/Card/Ledger/News/Settings/Reveal/TrustAsk/Shutdown/WindowBar/Drawer/Fx/Feedback/OtherApps
+                         Join.tsx（只做编排）+ JoinPick/JoinApps/JoinAlong/JoinNotes/JoinFooter/JoinWork（子组件）+ joinScan/joinPricing/joinActivate（三个 hook）；joinOutcome.ts 把后端的十五种结果状态收成十几种说法
                          overlay.ts（连接站点、名片、面板、接入、登场的叠放规矩，纯 reducer；`coverage()` 算首页被盖住的程度）
                          roster.ts（同学与模型识别规则）、stageState.ts、cardInfo.ts、undo.ts、sound.ts（WebAudio 合成）
                          kaifan.css 只有按层叠顺序排的 @import，样式在 styles/*.css（按屏拆成 7 份，深色）
@@ -101,20 +104,22 @@ src/                     React 渲染进程（Vite root = src/，入口 src/inde
   dev/                   mockIpc.ts + uxaudit.html：在浏览器里用假 IPC 预览界面（?s=<场景>）
   assets/                brand/、icons/（应用图标）、roster/portrait/*.webp、roster/chibi/<id>-<mood>.webp
 src-tauri/               Rust 后端（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
-  src/lib.rs             Builder、插件、state、命令注册（generate_handler!）、关闭/退出流程
-  src/main.rs            先拦截 credential-helper 子命令，再 run()
+  src/lib.rs             组合根：Builder、插件、state、命令注册（generate_handler!）、启动时恢复本地转发、关闭/退出流程
+  src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
+  src/<名字>.rs、src/<名字>/   顶层模块共 60 个，分成 13 层，登记在 scripts/ci/check_module_boundaries.py（见 4.4）；目录没有按层摆
   src/tool_registry.rs   13 个接入应用的唯一清单（ToolId 枚举 + TOOLS 表），快照在 contracts/tool-registry.golden.json
-  src/tool_adapters/     每个应用一份适配器，外加 common.rs（事务写入）、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs
+  src/tool_adapters/     每个应用一份适配器，外加 mod.rs（PreparedAdapter 枚举和 prepare_catalog：写配置的穷尽分派）、recovery.rs（ToolRecovery trait 和 rules：还原规则的穷尽分派）、common.rs（事务写入）、desktop_lifecycle.rs、terminal_launch.rs、desktop_launch.rs
   src/proxy/             从 CC Switch 原样拷贝的协议转换代码，禁止修改（见第 7 节）
-  src/*_bridge.rs        本地转发（claude/codex_responses/opencode/cline/hermes/openclaw，以及 local_bridge 骨架）
-  src/local_bridge/pipeline.rs  Claude/Codex/OpenCode 三座桥共用的转发步骤（读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
+  src/*_bridge.rs        本地转发（claude/codex_responses/opencode/cline/hermes/openclaw）；codex_bridge.rs 只剩常数时间比较 secure_equal（和一个旧网关地址常量）；claude_chat_bridge.rs 经 #[path] 挂成 claude_bridge::chat
+  src/local_bridge.rs、local_bridge/  转发的共用骨架（监听、优雅停机、换凭据不打断在途请求）；pipeline.rs 是 Claude/Codex/OpenCode 三座桥共用的转发步骤（门禁、读体、按型号挑 key、贴头、发站点、原样回流、成功才报验证）；tests.rs 是三桥一致性契约测试，改任何一座桥先跑它
   src/upstream_auth.rs   桥给站点请求贴设备凭据的唯一入口（桥不许直接 import account_v2）
-  src/connection_recovery.rs  加密的原配置备份、三方合并还原
-  src/tool_activation.rs      「接入一个应用」的完整事务（约 5700 行）
-  src/account_v2.rs            站点账户登录、会话、公告、钱包
+  src/tool_activation.rs      「接入一个应用」的入口：命令、ACTIVATION_LOCK、start_runtime、handoff（生产代码不到一千行，其余是测试）。事务本体在 tool_activation/configure.rs；connections.rs 是连接列表和还原入口；models.rs 是型号检查与协议探测；tokens.rs 是站点令牌；tool_activation_key.rs 经 #[path] 挂成 pasted_key，是粘贴密钥的接入
+  src/connection_recovery.rs  加密的原配置备份和还原记录；connection_recovery/merge.rs 是三方合并，follow.rs 是启动时跟着客户端位置和型号目录改配置。引擎不认识任何应用，应用专属的判断问 tool_adapters/recovery.rs
+  src/account_v2.rs            站点账户登录、会话、公告、钱包；account_v2/neutral.rs 读中立的 desktop-connect 站点，app_token.rs 是站点发给本设备的凭据；account_key_session.rs 经 #[path] 挂成 key_session，是粘贴密钥的会话
   src/tool_credentials.rs      钥匙串凭据和 credential-helper CLI
-  src/app_installation/        下载安装 CLI 或桌面应用（SHA-256 校验）
+  src/app_installation/        下载安装 CLI 或桌面应用（SHA-256 校验）：cli、origins、download、catalog、cache、zip_package、platform 各管一块，测试在 tests.rs
   src/*_discovery*.rs          只读的本机应用检测；*_core.rs 是不做 I/O 的纯逻辑
+  src/ipc_contract.rs          注册的命令和 contracts/ipc-commands.golden.json 对齐的测试
   tauri.conf.json 及 overlay、capabilities/default.json、update-channels.json、community-updater.pub、windows/、wix/
 connect/                 站点「一键连接」嵌入脚本，构建到 public/connect.js
 download/                下载嵌入脚本，构建到 public/download.js（逻辑已过时，见第 13 节）
@@ -123,12 +128,14 @@ contracts/               fixtures/connectivity-native.json（诊断投影的线�
 deploy/yeschoy-app/      yeschoy.app 的 nginx 配置、cron、refresh-release.py 及其测试
 deploy/self-update/      构建、签名、公证脚本（build-local.mjs、community-release.mjs 等），README 写了现行发布流程
 deploy/dsh-source-build/ 尚未启用的 DeepSeek Harness 源码构建工具（故意 fail closed）
-scripts/ci/              CI 和发布脚本（run-rust-tests.py、mirror-gitee-release.py、签名和交叉编译）
+scripts/ci/              CI 和发布脚本（run-rust-tests.py、check_module_boundaries.py、mirror-gitee-release.py、签名和交叉编译）
 scripts/qa/              模型目录校验、station-connect 验收脚本、Windows 手工 QA
 scripts/ops/ oss/ governance/  模型目录发布、开源快照清理、治理验收工具（不在 CI 里）
 tests/                   Vitest 的 setup 和 msw
 tools/station-connect-mock/    独立 Rust crate，站点连接接口的本地 mock（cargo run，默认 127.0.0.1:8787）
 docs/                    协议、契约、站长指南、发布说明；docs/ui-redesign/ 只有 UI 参考截图
+                         docs/architecture/ 架构研究和决定记录：README.md 是目录，11 章是重构之后的现状，adr/ 是决定记录，tools/module_graph.py 是依赖度量脚本
+                         docs/adding-a-tool.md 新增一个应用要改哪些地方
 ```
 
 ---
@@ -153,13 +160,14 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ### 4.2 Rust 后端
 
-- **同一个可执行文件也是 CLI**：其他应用会调用 `"<exe>" credential-helper <tool>` 和 `gateway-credential-helper claude_code` 取密钥。`main.rs` 在启动 Tauri 之前处理这两个子命令。不要在 `credential_helper_exit_code()` 之前加任何启动逻辑。退出码：0 正常、64 用法错误、65 无效、69 缺失、70 钥匙串不可用、71 写 stdout 失败。
-- **`lib.rs::run()` 的启动顺序**（有依赖关系，别随意调整）：
-  1. `legacy::move_in()`：迁移 `~/.kaifan` 到 `~/.yeschoy`，必须在任何人碰数据目录之前（日志也在数据目录里）。
-  2. `logging::init()`。
-  3. **最先**注册 single-instance 插件（固定端口只允许一个进程持有），然后注册 deep-link 和 updater。
-  4. `setup` 中初始化 station_trust、probe_marks、deep link 和 runtime stop 注册。
-  5. 后台任务恢复各个本地转发：Codex、Hermes、OpenClaw 必须等 `shell_environment::initialize()` 完成，因为它们读登录 shell 里的 `CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_*`；Claude Code、Claude Desktop、OpenCode、Cline 并行恢复。
+- **同一个可执行文件有三种身份**：桌面应用（不带子命令）、取密钥的 CLI、卸载清理。其他应用会调用 `"<exe>" credential-helper <tool>` 和 `gateway-credential-helper claude_code` 取密钥；「彻底卸载」退出之后，由 `"<exe>" purge-after-exit <pid> <nonce> [--remove-app]` 这个子进程动手删数据（`data_purge.rs`）。`main.rs` 按 `credential_helper_exit_code()`、`purge_helper_exit_code()`、`run()` 的顺序判断，不要在前两个之前加任何启动逻辑。取密钥 CLI 的退出码：0 正常、64 用法错误、65 无效、69 缺失、70 钥匙串不可用、71 写 stdout 失败。
+- **`lib.rs::run()` 的启动顺序**（有依赖关系，别随意调整；完整的表在 `docs/architecture/11-architecture-after-refactor.md` 的 11.4）：
+  1. 仅 Linux：`linux_renderer::prefer_cpu_painting`，要在 WebView 创建之前。
+  2. `legacy::move_in()`：迁移 `~/.kaifan` 到 `~/.yeschoy`，必须在任何人碰数据目录之前（日志也在数据目录里）。
+  3. `logging::init()`，然后 `model_catalog::adopt_cached()` 装上缓存里的远程型号目录。
+  4. 插件里 **最先** 注册 single-instance（固定端口只允许一个进程持有），然后是 deep-link 和 updater。
+  5. `setup` 里依次做：窗口外观、macOS 菜单、`storage::gather_scattered`、`station_trust::initialize`、`probe_marks::initialize`（必须在 `gather_scattered` 之后，它的文件可能刚被收拢过来）、深链接线、`register_runtime_stops`。
+  6. 后台恢复任务：先拿 `ACTIVATION_LOCK`（和接入、还原互斥），串行做 `follow_client_location` 和 `refresh_model_profiles`，再并行恢复各个本地转发。Codex、Hermes、OpenClaw 必须等 `shell_environment::initialize()` 完成，因为它们读登录 shell 里的 `CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_*`；Claude Code、Claude Desktop、OpenCode、Cline 立刻并行恢复。
 - **Tauri 命令约定**：
   - Rust 函数名用 snake_case，通常带版本后缀 `_v1`/`_v2`，或 `_read_only`。
   - 请求和响应结构体用 `#[serde(rename_all = "camelCase", deny_unknown_fields)]`。
@@ -167,9 +175,11 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 新命令必须加进 `lib.rs` 的 `generate_handler!`，同时写进 `contracts/ipc-commands.golden.json`（`ipc_contract.rs` 和 `src/dev/ipcContract.test.ts` 会检查两边一致）。
   - `capabilities/default.json` 只放行了 `core:default` 和窗口控制，其他能力一律通过自定义命令提供。
 - **关闭与退出**：
-  - `CloseRequested` 总是被拦下来。Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`。
-  - 只有用户选「还原并退出」才会恢复设置（`begin_user_shutdown(…, true)`）。更新器重启和安装器关闭只走 `drain_desktop_runtimes`，**永远不还原用户设置**。这条有测试守着（`exit_restore.rs`）。
-  - 还原失败时应用保持运行，可以重试，也可以保留设置后退出。
+  - `CloseRequested` 一律被拦下，不会直接退出。窗口自带的关闭按钮和设置里的「退出客户端」走界面里的对话框（`Shutdown.tsx`）；Alt+F4、任务栏和托盘菜单走系统的关闭：Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`。
+  - 平常的选择只有「恢复原设置并退出」「后台运行」「取消」，没有「直接退出」：不还原就退出的话，靠本机转发的 Codex 和 Claude 桌面版会指向一个没人运行的转发。
+  - 退出时只有用户选「恢复原设置并退出」才会还原设置（`begin_user_shutdown(…, true)`）。应用内更新只做 `request_shutdown` 和 `drain_desktop_runtimes`；Windows 安装器要求关闭时走 `begin_user_shutdown(…, false)`。这两条路**永远不还原用户设置**，有测试守着（`exit_restore.rs`）。
+  - 还原失败时应用保持运行，可以重试，也可以选「保留剩余设置并退出」（只有这时才出现这个选项）。
+  - 「彻底卸载」（`purge_all_data_v1`）是另一条路：先还原，任何一个应用还原失败、或还有 `.sealed` 残留，就什么都不删。
 - **数据目录**：用 `legacy::data_root(home)` 取，通常是 `~/.yeschoy`，迁移未完成时可能还是 `~/.kaifan`，不要硬编码。运行期文件统一放在数据目录下：`logs/`、`state/`（station_trust、probe_marks、更新恢复标记）、`cache/`（安装包缓存），见 `storage.rs`；旧位置的文件会在启动时迁过来。设置页「彻底卸载」走 `data_purge.rs`。
 - **日志**：自写的 `logging.rs`，只记录 Info 及以上，格式为 `component stage=<snake> key=value`。**只记阶段、错误类别和耗时，不记请求体、密钥、账户或路径内容。** 日志位置：`<data_root>/logs/yeschoy.log`（通常是 `~/.yeschoy/logs/yeschoy.log`）。
 - **网络**：站点流量走 `net_route`（`SendWithFallback`）。它跟随系统代理；只有在**连接尚未建立**时才换线路重试。连接建立或响应开始后**绝不重发**，因为站点按次计费。更新器单独使用 reqwest 0.12（`reqwest_updater`）。
@@ -192,6 +202,18 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - 还原是三方合并（原始值 / 我们写的值 / 当前值）：只撤销我们写的、而且没被用户改过的键。
   - 支持 TOML（保留注释）、YAML 和 JSON5。
   - 密钥缺失但目录里已有加密数据时，直接失败，**绝不新生成一把密钥覆盖已有数据**。
+  - 引擎不认识任何应用，生产代码里没有应用名字面量：哪些文件是我们的、整份怎么还、跟随客户端位置怎么改，都问适配器的 `ToolRecovery`（`tool_adapters/recovery.rs`，`rules(ToolId)` 穷尽分派）。三方合并在 `connection_recovery/merge.rs`，启动时的跟随在 `follow.rs`。
+
+### 4.4 模块分层
+
+`src-tauri/src` 的顶层模块（`src/<名字>.rs` 或 `src/<名字>/`）分成 13 层：registry、platform、net、catalog、proxy、station、credentials、bridges、tools、recovery、install、activation、app。每个模块属于哪一层、每一层能引用哪些层，只写在 `scripts/ci/check_module_boundaries.py` 的 `LAYERS` 和 `ALLOWED` 里（逐层的模块清单见 `docs/architecture/11-architecture-after-refactor.md` 的 11.3）。目录没有按层搬；`lib.rs` 和 `main.rs` 是组合根，不受限。
+
+写代码时记住几条：
+
+- 底层不许回头引用高层：`tool_registry` 谁也不引用；`platform`（日志、数据目录、关闭协调等）只引用注册表；站点层（账户、站点信任、连接）不引用任何接入、转发、还原代码。
+- 本地转发（`*_bridge`、`local_bridge`）不许碰站点层，只有一个例外：`upstream_auth`。凭据层（`tool_credentials`）也只有一个例外：`station_origin::connect_origin_is_acceptable`。
+- 越界引用、新模块没登记、登记的模块已不存在、出现名单之外的模块环，`check_module_boundaries.py` 都会失败。层内只允许它点名的两个环（tools 层和 station 层各一个），迁移期的 `KNOWN_VIOLATIONS` 现在是空的。
+- 它是词法扫描：只数生产代码里的 `crate::` 路径，测试、注释和字符串不算。三个 `#[path]` 挂载的文件（`account_key_session.rs`、`tool_activation_key.rs`、`claude_chat_bridge.rs`）算进挂载它们的模块。
 
 ---
 
@@ -225,46 +247,45 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 
 ### 5.1 适配器的写法
 
-适配器没有公共 trait，由 `tool_activation.rs` 按工具 ID `match` 分派。每个适配器模块提供：
+适配器没有一个统一的「适配」trait。写配置和还原各有一个接缝，都靠对 `ToolId` 的穷尽匹配保证新增应用不会漏：
 
-- `prepare(...)` / `prepare_catalog(home, …)`：返回 `Prepared { transaction: FileTransaction, … }`，带有 `changes()`、`commit()`（提交后做严格读回校验）、`validate_existing()` 和 `rollback()`。
-- 本模块自己的 `config_error`。
-- 可选：`refreshed`、`still_ours`、`resume_if_configured`，以及各种还原钩子。
+- **写配置**：`tool_adapters/mod.rs` 的 `PreparedAdapter` 枚举（12 个变体，`Dsh` 同时承载 `dsh_web` 和 `dsh_desktop`）和 `prepare_catalog(home, tool, credential, …)`。每个适配器模块提供 `prepare(...)`，返回 `Prepared { transaction: FileTransaction, … }`，带有 `changes()`、`commit()`（提交后做严格读回校验）、`validate_existing()` 和 `rollback()`；`PreparedAdapter` 逐变体转发这几个方法。`validate_settings` 复用同一份 `prepare`，拿内存里的结果和盘上比。
+- **还原**：每个适配器有一个 `Recovery` 类型，`impl ToolRecovery`（`tool_adapters/recovery.rs`）。trait 的 14 个方法全带默认实现，只覆盖自己有的（`still_ours`、`refreshed`、`followed`、`restore_whole`、`legacy_clean` 等）；`rules(ToolId)` 穷尽分派。
+- 本模块自己的 `config_error`；带本地转发的适配器还有 `resume_if_configured`，启动时由 `lib.rs` 的后台恢复任务调用。
 - 生成配置内容的函数必须是纯函数，接收 `existing: Option<&[u8]>` 和 `home: &Path`，这样测试不会碰到真实的 HOME。
 
 ### 5.2 接入事务的顺序（`configure_desktop_tool_v2`）
 
-1. 校验请求；同一时间只允许一个接入，第二个请求立即拒绝，返回 `activation_already_running`。
-2. 为每个计费分组签发限定范围的站点令牌。
-3. 如果桌面应用正在运行，先优雅退出它，再做快照。
-4. `prepare_adapter`。
-5. `recovery.begin`：先写加密日志，状态为 pending。
-6. 可选：接管 Claude 登录；接管 Codex 历史记录。
-7. 检查是否取消。从这里开始，「发布凭据」和「提交文件」之间不再有取消点。
-8. `tool_credentials::store`，然后 `prepared.commit()`。
-9. 启动本地转发。
-10. 按需打开应用，`recovery.finish`。
+入口在 `tool_activation.rs`，步骤在 `tool_activation/configure.rs`，`attempt` 从上往下读就是顺序（完整的表在 `docs/architecture/11-architecture-after-refactor.md` 的 11.7）：
 
-任何一步失败都要显式回滚：恢复文件、凭据、登录和转发，删除本次签发的令牌，然后 `recovery.abandon`。代码里的原话是「failures require an explicit successful rollback, not a Drop」。
+1. 准入：同一时间只允许一个接入，第二个请求立即拒绝，返回 `activation_already_running`；拿 `ACTIVATION_LOCK` 和跨进程的 `operation_lock`；上一次没做完的接入先还原掉（`finish_interrupted`）。
+2. 认证（`authenticate`）、校验型号（`validate_models`）。
+3. 备料（`stage`）：为每个计费分组签发限定范围的站点令牌；探测协议；如果桌面应用正在运行，先优雅退出它；`prepare_adapter`（纯内存）；`begin_journal`：先写加密日志，状态为 pending；可选：接管 Claude 登录、接管 Codex 历史记录。
+4. 提交前有 6 处取消点，最后一处在接管之后。从「发布凭据」到「提交文件」之间不再有取消点。
+5. 落盘（`apply`）：`tool_credentials::store`，然后 `prepared.commit()`；启动本地转发；需要重开的桌面应用在这里重开；`store.finish`。
+6. 交付（`deliver`）：按需打开应用。打开失败不回滚，设置已经写好，结果是 `launch_failed`。
+
+任何一步失败都要显式回滚（`roll_back`）：恢复文件、Codex 历史、凭据、登录和转发，删除本次签发的令牌，然后 `abandon` 日志。回滚本身失败就保留新旧令牌和 pending 日志，等用户之后还原（fail closed）。`configure.rs` 里的原话是「failures require an explicit successful rollback, not a Drop」。
 
 ### 5.3 新增一个应用
 
-要改的地方大约 20 多个文件，`docs/adding-a-tool.md` 是官方清单（以 ZCode、Cursor++ 为参照）。要点如下：
+官方清单是 `docs/adding-a-tool.md`，逐处写了位置和原因；结构上的来龙去脉在 `docs/architecture/11-architecture-after-refactor.md` 的 11.6。做法是先改 `tool_registry.rs` 这一张表，再照编译器的提示补分支。要点如下：
 
 - Rust：
-  - 先改 `tool_registry.rs`：枚举末尾加变体、`TOOLS` 末尾加一行（`token_code` 两字母且唯一；`helper_served` 只有把 helper 命令写进配置的应用才是 `true`），再重写 golden 快照。扫描列表、接入校验、密钥命名、凭据与还原白名单、退出还原、登出清理会自动跟上；`open_connection.rs` 的穷尽匹配会编译报错提示补分支。
-  - `tool_activation.rs`：`PreparedAdapter`、`prepare_adapter`、`start_local_adapter`、`open_configured_adapter`、`stop_helper_runtime`、`restore_after_failure`、`needs_background`、`legacy_paths`（仍按字符串 `match`，漏了不报错）。
-  - `connection_recovery.rs`：`refreshed_bytes`、`still_ours`/`configuration_matches`、还原钩子、`legacy_clean`。
-  - 桌面应用：`desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS`、`desktop_app_discovery.rs`、`manual_locations.rs` 里的 Windows exe 名、`desktop_lifecycle.rs`。
-  - 如果需要转发：新增转发模块，或复用 `opencode_bridge` 的路由；`lib.rs` 里加 `resume_if_configured`（读登录 shell 环境变量的放进等待 shell 的那一组）；在 `shell_environment.rs` 的 `WANTED` 里加上相关环境变量。
+  - 先写这两处：`tool_adapters/<id>.rs`（`prepare` 返回带 `FileTransaction` 的 `Prepared`，再给它一个 `Recovery` 类型并 `impl ToolRecovery`）和 `tool_registry.rs`（枚举末尾加变体、`TOOLS` 末尾加一行；`token_code` 两字母且唯一；`helper_served` 只有把 helper 命令写进配置的应用才是 `true`），然后 `YESCHOY_UPDATE_GOLDEN=1 cargo test --lib tool_registry` 重写 golden 快照。
+  - 自动跟上的：扫描列表、接入校验、密钥命名、凭据与还原白名单、连接列表、退出还原、彻底卸载、登出清理。往返守卫（`connection_recovery.rs` 的 `every_tool_restores_what_prepare_wrote_and_keeps_what_the_user_added`）会遍历注册表，对新应用跑一遍真实的 `prepare_catalog`、提交、还原，还原规则写错它会红。
+  - **编译器会指出的穷尽匹配**：`tool_adapters/mod.rs` 的 `PreparedAdapter` 和 `prepare_catalog`；`tool_adapters/recovery.rs` 的 `rules`；`tool_activation.rs` 的 `start_runtime` 和 `handoff`。`open_connection.rs` 不用改。
+  - **编译器不会指出的**（按字符串或列表匹配，漏了不报错）：`tool_activation/connections.rs` 的 `needs_background`、`legacy_paths`；带本地转发的应用还要加 `tool_activation.rs` 的 `stop_helper_runtime` 和 `tool_activation/configure.rs` 的 `restore_after_failure`；要退出再重开的桌面应用要加 `desktop_lifecycle.rs` 的 `requires_reload` 和 `configure.rs` 的 `DesktopReloadGuard::drop`；桌面应用检测要补 `desktop_app_discovery_core.rs` 的 `DESKTOP_APP_SPECS`、`desktop_app_discovery.rs`、`manual_locations.rs` 的 Windows exe 名、`app_installation/catalog.rs`；`provider_presets.rs` 的 `only_tools`（只有经本机桥的应用才加）。
+  - 需要本地转发：新增转发模块（用 `local_bridge/` 的骨架和 `pipeline.rs`）或复用 `opencode_bridge` 的路由；适配器里写 `resume_if_configured`，在 `lib.rs` 的后台恢复任务里加上它（读登录 shell 环境变量的放进等待 `shell_environment::initialize()` 的那一组），`register_runtime_stops` 里加停止注册；相关环境变量加进 `shell_environment.rs` 的 `WANTED` 和 `CLEARED_BEFORE_PROBE`。新增的顶层模块要在 `check_module_boundaries.py` 的 `LAYERS` 里登记，不登记的话 `run-rust-tests.py` 一开头就失败。
 - 前端：
   - `ACTIVATION_TOOL_IDS` 及 `activation.test.ts`（`toolRegistry.test.ts` 会核对）。
   - `appCatalog.ts`，图标放进 `src/assets/icons/`。
-  - 接入面板 `Join*.tsx` 和 `join*.ts`（应用专属的分支在 `JoinNotes`、`JoinFooter`、`joinPricing`）、`Reveal.tsx`、`cardInfo.ts`、`undo.ts`。
+  - 按应用写死的字符串（漏了不会编译失败）：`cardInfo.ts` 的 `DIRECT_APPS` 和 `modelRoom`、`joinOutcome.ts` 的 `usesTerminal`、`undo.ts` 的 `LIVE`。
+  - 接入面板 `Join*.tsx` 和 `join*.ts`（应用专属的分支在 `JoinNotes`、`JoinFooter`、`joinPricing`）、`Reveal.tsx`。
   - `src/dev/mockIpc.ts`。
   - `zh.json` 和 `en.json`。
-- 文档：README 的应用表（中文表格和英文列表两处）。
-- `MAX_INSTALLATIONS = 8`（Rust）必须和前端 `activation.ts` 里的 8 一致。
+- 文档：README 的应用表（中文表格和英文列表两处），官网 `public/index.html` 的应用列表。
+- `MAX_INSTALLATIONS = 8`（`tool_adapters/mod.rs`）必须和前端 `activation.ts` 里的 8 一致；加应用不用动它，改上限时两边一起改。
 
 ---
 
@@ -275,10 +296,10 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 1. **用户没点确认，一个字都不写。** 浏览、扫描、看名片都是只读的。
 2. **写配置一律通过 `common::FileTransaction`**：快照 → 提交前确认文件没被外部改过 → `atomic_write`（临时文件、0600、fsync、rename）→ 逐字节读回 → 任何失败就整体回滚。禁止直接 `fs::write` 第三方配置。
 3. **`ensure_safe_target`**：只接受绝对路径；不允许 `..`；祖先目录不能是符号链接（macOS 的 `/var`、`/tmp` 除外）；目标必须是普通文件，且不超过 2 MiB。
-4. **先记日志再写文件**：`recovery.begin` 必须在提交配置之前。
+4. **先记日志再写文件**：`connection_recovery::Store::begin`（接入里由 `begin_journal` 调它）必须在提交配置之前。
 5. **还原只撤我们写的**：用户之后改过的值、自己加的设置、删掉的文件都要尊重。
 6. **渲染进程永远不传路径或进程**：安装位置用不透明 ID（`i{16 hex}`）表示；手动位置只能来自原生文件选择器；runtime 停止靠注册的闭包，不接受 IPC 传来的 PID 或进程名。
-7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发校验本地令牌时用常数时间比较（`codex_bridge::secure_equal`），所有端点（含 `/v1/models`）都要出示本地令牌。
+7. **密钥尽量只放钥匙串**：日志和 IPC 响应里绝不出现密钥；本地转发比对令牌时用常数时间比较（`codex_bridge::secure_equal`）。Claude 桥和 OpenCode 一族的桥，所有端点（含 `/v1/models`）都要出示本地令牌；Codex 桥只服务 `POST /v1/responses`，它的门禁 `codex_authorized` 接受本地令牌，也接受 `config.toml` 里那把限定范围的站点密钥（为了不改已有用户的配置）。
 8. **上游请求不重试**，因为会重复计费。唯一的例外是 Claude 转发在上下文溢出时重试一次。
 9. **站点信任**：第一次连接某个站点，必须由用户在应用里点「信任并继续」。网页触发的 `yeschoy://connect` 不能静默完成登录。内置可信站点只有 `https://yeschoy.com` 和 `https://ai.yeschoy.io`。站点地址必须是 HTTPS，不能是 IP 字面量（`station_origin::connect_origin_is_acceptable`，`connect/stationConnectPage.ts` 里有一份对应实现）。
 10. **出错就关闭（fail closed）**：社区版没有内置公钥时直接禁用更新器，**不跳过签名校验**；发行渠道只在编译期决定，不从登录态或 IPC 推断。
@@ -292,8 +313,10 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - `proxy::tests::vendored_files_are_unmodified` 会校验 sha256（清单在 `proxy/mod.rs` 和 `proxy/VENDOR.md`）。
   - `only_the_bridges_reach_into_the_vendored_code` 规定只有 `codex_responses_bridge.rs` 和 `claude_chat_bridge.rs` 可以引用 `proxy::`。
   - 需要改行为时，在这两个桥接文件里包一层。`src-tauri/src/provider.rs` 也必须和上游字段完全一致。
-- **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查以下文件的源码：`lib.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs`、`connection_recovery.rs`、`tool_credentials.rs`、`shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。重构这些文件时，跑一下 `cargo test --lib exit_restore`。
+- **模块分层**（`scripts/ci/check_module_boundaries.py`，见 4.4）：越界引用、新模块没登记、出现名单之外的模块环，都会失败。它由 `run-rust-tests.py` 最先调用，`ci.yml` 里没有单独的步骤；脚本自己的单测是 `scripts/ci/test_check_module_boundaries.py`。
+- **`exit_restore.rs` 的源码守卫测试**：用 `include_str!` 检查 14 个文件的源码：`exit_restore.rs`、`lib.rs`、`app_update.rs`、`tool_adapters/desktop_lifecycle.rs`、`tool_activation.rs` 及 `tool_activation/{configure,connections,models,tokens}.rs`、`connection_recovery.rs` 及 `connection_recovery/{merge,follow}.rs`、`tool_credentials.rs`、`shutdown_coordinator.rs`。其中会断言特定函数名和调用存在，比如 `drain_desktop_runtimes` 里不能出现 `restore_connection`，以及 `begin_user_shutdown(window.app_handle().clone(), true)`。`exit_restore_fixture_binary_matches_current_sources` 还要求这 14 个文件的磁盘内容和编译进测试的一致。重构这些文件时，跑一下 `cargo test --lib exit_restore`；新拆出来的文件如果会影响退出还原，要加进这份清单。
 - **`scripts/ci/run-rust-tests.py`**：
+  - 一开头先跑 `scripts/ci/check_module_boundaries.py`，分层违规时不用等编译。
   - 要求 7 个点名测试必须存在。名单只写测试函数名，脚本按名字找到唯一的完整路径；名字缺失或重名都会失败，所以挪动测试模块不用改名单。
   - 被 `#[ignore]` 的测试集合必须**正好等于** `ALLOWED_IGNORED` 加 `PLATFORM_IGNORED`。
   - 单线程运行，不允许任何测试被过滤掉。
@@ -359,7 +382,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   - `.cargo/config.toml` 让 msvc 目标静态链接 CRT。
   - `build.rs` 给测试二进制嵌入 common-controls manifest。
   - 给 cmd.exe 的路径要去掉 `\\?\` 前缀，`shell_quote` 会拒绝 cmd 元字符。
-- **大文件**：`tool_activation.rs`、`account_v2.rs`、`connection_recovery.rs` 各有三四千行以上，测试模块在文件底部。改动前先搜索相关函数，不要整文件重写。
+- **大文件**：除 `proxy/` 里原样拷贝的以外，最大的是 `account_v2.rs`（3952 行）、`connection_recovery.rs`（3368）、`tool_activation.rs`（2978）和 `tool_adapters/dsh_web.rs`（2854）。`connection_recovery.rs` 和 `tool_activation.rs` 的生产代码只有 770 和 880 行左右，其余是文件底部的测试模块。改动前先搜索相关函数，不要整文件重写。
 
 ---
 
@@ -377,7 +400,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
   1. `pnpm build:renderer`
   2. `cargo fmt --check`
   3. `cargo clippy --all-targets -D warnings`
-  4. `python scripts/ci/run-rust-tests.py`
+  4. `python scripts/ci/run-rust-tests.py`（先跑 `scripts/ci/check_module_boundaries.py`，再编译并跑全部 Rust 测试；`ci.yml` 里没有单独的分层检查步骤）
   5. `cargo build --bin yeschoy-desktop`
 
 CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件事只在发布流程里做。GitHub Actions 的分钟数很紧（macOS 按 10 倍计费），不要随意增加矩阵维度或放宽超时。
@@ -461,6 +484,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 
 - `download/yeschoyDownload.ts`：仍然走 ergou 和 official/partner，不支持 Linux。线上站点不用它，`public/` 直接链接 `/dl/*` 和 `/api/latest`。
 - 疑似已废弃、没有任何地方引用的脚本：`scripts/rewrite-updater-manifest.mjs`、`scripts/generate-download-manifest.mjs`。
+- `docs/architecture/` 的 01–10 章是重构之前的研究和计划，里面的数字（依赖环、写死的应用名、文件行数）是当时的；现状看 `11-architecture-after-refactor.md`。
 
 容易出错的地方：
 
@@ -485,7 +509,9 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 | `connect/`、`download/` | `pnpm test:unit`；`pnpm build:connect` 或 `pnpm build:download`，并提交 `public/*.js` |
 | `src-tauri/**` | `pnpm build:renderer`（第一次）、`cargo fmt --check`、`cargo clippy … -D warnings`、相关模块的 `cargo test --lib <模块>`；改动较大时跑 `python3 scripts/ci/run-rust-tests.py` |
 | 适配器、还原、退出相关 | 额外跑 `cargo test --lib exit_restore` 和 `cargo test --lib connection_recovery` |
-| 新增 IPC 命令或工具 | Rust 和前端两侧的测试都跑，并更新 `src/dev/mockIpc.ts` |
+| 本地转发（`*_bridge.rs`、`local_bridge/`） | `cargo test --lib local_bridge`（三座桥一致性的契约测试），再跑改到的那座桥自己的测试 |
+| 新增、删除、挪动 `src-tauri/src` 的顶层模块，或加了跨模块引用 | `python3 scripts/ci/check_module_boundaries.py`；想看趋势再跑 `python3 docs/architecture/tools/module_graph.py` |
+| 新增 IPC 命令或工具 | Rust 和前端两侧的测试都跑，并更新 `src/dev/mockIpc.ts`；新增应用照 `docs/adding-a-tool.md` |
 | `deploy/yeschoy-app/` | `python3 -B -m unittest discover -s deploy/yeschoy-app` |
 | `scripts/ci/*.py` | `python3 -B -m unittest discover -s scripts/ci` |
 | `src/model-profiles/catalog.json` | `pnpm verify:catalog`；发布前更新 `verifiedAt` |
