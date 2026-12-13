@@ -141,6 +141,8 @@ describe("refreshModelCatalog adopts what the native side adopted", () => {
     "fetch_failed",
     "hash_unavailable",
     "hash_mismatch",
+    "signature_unavailable",
+    "signature_invalid",
     "invalid_payload",
     "not_newer",
   ] as const)("reports %s as the native side classified it", async (reason) => {

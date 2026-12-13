@@ -175,6 +175,8 @@ jobs:
         env:
           # 远程模型目录：只在官方仓库、且设置了仓库变量时编入；为空则客户端只用内置目录。
           YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+          # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
+          YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Show build log on failure
         if: failure()
         run: tail -n 200 "$OUT"/windows/evidence/*-build.log || true
@@ -281,6 +283,8 @@ jobs:
         env:
           # 远程模型目录：只在官方仓库、且设置了仓库变量时编入；为空则客户端只用内置目录。
           YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+          # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
+          YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Notarize the app
         run: |
           root="$GITHUB_WORKSPACE/$OUT/macos"
@@ -381,6 +385,8 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.94.0
           YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
+          # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
+          YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Show build log on failure
         if: failure()
         run: tail -n 200 "$OUT"/linux/evidence/*-build.log || true

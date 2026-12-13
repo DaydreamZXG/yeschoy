@@ -173,6 +173,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ui
 - **数据目录**：用 `legacy::data_root(home)` 取，通常是 `~/.yeschoy`，迁移未完成时可能还是 `~/.kaifan`，不要硬编码。运行期文件统一放在数据目录下：`logs/`、`state/`（station_trust、probe_marks、更新恢复标记）、`cache/`（安装包缓存），见 `storage.rs`；旧位置的文件会在启动时迁过来。设置页「彻底卸载」走 `data_purge.rs`。
 - **日志**：自写的 `logging.rs`，只记录 Info 及以上，格式为 `component stage=<snake> key=value`。**只记阶段、错误类别和耗时，不记请求体、密钥、账户或路径内容。** 日志位置：`<data_root>/logs/yeschoy.log`（通常是 `~/.yeschoy/logs/yeschoy.log`）。
 - **网络**：站点流量走 `net_route`（`SendWithFallback`）。它跟随系统代理；只有在**连接尚未建立**时才换线路重试。连接建立或响应开始后**绝不重发**，因为站点按次计费。更新器单独使用 reqwest 0.12（`reqwest_updater`）。
+- **远程模型目录**：`model_catalog.rs` 拉 `<url>` 和 `<url>.sha256`；构建时编入了 `YESCHOY_MODEL_CATALOG_PUBKEY`（minisign 公钥）就再要 `<url>.minisig` 并验签，只收 Ed25519 的预哈希签名，缺签名或验不过都保留当前目录。没编入公钥就只看 sha256。发布用 `scripts/ops/publish-model-catalog.mjs`，做法见 `docs/OPEN_SOURCE.md`。
 - **错误类型**：不用 anyhow。项目自己的代码用小型手写枚举，再 `map_err(|_| …)` 丢掉细节，防止信息泄露。`thiserror` 只给 vendored 的 `proxy/` 用。
 - **新增依赖**：`Cargo.toml` 的注释要求只用 `Cargo.lock` 和本地缓存里已有的 crate，保证 `--locked --offline` 能构建。很多依赖用 `=` 锁定了版本，不要随手升级。
 

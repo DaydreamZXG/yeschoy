@@ -29,6 +29,8 @@ export type RemoteCatalogOutcome =
         | "fetch_failed"
         | "hash_unavailable"
         | "hash_mismatch"
+        | "signature_unavailable"
+        | "signature_invalid"
         | "invalid_payload"
         | "not_newer";
     };
@@ -143,6 +145,8 @@ const FALLBACK_REASONS = new Set([
   "fetch_failed",
   "hash_unavailable",
   "hash_mismatch",
+  "signature_unavailable",
+  "signature_invalid",
   "invalid_payload",
   "not_newer",
 ]);
@@ -163,8 +167,8 @@ const FALLBACK_REASONS = new Set([
  * `autoCompactWindow` is written from the native catalog. A refresh that only
  * landed here left auto-compact on whatever shipped in the binary.
  *
- * So the native side fetches, verifies (sha256, schema, strictly newer
- * `verifiedAt`) and caches, and hands back the payload it accepted. Re-parsing
+ * So the native side fetches, verifies (sha256, the minisign signature when the
+ * build embeds a key, schema, strictly newer `verifiedAt`) and caches, and hands back the payload it accepted. Re-parsing
  * it here is deliberate: it is cheap, it keeps this module's validator the
  * single description of the schema the picker relies on, and the two sides
  * cannot silently disagree about what they adopted.

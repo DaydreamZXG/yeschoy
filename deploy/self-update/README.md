@@ -25,7 +25,7 @@ node deploy/self-update/build-local.mjs <windows|macos|macos-finalize|linux> com
 
 - 输出目录必须在仓库的 `release/internal/` 下（已被 gitignore）；脚本不会覆盖已有的安装包。
 - 固定用 Rust 1.94.0（开发和 CI 用 1.95）。社区版构建会注入 `src-tauri/community-updater.pub` 作为更新公钥。
-- 可选环境变量：`YESCHOY_MODEL_CATALOG_URL`（远程模型目录，必须是 https）、`YESCHOY_CARGO_XWIN`、`YESCHOY_NSIS_HOME`、`YESCHOY_ZIG`。
+- 可选环境变量：`YESCHOY_MODEL_CATALOG_URL`（远程模型目录，必须是 https）、`YESCHOY_MODEL_CATALOG_PUBKEY`（目录的 minisign 公钥，设了客户端就要求目录带签名）、`YESCHOY_CARGO_XWIN`、`YESCHOY_NSIS_HOME`、`YESCHOY_ZIG`。
 - `official`、`partner` 两个旧版别仍然被接受，只用于桥接：设 `YESCHOY_BRIDGE_TO_COMMUNITY=1` 时按社区版编译，但用旧通道的密钥签名，让旧版用户最后一次从旧通道升级到社区版。
 
 ## 本目录的文件

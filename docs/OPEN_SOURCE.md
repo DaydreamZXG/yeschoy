@@ -16,8 +16,15 @@
 ## 仓库变量（可选，只做一次）
 
 1. 远程模型目录：在 GitHub 仓库 Settings → Secrets and variables → Actions → **Variables** 里新建 `YESCHOY_MODEL_CATALOG_URL`，官方仓库填 `https://ergou.qzz.io/apps/model-catalog.json`。`release.yml` 的 windows、macos、linux 打包步骤只在官方仓库（`DaydreamZXG/yeschoy`）读取它；fork 或变量为空时不编入地址，客户端只用内置目录。**其他站点不要填 ergou 的地址**，要用远程目录请换成自己的 https 地址并自己发布。本地 `build-local.mjs` 同样读这个环境变量（必须 https://，空值不编入）。
-   - 客户端行为：启动时拉取 `<地址>` 和 `<地址>.sha256`，sha256 不符、schema 不合法、`verifiedAt` 不比当前新、网络失败时都保留当前目录（缓存或内置），不会变空。
-   - 发布：`node scripts/ops/publish-model-catalog.mjs --to /srv/yeschoy-download/public/apps`（在下载服务器上执行），发布前把 `catalog.json` 的 `verifiedAt` 改成新日期。
+   - 客户端行为：启动时拉取 `<地址>` 和 `<地址>.sha256`，sha256 不符、schema 不合法、`verifiedAt` 不比当前新、网络失败时都保留当前目录（缓存或内置），不会变空。构建时还编入了下面的签名公钥，就再拉 `<地址>.minisig` 验签，缺签名或验不过同样保留当前目录。
+   - 发布：`node scripts/ops/publish-model-catalog.mjs --to /srv/yeschoy-download/public/apps`（在下载服务器上执行），发布前把 `catalog.json` 的 `verifiedAt` 改成新日期。不带签名参数时只写目录和 `.sha256`，并在 stderr 提醒「未签名」。
+   - 目录签名（可选，官方仓库建议开）：`.sha256` 和目录放在同一台主机上，只能挡截断，挡不住有人换掉整台主机上的文件；签名的私钥不放在那台主机上，才能挡住。
+     1. 生成密钥对：`minisign -G -p model-catalog.pub -s model-catalog.key`。客户端只认 Ed25519 密钥（公钥以 `RW` 开头）：minisign 0.11 默认就是，更新的版本默认生成别的算法，要加 `-E`。私钥离线保管，不要放进仓库或下载主机。
+     2. 把 `model-catalog.pub` 第二行（公钥，不是密钥）设成仓库变量 `YESCHOY_MODEL_CATALOG_PUBKEY`，和上面的 URL 变量一样只有官方仓库会读。本地 `build-local.mjs` 读同名环境变量，格式不对会直接中止。
+     3. 发布时加参数：`node scripts/ops/publish-model-catalog.mjs --to <目录> --sign-key <私钥文件> --pubkey <同一个公钥>`（需要本机有 `minisign` 命令；密码在终端里输入）。脚本先签、再用 `--pubkey` 验一遍，通过了才把目录、`.sha256`、`.minisig` 一起换上，签不上或验不过就什么都不发。
+     4. **先发布带签名的目录，再发带公钥的新版本。** 老版本不看 `.minisig`，不受影响；编入了公钥的版本遇到没有签名的目录会拒绝，继续用内置目录。
+     5. 没设公钥变量，客户端就只核对 sha256，行为和以前完全一样。公钥是编进程序的，换钥匙得发新版本：旧版本只认旧钥，遇到新钥签的目录会拒绝并继续用内置目录（不会出错，只是收不到目录更新）。
+     6. 已经缓存在本机的目录读取时不重新验签（本机数据目录在用户自己的信任边界内）；从没有公钥的版本升级上来时，旧缓存继续有效，直到拉到下一份更新的、已签名的目录。
 2. 安装包镜像：要用的话，把 `YESCHOY_APP_MIRROR_HOST`、`YESCHOY_APP_MIRROR_ADDR` 作为 env 加到 `release.yml` 的打包步骤里（值从仓库变量读取）。不加也能用，只是没有镜像。
 
 旧流程用过的仓库变量 `DEPLOY_HOST` 已经没有任何 workflow 读取。

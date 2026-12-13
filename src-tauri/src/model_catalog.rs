@@ -26,8 +26,16 @@
 //! The transport is hardened too (D10): no redirects, the response must still
 //! come from the compile-time catalog host, and route selection follows the
 //! same system-proxy-aware path as station traffic.
+//!
+//! The sha256 file lives on the same host as the catalog, so whoever can
+//! replace one can replace both: it catches truncation, not tampering. When the
+//! build embeds `YESCHOY_MODEL_CATALOG_PUBKEY` the catalog must also carry a
+//! minisign signature (`<url>.minisig`) from the matching key, which never
+//! sits on the download host. Without that variable the signature step is
+//! skipped, so a build can only be as strict as the pipeline that made it.
 use crate::net_route::{SendWithFallback, StationRoute};
 use crate::tool_model_profile::{self, Catalog};
+use minisign_verify::{PublicKey, Signature};
 use reqwest::{redirect::Policy, Client};
 use serde::Serialize;
 use serde_json::Value;
@@ -36,9 +44,13 @@ use std::path::PathBuf;
 
 // 远程模型目录：官方包在构建期注入地址；公开构建默认只用内置目录。
 const CATALOG_URL: Option<&str> = option_env!("YESCHOY_MODEL_CATALOG_URL");
+// minisign 公钥（base64，即 .pub 文件第二行）。发布流水线给了才强制验签，见文件头。
+const CATALOG_PUBKEY: Option<&str> = option_env!("YESCHOY_MODEL_CATALOG_PUBKEY");
 const FETCH_TIMEOUT_SECS: u64 = 10;
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SHA_BYTES: usize = 256;
+// .minisig 四行文本，正常不到 400 字节。
+const MAX_SIGNATURE_BYTES: usize = 1024;
 
 /// Accepted input modalities, mirroring the renderer's validator.
 const INPUT_MODALITIES: [&str; 2] = ["text", "image"];
@@ -242,6 +254,65 @@ fn published_hash_matches(published_file: &str, digest: &str) -> bool {
         .is_some_and(|published| published.eq_ignore_ascii_case(digest))
 }
 
+/// 变量设成空串（发布流程里仓库变量没填时就是这样）等于没配，不能当成「配了一把空钥匙」。
+fn configured_key(raw: Option<&'static str>) -> Option<&'static str> {
+    raw.map(str::trim).filter(|key| !key.is_empty())
+}
+
+/// `body` 的 minisign 签名是不是 `public_key` 签的。钥匙或签名文件读不懂一律算不通过。
+///
+/// `allow_legacy` 关着：只收 minisign 默认的预哈希签名（`ED`），不收老式的直接签名（`Ed`）。
+fn signature_verifies(body: &[u8], signature_file: &str, public_key: &str) -> bool {
+    let (Ok(key), Ok(signature)) = (
+        PublicKey::from_base64(public_key),
+        Signature::decode(signature_file),
+    ) else {
+        return false;
+    };
+    key.verify(body, &signature, false).is_ok()
+}
+
+/// 拉目录正文并核对来源。拿到就返回正文，没拿到或没通过就返回原因码。
+///
+/// 核对分两道：哈希文件挡传输中的截断和串页；签名（配了公钥时）挡「下载主机被换成了
+/// 别人的」，因为私钥不在那台主机上。正文、哈希、签名三者要对上同一份字节。
+async fn fetch_verified(
+    client: &Client,
+    catalog_url: &str,
+    expected_host: &str,
+    public_key: Option<&str>,
+) -> Result<String, &'static str> {
+    let body = text(client, catalog_url, MAX_CATALOG_BYTES, expected_host)
+        .await
+        .ok_or("fetch_failed")?;
+    let published = text(
+        client,
+        &format!("{catalog_url}.sha256"),
+        MAX_SHA_BYTES,
+        expected_host,
+    )
+    .await
+    .ok_or("hash_unavailable")?;
+    let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
+    if !published_hash_matches(&published, &digest) {
+        return Err("hash_mismatch");
+    }
+    if let Some(public_key) = public_key {
+        let signature = text(
+            client,
+            &format!("{catalog_url}.minisig"),
+            MAX_SIGNATURE_BYTES,
+            expected_host,
+        )
+        .await
+        .ok_or("signature_unavailable")?;
+        if !signature_verifies(body.as_bytes(), &signature, public_key) {
+            return Err("signature_invalid");
+        }
+    }
+    Ok(body)
+}
+
 impl CatalogProjection {
     /// 这次拉到了更新的一版，并且已经换上。
     pub(crate) fn installed(&self) -> bool {
@@ -278,17 +349,17 @@ pub(crate) async fn refresh(request_id: String) -> Result<CatalogProjection, Str
     else {
         return Ok(bundled_projection(request_id, "fetch_failed"));
     };
-    let sha256_url = format!("{catalog_url}.sha256");
-    let Some(body) = text(&client, catalog_url, MAX_CATALOG_BYTES, &expected_host).await else {
-        return Ok(bundled_projection(request_id, "fetch_failed"));
+    let body = match fetch_verified(
+        &client,
+        catalog_url,
+        &expected_host,
+        configured_key(CATALOG_PUBKEY),
+    )
+    .await
+    {
+        Ok(body) => body,
+        Err(reason) => return Ok(bundled_projection(request_id, reason)),
     };
-    let Some(expected) = text(&client, &sha256_url, MAX_SHA_BYTES, &expected_host).await else {
-        return Ok(bundled_projection(request_id, "hash_unavailable"));
-    };
-    let digest = format!("{:x}", Sha256::digest(body.as_bytes()));
-    if !published_hash_matches(&expected, &digest) {
-        return Ok(bundled_projection(request_id, "hash_mismatch"));
-    }
     // Compare against what is active, not against the bundled copy: a cached
     // revision may already be ahead of the binary.
     let current = tool_model_profile::profile_catalog_verified_at();
@@ -493,6 +564,8 @@ mod tests {
             "fetch_failed",
             "hash_unavailable",
             "hash_mismatch",
+            "signature_unavailable",
+            "signature_invalid",
             "not_newer",
             "invalid_payload",
         ] {
@@ -549,6 +622,174 @@ mod tests {
         assert!(!published_hash_matches(&digest[..32], &digest));
         assert!(!published_hash_matches("", &digest));
         assert!(!published_hash_matches(&"b".repeat(64), &digest));
+    }
+
+    // minisign-verify 自带的测试向量（真实 minisign 产物），签的正文是 b"test"。
+    const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const PREHASHED_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==\n";
+    const LEGACY_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==\n";
+
+    #[test]
+    fn a_genuine_signature_verifies_only_the_bytes_it_signed() {
+        assert!(signature_verifies(b"test", PREHASHED_SIGNATURE, KEY));
+        // 改一个字节、多一个换行，都不是当初签的那份。
+        assert!(!signature_verifies(b"Test", PREHASHED_SIGNATURE, KEY));
+        assert!(!signature_verifies(b"test\n", PREHASHED_SIGNATURE, KEY));
+        assert!(!signature_verifies(b"", PREHASHED_SIGNATURE, KEY));
+    }
+
+    #[test]
+    fn a_signature_from_another_key_or_a_broken_file_never_verifies() {
+        // 钥匙里的公钥部分改一位：key id 还对得上，必须靠真正的 Ed25519 校验挡住。
+        let other_key = KEY.replace("TaLn73Y7", "TaLn73Y8");
+        assert_ne!(other_key, KEY);
+        assert!(
+            PublicKey::from_base64(&other_key).is_ok(),
+            "must still decode"
+        );
+        assert!(!signature_verifies(
+            b"test",
+            PREHASHED_SIGNATURE,
+            &other_key
+        ));
+        // key id 都不一样。
+        let other_id = KEY.replace("CGA9i53m", "CGA9j53m");
+        assert_ne!(other_id, KEY);
+        assert!(!signature_verifies(b"test", PREHASHED_SIGNATURE, &other_id));
+        // 签名里的 Ed25519 部分被改过。
+        let forged = PREHASHED_SIGNATURE.replace("z7SrlQgX", "z7SrlQgY");
+        assert_ne!(forged, PREHASHED_SIGNATURE);
+        assert!(Signature::decode(&forged).is_ok(), "must still decode");
+        assert!(!signature_verifies(b"test", &forged, KEY));
+        // 读不懂的钥匙和签名。
+        assert!(!signature_verifies(
+            b"test",
+            PREHASHED_SIGNATURE,
+            "not a key"
+        ));
+        assert!(!signature_verifies(b"test", PREHASHED_SIGNATURE, ""));
+        assert!(!signature_verifies(b"test", "", KEY));
+        assert!(!signature_verifies(b"test", "untrusted comment: x\n", KEY));
+    }
+
+    /// 老式（`Ed`，非预哈希）签名是 minisign 的 `-l` 选项才会产出的，发布流水线用不到。
+    #[test]
+    fn a_legacy_algorithm_signature_is_refused() {
+        assert!(!signature_verifies(b"test", LEGACY_SIGNATURE, KEY));
+    }
+
+    #[test]
+    fn an_empty_key_setting_means_unsigned_not_an_empty_key() {
+        assert_eq!(configured_key(None), None);
+        assert_eq!(configured_key(Some("")), None);
+        assert_eq!(configured_key(Some("  \n")), None);
+        assert_eq!(configured_key(Some(" abc\n")), Some("abc"));
+    }
+
+    /// 按路径应答的本地桩，目录、哈希、签名三个请求都能答。
+    async fn routes(files: Vec<(&'static str, String)>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            while let Ok((mut connection, _)) = listener.accept().await {
+                let files = files.clone();
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let length = connection.read(&mut request).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&request[..length]).into_owned();
+                    let path = head.split_whitespace().nth(1).unwrap_or("/");
+                    let reply = match files.iter().find(|(served, _)| *served == path) {
+                        Some((_, body)) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        ),
+                        None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned(),
+                    };
+                    let _ = connection.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (url, handle)
+    }
+
+    fn digest_of(body: &str) -> String {
+        format!(
+            "{:x}  model-catalog.json\n",
+            Sha256::digest(body.as_bytes())
+        )
+    }
+
+    async fn fetch_from(
+        files: Vec<(&'static str, String)>,
+        public_key: Option<&str>,
+    ) -> Result<String, &'static str> {
+        let (url, server) = routes(files).await;
+        let result = fetch_verified(
+            &fetch_client(),
+            &format!("{url}/model-catalog.json"),
+            "127.0.0.1",
+            public_key,
+        )
+        .await;
+        server.abort();
+        result
+    }
+
+    fn served(body: &str, signature: Option<&str>) -> Vec<(&'static str, String)> {
+        let mut files = vec![
+            ("/model-catalog.json", body.to_owned()),
+            ("/model-catalog.json.sha256", digest_of(body)),
+        ];
+        if let Some(signature) = signature {
+            files.push(("/model-catalog.json.minisig", signature.to_owned()));
+        }
+        files
+    }
+
+    #[tokio::test]
+    async fn a_signed_catalog_is_adopted_when_a_key_is_embedded() {
+        let files = served("test", Some(PREHASHED_SIGNATURE));
+        assert_eq!(fetch_from(files, Some(KEY)).await.as_deref(), Ok("test"));
+    }
+
+    /// 没编入公钥：保持只看哈希的老行为，哪怕发布端根本没放签名文件。
+    #[tokio::test]
+    async fn without_an_embedded_key_the_signature_is_not_asked_for() {
+        assert_eq!(
+            fetch_from(served("test", None), None).await.as_deref(),
+            Ok("test")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_embedded_key_makes_a_missing_signature_fatal() {
+        assert_eq!(
+            fetch_from(served("test", None), Some(KEY)).await,
+            Err("signature_unavailable")
+        );
+    }
+
+    /// 下载主机被换掉的场景：攻击者能同时改正文和哈希，但拿不出对应的签名。
+    #[tokio::test]
+    async fn a_replaced_body_with_a_matching_hash_still_fails_the_signature() {
+        let files = served("tesT", Some(PREHASHED_SIGNATURE));
+        assert_eq!(fetch_from(files, Some(KEY)).await, Err("signature_invalid"));
+    }
+
+    #[tokio::test]
+    async fn a_hash_mismatch_is_reported_before_the_signature_is_considered() {
+        let mut files = served("test", Some(PREHASHED_SIGNATURE));
+        files[1].1 = format!("{}\n", "0".repeat(64));
+        assert_eq!(fetch_from(files, Some(KEY)).await, Err("hash_mismatch"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_hash_or_body_is_reported_as_such() {
+        let mut files = served("test", Some(PREHASHED_SIGNATURE));
+        files.remove(1);
+        assert_eq!(fetch_from(files, Some(KEY)).await, Err("hash_unavailable"));
+        assert_eq!(fetch_from(Vec::new(), Some(KEY)).await, Err("fetch_failed"));
     }
 
     /// 重定向目标是一台能正常应答的服务器：如果客户端重新允许跟随重定向，

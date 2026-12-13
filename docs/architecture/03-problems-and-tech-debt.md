@@ -75,7 +75,7 @@
 - **证据。** 远程目录只用同一主机上的 `.sha256` 校验。拉取用普通 reqwest，不走 `net_route`，会跟随重定向。之后通过 `refresh_model_profiles` 改写已接入应用的配置（见 02 · 2.6）。
 - **影响。** 拿到目录主机控制权的人，可以修改所有用户的第三方配置。好在改写受 `FileTransaction` 和「只改我们写的键」约束，范围有限。
 - **去向。** 先在 [10](10-open-questions.md) 决定信任模型，比如用 minisign 签名，复用更新器的公钥体系。
-- **处理。**（Q3 起步加固，已修传输层）拉取改走 `net_route`（`station_route` + `send_with_fallback`，和站点流量同一套线路选择），客户端 `https_only` + `Policy::none()` 不跟随重定向，并逐次核对响应仍来自编译期 `CATALOG_URL` 的主机；哈希比对从前缀比较改成「发布值必须等于计算值」的等值比较（`published_hash_matches`）。三个新测试钉住：重定向（目标服务器可用也拒）、异主机响应、哈希等值。内容信任模型（minisign 签名）仍待 10 决定，故本条保持「传输已修、信任链待决」。
+- **处理。**（Q3 起步加固，已修传输层）拉取改走 `net_route`（`station_route` + `send_with_fallback`，和站点流量同一套线路选择），客户端 `https_only` + `Policy::none()` 不跟随重定向，并逐次核对响应仍来自编译期 `CATALOG_URL` 的主机；哈希比对从前缀比较改成「发布值必须等于计算值」的等值比较（`published_hash_matches`）。三个新测试钉住：重定向（目标服务器可用也拒）、异主机响应、哈希等值。内容信任模型在 P8 加了可选的 minisign 签名校验（`fetch_verified`、`signature_verifies`、构建变量 `YESCHOY_MODEL_CATALOG_PUBKEY`、`publish-model-catalog.mjs --sign-key`）：编入公钥才强制，只收 Ed25519 的预哈希签名；缓存读取时不重新验签。10 个新 Rust 测试用 `minisign-verify` 自带的真实签名向量，覆盖「正文与哈希一起被换仍过不了签名」「缺签名」「老式签名」「错钥匙」，做过 3 处变异检查；发布脚本另有 6 个 vitest（用桩 minisign）。**状态：代码已改，没有关闭。** 真实密钥、下载主机上的 `.minisig`、仓库变量都还没有，生产构建在那之前仍只靠 sha256（见 10 · Q3）。
 
 ### D11【低】前端站点来源校验和 Rust 不一致
 

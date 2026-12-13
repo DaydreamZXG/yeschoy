@@ -39,6 +39,8 @@ hyper-util = { version = "0.1.20", default-features = false, features = ["client
 json5 = "0.4"
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
 log = "0.4"
+# 模型目录的内容签名校验：和更新插件是同一个 crate（零依赖），0.2.5 本来就在 lock 与本地缓存里。
+minisign-verify = "=0.2.5"
 quick-xml = "0.42"
 reqwest = { version = "=0.13.2", default-features = false, features = ["json", "native-tls", "socks", "stream"] }
 rusqlite = { version = "=0.32.1", features = ["bundled"] }

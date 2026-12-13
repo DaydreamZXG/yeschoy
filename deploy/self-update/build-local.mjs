@@ -43,6 +43,16 @@ const catalogUrl = (process.env.YESCHOY_MODEL_CATALOG_URL || '').trim();
 if (catalogUrl && !catalogUrl.startsWith('https://')) throw new Error('YESCHOY_MODEL_CATALOG_URL must start with https://');
 if (catalogUrl) env.YESCHOY_MODEL_CATALOG_URL = catalogUrl;
 else delete env.YESCHOY_MODEL_CATALOG_URL;
+// 模型目录签名公钥（可选）：编入后客户端只认带 .minisig 的目录；空值不编入，客户端只核对 sha256。
+// 格式不对就在这里中止，免得发出一个永远验不过目录的包。minisign 公钥 = "Ed" + 8 字节 key id + 32 字节公钥。
+const catalogKey = (process.env.YESCHOY_MODEL_CATALOG_PUBKEY || '').trim();
+if (catalogKey) {
+  const raw = Buffer.from(catalogKey, 'base64');
+  if (raw.length !== 42 || raw.subarray(0, 2).toString('latin1') !== 'Ed' || raw.toString('base64') !== catalogKey) {
+    throw new Error('YESCHOY_MODEL_CATALOG_PUBKEY must be the base64 line of a minisign .pub file');
+  }
+  env.YESCHOY_MODEL_CATALOG_PUBKEY = catalogKey;
+} else delete env.YESCHOY_MODEL_CATALOG_PUBKEY;
 for (const name of ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_DIR', 'TAURI_CONFIG', 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_ISSUER', 'APPLE_API_KEY_PATH', 'APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD', 'APPLE_SIGNING_IDENTITY']) delete env[name];
 function run(command, args, overrides = {}, timeout = 1800000) {
   const result = spawnSync(command, args, { cwd: repo, env: { ...env, ...overrides }, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout });

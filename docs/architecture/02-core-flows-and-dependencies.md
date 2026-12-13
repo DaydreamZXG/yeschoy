@@ -116,10 +116,10 @@ flowchart TD
 ## 2.6 模型目录刷新
 
 1. 内置目录 `src/model-profiles/catalog.json` 由 Rust 用 `include_str!` 编译进程序，前端也读同一份。
-2. `refresh_model_catalog_v1` 拉取远程目录，只用同一主机上的 `.sha256` 文件校验。拉取用的是普通 reqwest，不走 `net_route`，会跟随重定向。
-3. 校验通过后，`model_catalog` 调用 `connection_recovery::refresh_model_profiles`（`model_catalog.rs:287` 附近），改写已接入应用的配置。
+2. `refresh_model_catalog_v1` 拉取远程目录：走 `net_route`、不跟随重定向、核对响应来自编译期给定的主机。先用同一主机上的 `.sha256` 校验；构建时编入了 `YESCHOY_MODEL_CATALOG_PUBKEY`，再要 `.minisig` 并验 minisign 签名（`model_catalog::fetch_verified`）。没编入公钥就没有这一步。
+3. 校验通过且换上了新目录后，`lib.rs` 里的命令再调用 `connection_recovery::refresh_model_profiles`，改写已接入应用的配置（P2 把这个编排从 `model_catalog` 挪到了组合根）。
 
-远程数据的信任链比较弱，却能触发改写第三方配置，见 03 · D10。Rust 和 TS 两侧的型号查找逻辑曾在大小写处理上出现分歧；现在档位后缀已对齐，只剩 Claude 官方写法一类有意的差别（见 10 · Q10）。
+远程数据能触发改写第三方配置：没有签名时它的真实性只靠下载主机本身，有签名则靠私钥，见 03 · D10。Rust 和 TS 两侧的型号查找逻辑曾在大小写处理上出现分歧；现在档位后缀已对齐，只剩 Claude 官方写法一类有意的差别（见 10 · Q10）。
 
 ## 2.7 自更新
 
