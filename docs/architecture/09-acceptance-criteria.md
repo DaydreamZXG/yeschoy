@@ -198,3 +198,27 @@ P3 之后补了后半段演练（07 · PR-3.5）：`configure.rs` 加 6 个测�
 **变异验证**（改一处、跑测试、还原并确认 `git status` 干净）：`Join` 的 `choose` 去掉 `claim()`、`restart` 不按 `initialApp` 认领、短类名清单里加一个新类名、`styles/` 里多一个没被 import 的文件、领域文件夹里加一条 `import … kaifan`、`account` 里加一条 `import … configuration`、别处 import 原生 core、手拼 requestId、再抄 reasonCode 正则或对象谓词（`ipc/boundary.test.ts` 的三类）、`download/entry.ts` 里加一个类型错误、`overlay.ts` 里面板不收名片、连接不收接入、接好不清记号，每一种都让对应的守卫变红。
 
 **没验证**：真机上没点过新前端，只在浏览器里用 uxaudit 假数据目检了叠放（账本、公告、设置、名片、接入、连接站点的相互顶掉）和接入流程，页面无报错；手工 QA 的三条真机路径（接入、还原、更新）没做；M15 要推送后才能测。
+
+### P8 之后（本机 macOS arm64）
+
+P8 是持续治理，这一轮做的事和度量变化（每项提交后各跑过自己那一部分，下面是最后一遍全量复验）：
+
+| 指标 | P7 之后 | P8 之后 | 复现 |
+|---|---|---|---|
+| 注册的 Tauri 命令 | 46（34 个前端在调用） | 40（golden 34 条 active + 6 条 exempted，M10 仍为 0 / 0） | `cargo test --lib ipc_contract`、`pnpm exec vitest run src/dev`（4 个） |
+| Rust 顶层模块 | 64 | 60（`tool_discovery_v2`、`service_catalog`、`service_catalog_core`、`config_reveal` 随命令删除）；依赖边 195，边界违规 0、层间环 0、层内环 2 | `python3 scripts/ci/check_module_boundaries.py`、`module_graph.py` |
+| 前端依赖 | — | 删 `sonner`、`@tauri-apps/plugin-dialog/log/process/updater` 和 `@tailwindcss/oxide` 的构建许可；`pnpm install --frozen-lockfile`、`build:renderer` 通过 | `pnpm install --frozen-lockfile` |
+| Rust 直接依赖 | — | 加 `minisign-verify =0.2.5`（本来就在 `Cargo.lock` 和本地缓存里，lock 只多一行依赖关系） | `cargo test --lib --locked --offline` |
+| `tests/work_packages/` | 9 个过期脚本 | 整个目录删除；`connectivity-native.json` 挪到 `contracts/fixtures/` | `ls tests` |
+| 型号查找向量 | 15 条，2 条分歧 | 16 条，2 条有意分歧（Claude 官方写法）；Rust 档位后缀不分大小写 | `cargo test --lib tool_model_profile`、`pnpm exec vitest run src/model-profiles/lookupVectors.test.ts` |
+| 远程目录信任 | 只靠同一主机上的 `.sha256` | 可选 minisign 签名（Q3），公钥编入才强制 | `cargo test --lib model_catalog`（19 个，新增 10） |
+| 发布门禁 | 只到 `cargo fmt --check` | 另核对这个提交上的 `Native tests` 已成功（Q9） | `python3 -B -m unittest discover -s scripts/ci` |
+
+同一次检查里的测试结果：`cargo fmt --check`、`cargo clippy --locked --offline --all-targets -- -D warnings` 通过；`python3 scripts/ci/run-rust-tests.py` 1029 个测试通过、4 个声明过的忽略（P7 之后是 1038；净减少来自随命令一起删掉的单测，Q10 加 1 个、Q3 加 10 个）；`pnpm typecheck` 通过；`pnpm test:unit` 67 个测试文件、731 个测试通过（P7 之后 66 个、722 个）；`pnpm format:check` 仍只报 `src/installation/installerLocalization.test.ts`（基线就不合格式，没碰）；`pnpm build:renderer` 通过；`scripts/ci` 34 个 Python 单测、`deploy/yeschoy-app` 10 个通过。
+
+**变异验证**：Q10 的档位后缀（改回区分大小写）、Q3 的验签（跳过验签、放开老式签名、从不要签名）、发布脚本（跳过自检、保留旧签名）、`require_green_ci.py`（接受任何结论、接受没跑完的、忽略缺失的检查、忽略红的可选腿），每一种都让对应的测试变红，还原后全绿。发布脚本里「忽略 minisign 签名失败」这一种没变红：签不出文件时随后的自检也会失败，两道检查互为后备，行为没有缺口。
+
+**没验证**：
+- Q3 没有真实签名密钥，也没用真实的 `minisign` 命令行把发布走一遍（本机没有）；脚本调用方式按官方文档的参数写、用桩测了流程，签名格式的兼容只靠 `minisign-verify` 自带的真实签名向量。
+- Q9 新增的门禁步骤没在真实的 `release.yml` 运行里跑过（本机没有 actionlint，也不能推送）；只拿线上 main 当前提交的真实检查结果喂过脚本。
+- 删掉的 6 个 IPC 命令和相关的 Windows、Linux 代码没在 Windows、Linux 上编译过，要推送后看 CI（M15 同理）。
