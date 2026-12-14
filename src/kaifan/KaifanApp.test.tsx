@@ -131,6 +131,39 @@ describe("开饭首页自己会做的事", () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it("首次连接引导可以关闭，回到首页后仍可连接站点", () => {
+    session.mockReturnValue({
+      projection: { status: "signed_out" },
+      loading: false,
+      stationCheck: "idle",
+      lastError: null,
+      refresh,
+    } as unknown as ReturnType<typeof useAccountSession>);
+    const { rerender } = render(<KaifanApp />);
+    const dialog = screen.getByRole("dialog", { name: "连接站点" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    rerender(<KaifanApp />);
+    expect(screen.getByTestId("kaifan")).toHaveAttribute("data-phase", "home");
+    expect(dialog.parentElement).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("kaifan-nav-home")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    fireEvent.click(
+      within(screen.getByRole("navigation")).getByRole("button", {
+        name: "连接站点",
+      }),
+    );
+    expect(dialog.parentElement).toHaveAttribute("aria-hidden", "false");
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog.parentElement).toHaveAttribute("aria-hidden", "true");
+
+    fireEvent.click(screen.getByTestId("kaifan-app-claude_code"));
+    expect(dialog.parentElement).toHaveAttribute("aria-hidden", "false");
+    expect(screen.getByTestId("kaifan-join")).toHaveAttribute("inert");
+  });
+
   it("有新版本：角色说一声，设置上亮个点", async () => {
     update.mockReturnValue({
       ...idle,

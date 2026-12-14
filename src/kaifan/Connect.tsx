@@ -37,8 +37,6 @@ type Step =
 
 interface Props {
   open: boolean;
-  /** 已经连着一个站点时可以关掉；一个站点都没连时没有别处可去，不给关。 */
-  dismissible: boolean;
   /** 浏览器授权那边传回来的最新进展。 */
   linkEvent: (LinkEvent & { at: number }) | null;
   onLineChange: (lineId: AccountLineId) => void;
@@ -58,7 +56,6 @@ interface Props {
  */
 export function Connect({
   open,
-  dismissible,
   linkEvent,
   onLineChange,
   onConnected,
@@ -76,6 +73,7 @@ export function Connect({
   const [busy, setBusy] = useState(false);
   const [ticks, setTicks] = useState(0);
   const run = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const typed = useTyped(line);
@@ -109,7 +107,9 @@ export function Connect({
   useEffect(() => {
     if (!open) return;
     if (step === "url") urlInput.current?.focus();
-    if (step === "key" || step === "vendor") keyInput.current?.focus();
+    else if (step === "key" || step === "vendor") keyInput.current?.focus();
+    else if (!panel.current?.contains(document.activeElement))
+      panel.current?.focus();
   }, [open, step]);
 
   const pickVendor = (family: VendorFamily, at = 0) => {
@@ -310,7 +310,7 @@ export function Connect({
       data-step={step}
       aria-hidden={!open}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && dismissible) close();
+        if (event.key === "Escape" && open) close();
       }}
     >
       <div
@@ -318,17 +318,17 @@ export function Connect({
         role="dialog"
         aria-modal="true"
         aria-label={t("kaifan.connect.title")}
+        ref={panel}
+        tabIndex={-1}
       >
-        {dismissible && (
-          <button
-            type="button"
-            className="x"
-            aria-label={t("kaifan.close")}
-            onClick={close}
-          >
-            ×
-          </button>
-        )}
+        <button
+          type="button"
+          className="x"
+          aria-label={t("kaifan.close")}
+          onClick={close}
+        >
+          ×
+        </button>
         <header className="dh">
           <img src={chibiOf("gpt", mood)} alt="" />
           <div>

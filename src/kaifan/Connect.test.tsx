@@ -113,7 +113,6 @@ const station = (patch: Record<string, unknown> = {}) =>
 function setup(linkEvent: Parameters<typeof Connect>[0]["linkEvent"] = null) {
   const props = {
     open: true,
-    dismissible: false,
     linkEvent,
     onLineChange: vi.fn(),
     onConnected: vi.fn(),
@@ -212,7 +211,7 @@ describe("连接站点", () => {
       onNotice: vi.fn(),
       onClose: vi.fn(),
     };
-    render(<Connect open dismissible linkEvent={null} {...props} />);
+    render(<Connect open linkEvent={null} {...props} />);
     await typeUrl("my.example.com");
     await waitFor(() => expect(step()).toBe("key"));
     typeKey(KEY);
@@ -303,6 +302,25 @@ describe("连接站点", () => {
     );
   });
 
+  it("还没在浏览器里授权时，回到客户端可以按 Esc 关闭", async () => {
+    look.mockResolvedValue(station({ desktopConnect: true }));
+    openPage.mockResolvedValue({
+      ok: true,
+      origin: "https://auth.example.com",
+      lineId: "station_connect:https://auth.example.com",
+      pageUrl: "",
+    });
+    const { onClose } = setup();
+    await typeUrl("auth.example.com");
+    const confirm = await screen.findByRole("button", { name: /是我的站/ });
+    confirm.focus();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(step()).toBe("browser"));
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("网页那边发起的连接成了：不管面板停在哪一步，都回首页", async () => {
     const { onConnected, onNotice, rerender, ...props } = setup();
     expect(step()).toBe("url");
@@ -369,26 +387,11 @@ describe("连接站点", () => {
     expect(says()).toContain("浏览器没弹出来");
   });
 
-  it("一个站点都没连时关不掉；已经连着时 Esc 能关", () => {
-    const first = setup();
-    expect(screen.queryByRole("button", { name: "关闭" })).toBeNull();
-    fireEvent.keyDown(screen.getByTestId("kaifan-connect"), { key: "Escape" });
-    expect(first.onClose).not.toHaveBeenCalled();
-    first.unmount();
-
-    const onClose = vi.fn();
-    render(
-      <Connect
-        open
-        dismissible
-        linkEvent={null}
-        onLineChange={vi.fn()}
-        onConnected={vi.fn()}
-        onNotice={vi.fn()}
-        onClose={onClose}
-      />,
-    );
-    fireEvent.keyDown(screen.getByTestId("kaifan-connect"), { key: "Escape" });
+  it.each(["×", "Escape"])("第一屏可以用 %s 关闭", (action) => {
+    const { onClose } = setup();
+    const close = screen.getByRole("button", { name: "关闭" });
+    if (action === "×") fireEvent.click(close);
+    else fireEvent.keyDown(close, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
