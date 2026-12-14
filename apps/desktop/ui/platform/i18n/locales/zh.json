@@ -203,6 +203,7 @@
   },
   "screens": {
     "appName": "YesChoy",
+    "mark": "Y",
     "backHome": "回到首页",
     "close": "关闭",
     "listSeparator": "、",

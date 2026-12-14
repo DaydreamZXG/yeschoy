@@ -401,11 +401,7 @@ export function Stage({
             onClick={onConnect}
             title={t("screens.home.changeStation")}
           >
-            <i aria-hidden="true">
-              <svg viewBox="0 0 1024 1024">
-                <path d="M300 268 L512 548 L724 268 M512 548 V786" />
-              </svg>
-            </i>
+            <i aria-hidden="true">{t("screens.mark")}</i>
             <div>
               <b>{station ?? t("screens.appName")}</b>
               <small>
