@@ -36,6 +36,14 @@ const CLAUDE_SERVICE: &str = "Claude Code-credentials";
 const BACKUP_SERVICE: &str = "com.yeschoy.desktop.displaced-login.v1";
 /// “开饭”测试版的备份位。只在还回去的时候看一眼，新的备份不再往这里放。
 const OLD_BACKUP_SERVICE: &str = "com.kaifan.desktop.displaced-login.v1";
+/// 本地受保护文件存储中的备份账户键。
+const BACKUP_PAYLOAD_KEY: &str = "payload";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DisplacedBackup {
+    account: String,
+    secret: String,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -155,9 +163,10 @@ pub(crate) fn take_over() -> Result<Outcome, Failure> {
     // 属性已经说条目在了。这里再拿到 `NoEntry` 是两条路对不上，不是「没有」
     // —— `map_read` 把它归成 `Unavailable`，接入据此失败而不是假装成功。
     let secret = source.get_password().map_err(map_read)?;
-    // 先备份再删。反过来的话，删成功而备份失败就把用户的登录态弄丢了。
-    entry(BACKUP_SERVICE, &account)?
-        .set_password(&secret)
+    // 先备份到本地受保护文件再删。反过来的话，删成功而备份失败就把用户的登录态弄丢了。
+    let payload = serde_json::to_string(&DisplacedBackup { account, secret })
+        .map_err(|_| Failure::Unavailable)?;
+    yeschoy_platform::legacy::write_secret(BACKUP_SERVICE, BACKUP_PAYLOAD_KEY, &payload)
         .map_err(|_| Failure::Unavailable)?;
     match source.delete_credential() {
         Ok(()) | Err(KeyringError::NoEntry) => Ok(Outcome::Displaced),
@@ -175,7 +184,26 @@ pub(crate) fn take_over() -> Result<Outcome, Failure> {
 /// 「有没有」只查属性不读数据（和 `present` 同一条路），所以不弹窗；真去读
 /// 那条新登录态才会弹，而这里没有任何理由要读它。
 pub fn restore() -> Result<(), Failure> {
-    // 没接管过，或者已经还回去了 —— 都不是错误。
+    if let Some(raw) = yeschoy_platform::legacy::read_secret(BACKUP_SERVICE, BACKUP_PAYLOAD_KEY)
+        .map_err(|_| Failure::Unavailable)?
+    {
+        let backup: DisplacedBackup =
+            serde_json::from_str(&raw).map_err(|_| Failure::Unavailable)?;
+        if present() {
+            log::info!(
+                "claude_login_takeover stage=restore result=newer_login_kept backup=discarded"
+            );
+            let _ = yeschoy_platform::legacy::delete_secret(BACKUP_SERVICE, BACKUP_PAYLOAD_KEY);
+            return Ok(());
+        }
+        entry(CLAUDE_SERVICE, &backup.account)?
+            .set_password(&backup.secret)
+            .map_err(|_| Failure::Unavailable)?;
+        let _ = yeschoy_platform::legacy::delete_secret(BACKUP_SERVICE, BACKUP_PAYLOAD_KEY);
+        return Ok(());
+    }
+
+    // 兼容旧版写在钥匙串里的备份：没接管过，或者已经还回去了 —— 都不是错误。
     let (service, account) = match locate(BACKUP_SERVICE)? {
         Some(account) => (BACKUP_SERVICE, account),
         None => match locate(OLD_BACKUP_SERVICE)? {

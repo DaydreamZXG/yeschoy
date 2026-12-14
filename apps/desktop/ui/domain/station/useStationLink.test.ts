@@ -36,7 +36,7 @@ beforeEach(() => {
 });
 
 describe("浏览器那边授权完了", () => {
-  it("先把线路换过去，换好了才读账户、才报连上了", async () => {
+  it("先把线路换过去，换好了立刻报连上了，不阻塞等全量刷新", async () => {
     const onEvent = vi.fn();
     const onLineChange = vi.fn();
     const oldRefresh = vi.fn().mockResolvedValue(signedIn);
@@ -53,7 +53,7 @@ describe("浏览器那边授权完了", () => {
     );
     await send({ phase: "signed_in", lineId: NEW, recoverable: false });
     expect(onLineChange).toHaveBeenCalledWith(NEW);
-    // 线路还没真换过去：不拿原来那个站的账户来报。
+    // 线路还没真换过去：不提前报连上了。
     expect(oldRefresh).not.toHaveBeenCalled();
     expect(onEvent).not.toHaveBeenCalled();
 
@@ -64,21 +64,21 @@ describe("浏览器那边授权完了", () => {
         lineId: NEW,
       }),
     );
-    expect(newRefresh).toHaveBeenCalledTimes(1);
+    // 不阻塞等全量账户检查，避免回跳客户端卡在弹窗里数秒。
+    expect(newRefresh).not.toHaveBeenCalled();
     expect(oldRefresh).not.toHaveBeenCalled();
   });
 
-  it("本来就在这个站：直接读一次", async () => {
+  it("本来就在这个站：立刻通知界面已连上", async () => {
     const onEvent = vi.fn();
-    const refresh = vi.fn().mockResolvedValue({ status: "signed_out" });
     renderHook(() =>
-      useStationLink({ lineId: NEW, refresh, onLineChange: vi.fn(), onEvent }),
+      useStationLink({ lineId: NEW, onLineChange: vi.fn(), onEvent }),
     );
     await send({ phase: "signed_in", lineId: NEW, recoverable: false });
     await waitFor(() =>
       expect(onEvent).toHaveBeenCalledWith({
-        phase: "failed",
-        reasonCode: "signed_out",
+        phase: "signed_in",
+        lineId: NEW,
       }),
     );
   });

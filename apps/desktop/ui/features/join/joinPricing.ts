@@ -16,7 +16,6 @@ import {
   modelDisplayName,
 } from "../../domain/model-profiles/profile";
 import {
-  bestSavingLabel,
   joinModel,
   modelRoom,
   pickedPlan,
@@ -261,16 +260,7 @@ export function useJoinPricing({
     const saving = savingFor(id, group);
     return saving ? `${label} · ${saving}` : label;
   };
-  const modelOption = (id: string) => {
-    const best = bestSavingLabel(
-      t,
-      plansForApp(
-        app,
-        usable.find((item) => item.id === id),
-      ),
-    );
-    return best ? `${modelDisplayName(id)} · ${best}` : modelDisplayName(id);
-  };
+  const modelOption = (id: string) => modelDisplayName(id);
   const onlySaving =
     modelId && offered.length === 1 && !gone
       ? savingFor(modelId, offered[0])

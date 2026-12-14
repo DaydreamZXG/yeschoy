@@ -48,6 +48,11 @@ export function backgroundDesktopAssistant(): Promise<unknown> {
   return invoke("app_background");
 }
 
+/** 写入系统剪贴板（由原生侧执行，不受 WebView 异步点击手势过期限制）。 */
+export function writeClipboardText(text: string): Promise<unknown> {
+  return invoke("app_clipboard_write", { text });
+}
+
 export function quitDesktopAssistant(
   restoreSettings: boolean,
 ): Promise<unknown> {

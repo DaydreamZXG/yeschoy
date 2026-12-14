@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import brandLogo from "../../assets/brand/yecai-logo.png";
 import { openStationConnectPage } from "../../domain/account/openStationConnectPage";
 import { connectWithKey } from "../../domain/account/session";
 import {
   STATION_KEY_LINE_PREFIX,
   type AccountLineId,
 } from "../../domain/account/lineId";
+import { REFERENCE_STATION_ORIGIN } from "../../domain/distribution/identity";
 import { openProviderKeyPage } from "../../platform/ipc/desktop";
 import { BUILTIN_STATION_ORIGINS } from "../../domain/station/stationProbe";
 import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
@@ -46,6 +48,8 @@ interface Props {
   open: boolean;
   /** 已经连着一个站点时可以关掉；一个站点都没连时没有别处可去，不给关。 */
   dismissible: boolean;
+  /** 从首页直接点「野菜一键登录」进来：打开后立刻发起野菜授权，省掉再点一次。 */
+  quickStart?: boolean;
   /** 浏览器授权那边传回来的最新进展。 */
   linkEvent: (LinkEvent & { at: number }) | null;
   onLineChange: (lineId: AccountLineId) => void;
@@ -57,15 +61,15 @@ interface Props {
 }
 
 /**
- * 连接站点：阿青带着走。填网址 → 她去看这个站 → 能一键登录就去浏览器点「允许」，
- * 不能就粘贴密钥。用户不用知道站点是哪一种，也不用自己选。
+ * 连接站点：阿青带着走。顶置野菜 API 一键授权，也可以填自定义站点网址或直连 AI 厂商。
  *
- * 第一步分两组：中转站填网址；云厂商点名字，地址是内置的，只要粘贴密钥。
- * 不常用的厂商收在「还有几家」里，不一上来全铺开。
+ * 第一步分三层：顶部官方推荐（野菜 API 一键授权）；中间自定义中转站填网址；
+ * 下方云厂商点名字粘贴密钥，不常用的厂商收在「还有几家」里。
  */
 export function Connect({
   open,
   dismissible,
+  quickStart = false,
   linkEvent,
   onLineChange,
   onConnected,
@@ -123,44 +127,6 @@ export function Connect({
     say(t("screens.connect.askUrl"));
   }, [say, t]);
 
-  useEffect(() => {
-    if (!open) return;
-    sound.whoosh();
-    toUrl();
-  }, [open, toUrl]);
-
-  useEffect(() => {
-    if (!open) return;
-    if (step === "url") urlInput.current?.focus();
-    if (step === "key" || step === "vendor") keyInput.current?.focus();
-  }, [open, step]);
-
-  const pickVendor = (family: VendorFamily, at = 0) => {
-    const picked = family.regions[at];
-    if (!picked) return;
-    run.current += 1;
-    setBusy(false);
-    setVendor(family);
-    setRegion(at);
-    setOrigin(picked.origin);
-    setStep("vendor");
-    sound.pop();
-    say(t("screens.connect.vendorAsk", { name: vendorName(picked, t) }));
-  };
-
-  const openKeyPage = async () => {
-    if (!preset) return;
-    try {
-      await openProviderKeyPage(preset.id);
-    } catch {
-      say(
-        t("screens.connect.keyPageFailed"),
-        "panic",
-        blame({ code: "key_page_open_failed" }),
-      );
-    }
-  };
-
   const toKey = useCallback(
     (text: string, face: Mood = "idle", failure?: ReportedFault) => {
       setStep("key");
@@ -196,6 +162,59 @@ export function Connect({
     },
     [say, t, toKey],
   );
+
+  const connectFeatured = useCallback(() => {
+    sound.pop();
+    setVendor(null);
+    setKey("");
+    setOrigin(REFERENCE_STATION_ORIGIN);
+    void openBrowser(REFERENCE_STATION_ORIGIN);
+  }, [openBrowser]);
+
+  useEffect(() => {
+    if (!open) return;
+    sound.whoosh();
+    if (quickStart) {
+      setVendor(null);
+      setKey("");
+      setOrigin(REFERENCE_STATION_ORIGIN);
+      void openBrowser(REFERENCE_STATION_ORIGIN);
+      return;
+    }
+    toUrl();
+  }, [open, openBrowser, quickStart, toUrl]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (step === "url") urlInput.current?.focus();
+    if (step === "key" || step === "vendor") keyInput.current?.focus();
+  }, [open, step]);
+
+  const pickVendor = (family: VendorFamily, at = 0) => {
+    const picked = family.regions[at];
+    if (!picked) return;
+    run.current += 1;
+    setBusy(false);
+    setVendor(family);
+    setRegion(at);
+    setOrigin(picked.origin);
+    setStep("vendor");
+    sound.pop();
+    say(t("screens.connect.vendorAsk", { name: vendorName(picked, t) }));
+  };
+
+  const openKeyPage = async () => {
+    if (!preset) return;
+    try {
+      await openProviderKeyPage(preset.id);
+    } catch {
+      say(
+        t("screens.connect.keyPageFailed"),
+        "panic",
+        blame({ code: "key_page_open_failed" }),
+      );
+    }
+  };
 
   const check = async () => {
     const target = normalizeStationInput(url);
@@ -370,6 +389,9 @@ export function Connect({
       data-testid="kaifan-connect"
       data-step={step}
       aria-hidden={!open}
+      onClick={(event) => {
+        if (dismissible && event.target === event.currentTarget) close();
+      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && dismissible) close();
       }}
@@ -406,6 +428,45 @@ export function Connect({
 
         {step === "url" && (
           <>
+            <section
+              className="featured-station"
+              aria-labelledby="kf-featured"
+              data-testid="kaifan-connect-featured"
+            >
+              <div className="featured-station-info">
+                <img
+                  className="featured-station-logo"
+                  src={brandLogo}
+                  alt=""
+                  draggable={false}
+                />
+                <div className="featured-station-copy">
+                  <div className="featured-station-head">
+                    <h3 id="kf-featured">
+                      {t("screens.connect.featuredName")}
+                    </h3>
+                    <span className="featured-station-badge">
+                      {t("screens.connect.featuredBadge")}
+                    </span>
+                  </div>
+                  <p className="featured-station-desc">
+                    {t("screens.connect.featuredDesc")}
+                  </p>
+                  <span className="featured-station-host">
+                    {hostOf(REFERENCE_STATION_ORIGIN)}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="go featured-station-cta"
+                data-testid="kaifan-connect-yeschoy"
+                disabled={busy}
+                onClick={connectFeatured}
+              >
+                {t("screens.connect.featuredGo")}
+              </button>
+            </section>
             <section className="grp" aria-labelledby="kf-relay">
               <h3 id="kf-relay">
                 {t("screens.connect.groupRelay")}
@@ -432,7 +493,7 @@ export function Connect({
                   spellCheck={false}
                   disabled={busy}
                 />
-                <button type="submit" className="go" disabled={busy}>
+                <button type="submit" className="go alt" disabled={busy}>
                   {t("screens.connect.next")}
                 </button>
               </form>

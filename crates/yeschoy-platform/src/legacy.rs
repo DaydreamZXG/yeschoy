@@ -6,14 +6,19 @@
 //!   * 数据目录 `~/.kaifan` 整个改名成 `~/.yeschoy`。改不动（测试版还开着、文件
 //!     被占用）就这次继续用那个目录，下次启动再搬。`~/.yeschoy` 已经在的话它就是
 //!     数据目录，什么都不搬。
-//!   * 系统密码库里的条目读到时再搬：现在的名字下没有，就去测试版的名字下找；抄
+//!   * 密钥保存在数据目录下的 `secrets/vault.json`（仅当前用户可读，原子写入），
+//!     不再读写系统登录钥匙串，避免自编译或不同签名版本反复弹出系统授权框。
+//!     测试版名下的条目读到时再搬：现在的名字下没有，就去测试版的名字下找；抄
 //!     过来、读回一致之后才删那边的。抄不过去也照样把值交出去，登录不会因此掉。
 //!   * 写进别的应用里的“取密钥命令”带着客户端自己的路径。程序改名或挪了位置，
 //!     那条命令就指向一个不存在的文件；`follow_helper` 把它改成现在的位置。
 //!
 //! 这里不写任何密钥内容到日志。
-use keyring::v1::{Entry, Error as KeyringError};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub const IDENTIFIER: &str = "com.yeschoy.desktop";
 pub const OLD_IDENTIFIER: &str = "com.kaifan.desktop";
@@ -21,6 +26,12 @@ const HOME: &str = ".yeschoy";
 const OLD_HOME: &str = ".kaifan";
 /// “开饭”测试版的可执行文件名（不带扩展名）。
 const OLD_BINARY: &str = "kaifan-desktop";
+const SECRETS_DIR: &str = "secrets";
+const VAULT_FILE: &str = "vault.json";
+const VAULT_LOCK_FILE: &str = ".lock";
+const MAX_VAULT_BYTES: u64 = 2 * 1024 * 1024;
+
+static VAULT_MUTEX: Mutex<()> = Mutex::new(());
 
 /// 客户端自己的数据目录。旧目录还没搬过来时就是旧目录，绝不会两边各建一份。
 pub fn data_root(home: &Path) -> PathBuf {
@@ -109,7 +120,292 @@ pub(crate) trait Keys {
     fn hold(&self) -> Option<Box<dyn std::any::Any>>;
 }
 
+type VaultData = BTreeMap<String, BTreeMap<String, String>>;
+
+/// 用临时文件原子替换 `vault.json`。Windows 上杀毒软件短暂扫描新写的临时文件时
+/// `fs::rename` 可能偶发 `PermissionDenied`，短暂退避重试可避免误报存储不可用。
+fn replace_vault_file(temp: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last = None;
+        for attempt in 0..4u8 {
+            match fs::rename(temp, target) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
+                    ) && attempt < 3 =>
+                {
+                    last = Some(error);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| io::Error::other("vault_replace_failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(temp, target)
+    }
+}
+
+/// 存放在 `<data_root>/secrets/vault.json` 的本地受保护密钥文件存储。
+///
+/// 读不存在的文件或删不存在的条目时绝不新建任何目录，守住「不提前创建新数据目录、
+/// 不破坏 `~/.kaifan` 迁移」与「未确认不写盘」两条约定。
+pub(crate) struct FileKeys {
+    root: PathBuf,
+}
+
+impl FileKeys {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.root.join(SECRETS_DIR)
+    }
+
+    fn vault_path(&self) -> PathBuf {
+        self.dir().join(VAULT_FILE)
+    }
+
+    fn ensure_not_symlink(path: &Path) -> Result<(), KeyFault> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(KeyFault),
+            Ok(_) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(KeyFault),
+        }
+    }
+
+    fn ensure_safe_dir_chain(&self) -> Result<(), KeyFault> {
+        Self::ensure_not_symlink(&self.root)?;
+        if let Ok(meta) = fs::symlink_metadata(&self.root) {
+            if !meta.is_dir() {
+                return Err(KeyFault);
+            }
+        }
+        let dir = self.dir();
+        Self::ensure_not_symlink(&dir)?;
+        if let Ok(meta) = fs::symlink_metadata(&dir) {
+            if !meta.is_dir() {
+                return Err(KeyFault);
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_safe_file(path: &Path, check_size: bool) -> Result<bool, KeyFault> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(KeyFault);
+                }
+                if check_size && meta.len() > MAX_VAULT_BYTES {
+                    return Err(KeyFault);
+                }
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(KeyFault),
+        }
+    }
+
+    fn lock_vault_if_dir_exists(&self) -> Result<Option<File>, KeyFault> {
+        let dir = self.dir();
+        if !is_plain_directory(&dir) {
+            return Ok(None);
+        }
+        let lock_path = dir.join(VAULT_LOCK_FILE);
+        Self::ensure_safe_file(&lock_path, false)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&lock_path).map_err(|_| KeyFault)?;
+        file.lock().map_err(|_| KeyFault)?;
+        Ok(Some(file))
+    }
+
+    fn load_unlocked(&self) -> Result<VaultData, KeyFault> {
+        self.ensure_safe_dir_chain()?;
+        let path = self.vault_path();
+        if !Self::ensure_safe_file(&path, true)? {
+            return Ok(VaultData::new());
+        }
+        let bytes = fs::read(&path).map_err(|_| KeyFault)?;
+        if bytes.len() as u64 > MAX_VAULT_BYTES {
+            return Err(KeyFault);
+        }
+        if bytes.is_empty() {
+            return Ok(VaultData::new());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| KeyFault)
+    }
+
+    fn ensure_dir_created(&self) -> Result<(), KeyFault> {
+        self.ensure_safe_dir_chain()?;
+        let dir = self.dir();
+        fs::create_dir_all(&dir).map_err(|_| KeyFault)?;
+        self.ensure_safe_dir_chain()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|_| KeyFault)?;
+        }
+        Ok(())
+    }
+
+    fn save_unlocked(&self, data: &VaultData) -> Result<(), KeyFault> {
+        self.ensure_dir_created()?;
+        let path = self.vault_path();
+        Self::ensure_safe_file(&path, true)?;
+        let bytes = serde_json::to_vec(data).map_err(|_| KeyFault)?;
+        if bytes.len() as u64 > MAX_VAULT_BYTES {
+            return Err(KeyFault);
+        }
+        let dir = self.dir();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let mut created = None;
+        for attempt in 0..16u8 {
+            let candidate = dir.join(format!(
+                ".{VAULT_FILE}.yeschoy-{}-{nanos}-{attempt}.tmp",
+                std::process::id()
+            ));
+            let mut options = OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&candidate) {
+                Ok(file) => {
+                    created = Some((candidate, file));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(KeyFault),
+            }
+        }
+        let (temp, mut file) = created.ok_or(KeyFault)?;
+        let write_result = (|| -> io::Result<()> {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+            }
+            Ok(())
+        })();
+        drop(file);
+        if write_result.is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err(KeyFault);
+        }
+        if replace_vault_file(&temp, &path).is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err(KeyFault);
+        }
+        #[cfg(not(target_os = "windows"))]
+        if let Ok(parent) = File::open(&dir) {
+            let _ = parent.sync_all();
+        }
+        Ok(())
+    }
+}
+
+impl Keys for FileKeys {
+    fn get(&self, service: &str, account: &str) -> Result<Option<String>, KeyFault> {
+        let _thread_guard = VAULT_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_safe_dir_chain()?;
+        let path = self.vault_path();
+        if !Self::ensure_safe_file(&path, true)? {
+            return Ok(None);
+        }
+        let _file_guard = self.lock_vault_if_dir_exists()?;
+        let data = self.load_unlocked()?;
+        Ok(data
+            .get(service)
+            .and_then(|accounts| accounts.get(account))
+            .cloned())
+    }
+
+    fn set(&self, service: &str, account: &str, value: &str) -> Result<(), KeyFault> {
+        let _thread_guard = VAULT_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_dir_created()?;
+        let _file_guard = self.lock_vault_if_dir_exists()?;
+        let mut data = self.load_unlocked()?;
+        data.entry(service.to_owned())
+            .or_default()
+            .insert(account.to_owned(), value.to_owned());
+        self.save_unlocked(&data)
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<(), KeyFault> {
+        let _thread_guard = VAULT_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.ensure_safe_dir_chain()?;
+        let path = self.vault_path();
+        if !Self::ensure_safe_file(&path, true)? {
+            return Ok(());
+        }
+        let _file_guard = self.lock_vault_if_dir_exists()?;
+        let mut data = self.load_unlocked()?;
+        let removed = if let Some(accounts) = data.get_mut(service) {
+            let existed = accounts.remove(account).is_some();
+            if accounts.is_empty() {
+                data.remove(service);
+            }
+            existed
+        } else {
+            false
+        };
+        if removed {
+            self.save_unlocked(&data)?;
+        }
+        Ok(())
+    }
+
+    fn hold(&self) -> Option<Box<dyn std::any::Any>> {
+        if !is_plain_directory(&self.root) {
+            return None;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join("keys.lock"))
+            .ok()?;
+        file.lock().ok()?;
+        Some(Box::new(file))
+    }
+}
+
 pub(crate) struct OsKeys;
+
+impl OsKeys {
+    fn file_keys() -> Result<FileKeys, KeyFault> {
+        let home = crate::platform::user_home().ok_or(KeyFault)?;
+        Ok(FileKeys::new(data_root(&home)))
+    }
+}
 
 impl Keys for OsKeys {
     fn get(&self, service: &str, account: &str) -> Result<Option<String>, KeyFault> {
@@ -119,14 +415,7 @@ impl Keys for OsKeys {
         }) {
             return Ok(found);
         }
-        match Entry::new(service, account)
-            .map_err(|_| KeyFault)?
-            .get_password()
-        {
-            Ok(value) => Ok(Some(value)),
-            Err(KeyringError::NoEntry) => Ok(None),
-            Err(_) => Err(KeyFault),
-        }
+        Self::file_keys()?.get(service, account)
     }
     fn set(&self, service: &str, account: &str, value: &str) -> Result<(), KeyFault> {
         #[cfg(any(test, feature = "test-support"))]
@@ -137,10 +426,7 @@ impl Keys for OsKeys {
         {
             return Ok(());
         }
-        Entry::new(service, account)
-            .map_err(|_| KeyFault)?
-            .set_password(value)
-            .map_err(|_| KeyFault)
+        Self::file_keys()?.set(service, account, value)
     }
     fn delete(&self, service: &str, account: &str) -> Result<(), KeyFault> {
         #[cfg(any(test, feature = "test-support"))]
@@ -151,13 +437,7 @@ impl Keys for OsKeys {
         {
             return Ok(());
         }
-        match Entry::new(service, account)
-            .map_err(|_| KeyFault)?
-            .delete_credential()
-        {
-            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
-            Err(_) => Err(KeyFault),
-        }
+        Self::file_keys()?.delete(service, account)
     }
     fn hold(&self) -> Option<Box<dyn std::any::Any>> {
         // 内存钥匙串没有别的进程要错开，也不该去碰真实的数据目录。
@@ -167,19 +447,7 @@ impl Keys for OsKeys {
         }
         // 只用已经有的数据目录，不新建：取密钥的进程比搬目录那一步还早，它要是
         // 先建了新目录，旧目录就再也搬不过来。
-        let root = data_root(&crate::platform::user_home()?);
-        if !is_plain_directory(&root) {
-            return None;
-        }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join("keys.lock"))
-            .ok()?;
-        file.lock().ok()?;
-        Some(Box::new(file))
+        Self::file_keys().ok()?.hold()
     }
 }
 
@@ -693,5 +961,94 @@ mod tests {
         assert!(
             followed_command(&command("/gone/yeschoy-desktop"), "pi", current, quote).is_some()
         );
+    }
+
+    #[test]
+    fn file_keys_read_and_delete_on_empty_root_do_not_create_files() {
+        let home = scratch_home("file-keys-empty").unwrap();
+        let root = home.join(HOME);
+        let keys = FileKeys::new(root.clone());
+        assert_eq!(read_secret_in(&keys, NEW, "session").ok(), Some(None));
+        assert!(delete_secret_in(&keys, NEW, "session").is_ok());
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn file_keys_round_trip_special_names_and_legacy_adoption() {
+        let home = scratch_home("file-keys-roundtrip").unwrap();
+        let root = home.join(HOME);
+        let keys = FileKeys::new(root.clone());
+
+        let account = "app-token:https://example.com:8443/v1";
+        assert!(write_secret_in(&keys, OLD, account, "old-token").is_ok());
+        assert_eq!(
+            read_secret_in(&keys, NEW, account)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("old-token")
+        );
+        // 旧名字下的条目已被搬走并删除。
+        assert_eq!(keys.get(OLD, account).ok(), Some(None));
+        assert_eq!(
+            keys.get(NEW, account).ok().flatten().as_deref(),
+            Some("old-token")
+        );
+
+        assert!(write_secret_in(&keys, NEW, account, "new-token").is_ok());
+        assert_eq!(
+            read_secret_in(&keys, NEW, account)
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("new-token")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(root.join(SECRETS_DIR))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = fs::metadata(root.join(SECRETS_DIR).join(VAULT_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        assert!(delete_secret_in(&keys, NEW, account).is_ok());
+        assert_eq!(read_secret_in(&keys, NEW, account).ok(), Some(None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_keys_refuses_symlinked_secrets_dir_or_vault() {
+        use std::os::unix::fs::symlink;
+
+        let home = scratch_home("file-keys-symlink").unwrap();
+        let root = home.join(HOME);
+        fs::create_dir_all(&root).unwrap();
+        let decoy = home.join("decoy");
+        fs::create_dir_all(&decoy).unwrap();
+        symlink(&decoy, root.join(SECRETS_DIR)).unwrap();
+
+        let keys = FileKeys::new(root.clone());
+        assert!(keys.get(NEW, "session").is_err());
+        assert!(keys.set(NEW, "session", "secret").is_err());
+
+        fs::remove_file(root.join(SECRETS_DIR)).unwrap();
+        fs::create_dir_all(root.join(SECRETS_DIR)).unwrap();
+        let target_file = decoy.join("outside.json");
+        fs::write(&target_file, "{}").unwrap();
+        symlink(&target_file, root.join(SECRETS_DIR).join(VAULT_FILE)).unwrap();
+
+        assert!(keys.get(NEW, "session").is_err());
+        assert!(keys.set(NEW, "session", "secret").is_err());
+        assert!(keys.delete(NEW, "session").is_err());
     }
 }

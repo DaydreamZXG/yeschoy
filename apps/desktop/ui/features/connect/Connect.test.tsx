@@ -400,6 +400,51 @@ describe("连接站点", () => {
     );
     fireEvent.keyDown(screen.getByTestId("kaifan-connect"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("kaifan-connect"));
+    expect(onClose).toHaveBeenCalledTimes(2);
+    // 点弹窗内部不会误关。
+    fireEvent.click(screen.getByRole("dialog"));
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("顶部置顶野菜 API 主卡：点一键授权登录直接打开 https://yeschoy.com", async () => {
+    openPage.mockResolvedValue({
+      ok: true,
+      origin: "https://yeschoy.com",
+      lineId: "station_connect:https://yeschoy.com",
+      pageUrl: "https://yeschoy.com/desktop/connect",
+    });
+    setup();
+    expect(screen.getByTestId("kaifan-connect-featured")).toHaveTextContent(
+      "野菜 API",
+    );
+    fireEvent.click(screen.getByTestId("kaifan-connect-yeschoy"));
+    await waitFor(() => expect(step()).toBe("browser"));
+    expect(openPage).toHaveBeenCalledWith("https://yeschoy.com");
+    expect(look).not.toHaveBeenCalled();
+  });
+
+  it("quickStart=true（首页快捷入口）：打开即发起野菜一键授权", async () => {
+    openPage.mockResolvedValue({
+      ok: true,
+      origin: "https://yeschoy.com",
+      lineId: "station_connect:https://yeschoy.com",
+      pageUrl: "https://yeschoy.com/desktop/connect",
+    });
+    render(
+      <Connect
+        open
+        dismissible
+        quickStart
+        linkEvent={null}
+        onLineChange={vi.fn()}
+        onConnected={vi.fn()}
+        onNotice={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(step()).toBe("browser"));
+    expect(openPage).toHaveBeenCalledWith("https://yeschoy.com");
   });
 
   describe("云厂商", () => {
@@ -410,13 +455,16 @@ describe("连接站点", () => {
       expect(screen.getByLabelText("站点网址")).toBeEnabled();
     });
 
-    it("第一屏不说行话：两组叫「站点」和「AI 厂商」", async () => {
+    it("第一屏不说行话：三组叫「野菜 API」「其他站点」和「AI 厂商」", async () => {
       withVendors();
       setup();
       await vendor(/Kimi Code/);
       const panel = screen.getByTestId("kaifan-connect");
       expect(
-        within(panel).getByRole("heading", { name: /^站点/ }),
+        within(panel).getByRole("heading", { name: /^野菜 API/ }),
+      ).toBeVisible();
+      expect(
+        within(panel).getByRole("heading", { name: /^其他站点/ }),
       ).toBeVisible();
       expect(
         within(panel).getByRole("heading", { name: /^AI 厂商/ }),

@@ -285,6 +285,87 @@ fn recovery_store_is_uninitialized(root: &Path) -> Result<bool> {
     Ok(true)
 }
 
+const LEGACY_SEALED_ARCHIVE_DIR: &str = "legacy-keychain-sealed";
+const CODEX_HISTORY_TAKEOVER_MARKER: &str = "codex-history-takeover-v1.json";
+
+/// 密钥存储从系统钥匙串迁到本地受保护文件后，旧版用钥匙串密钥封存的 `*.sealed`
+/// 无法再用新密钥解开。这里只处理严格可识别的旧恢复结构：把旧 `*.sealed` 原地归档
+/// 到 `legacy-keychain-sealed/`（保留 `original/` 明文副本不丢数据），让本地恢复存储
+/// 得以重新初始化；若目录内存在任何未知文件、临时文件或符号链接，仍然严格拒开。
+fn archive_legacy_keychain_sealed(root: &Path) -> Result<bool> {
+    common::ensure_safe_target(&root.join("operation.lock"), 64).map_err(|_| Failure::Storage)?;
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(_) => return Err(Failure::Storage),
+    };
+    let mut sealed_files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| Failure::Storage)?;
+        let path = entry.path();
+        let metadata = std::fs::symlink_metadata(&path).map_err(|_| Failure::Storage)?;
+        if metadata.file_type().is_symlink() {
+            return Err(Failure::Storage);
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            return Ok(false);
+        };
+        if name_str == "operation.lock" {
+            if !metadata.is_file() || metadata.len() > 64 {
+                return Err(Failure::Storage);
+            }
+            continue;
+        }
+        if name_str == "original" || name_str == LEGACY_SEALED_ARCHIVE_DIR {
+            if !metadata.is_dir() {
+                return Ok(false);
+            }
+            continue;
+        }
+        if name_str == CODEX_HISTORY_TAKEOVER_MARKER {
+            if !metadata.is_file() {
+                return Ok(false);
+            }
+            continue;
+        }
+        if let Some(tool) = name_str.strip_suffix(".sealed") {
+            if allowed(tool) && metadata.is_file() {
+                sealed_files.push((name_str.to_owned(), path));
+                continue;
+            }
+        }
+        return Ok(false);
+    }
+    if !sealed_files.is_empty() {
+        let archive = root.join(LEGACY_SEALED_ARCHIVE_DIR);
+        if let Ok(meta) = std::fs::symlink_metadata(&archive) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(Failure::Storage);
+            }
+        } else {
+            std::fs::create_dir_all(&archive).map_err(|_| Failure::Storage)?;
+        }
+        common::restrict_directory(&archive).map_err(|_| Failure::Storage)?;
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis());
+        for (name, src) in &sealed_files {
+            let mut dst = archive.join(name);
+            if dst.exists() {
+                let stem = name.strip_suffix(".sealed").unwrap_or(name);
+                dst = archive.join(format!("{stem}.{suffix}.sealed"));
+            }
+            std::fs::rename(src, &dst).map_err(|_| Failure::Storage)?;
+        }
+        log::info!(
+            "recovery_store stage=archived_legacy_keychain_sealed count={}",
+            sealed_files.len()
+        );
+    }
+    Ok(true)
+}
+
 impl Store {
     pub fn open(create: bool) -> Result<Option<Self>> {
         let home = crate::platform::user_home().ok_or(Failure::Storage)?;
@@ -297,7 +378,9 @@ impl Store {
                 .try_into()
                 .map_err(|_| Failure::Storage)?,
             Ok(None) => {
-                if !recovery_store_is_uninitialized(&root)? {
+                if !recovery_store_is_uninitialized(&root)?
+                    && !archive_legacy_keychain_sealed(&root)?
+                {
                     return Err(Failure::Storage);
                 }
                 if !create {
@@ -1044,6 +1127,44 @@ mod tests {
             Err(Failure::Storage)
         );
         assert_eq!(std::fs::read(f.path("target")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_keychain_sealed_files_are_archived_preserving_originals_and_rejecting_unknowns() {
+        let f = Fixture::new();
+        let root = f.path("migrated");
+        std::fs::create_dir(&root).unwrap();
+        let _guard = operation_lock_at(&root).unwrap();
+        let sealed_bytes = b"legacy-keychain-encrypted-codex-journal";
+        std::fs::write(root.join("codex_desktop.sealed"), sealed_bytes).unwrap();
+        std::fs::write(root.join("claude_desktop.sealed"), b"legacy-claude").unwrap();
+        std::fs::write(root.join(CODEX_HISTORY_TAKEOVER_MARKER), b"{}").unwrap();
+        std::fs::create_dir_all(root.join("original/codex_desktop")).unwrap();
+        std::fs::write(
+            root.join("original/codex_desktop/manifest.json"),
+            b"{\"tool\":\"codex_desktop\"}",
+        )
+        .unwrap();
+
+        assert_eq!(archive_legacy_keychain_sealed(&root), Ok(true));
+        assert!(!root.join("codex_desktop.sealed").exists());
+        assert!(!root.join("claude_desktop.sealed").exists());
+        assert_eq!(
+            std::fs::read(
+                root.join(LEGACY_SEALED_ARCHIVE_DIR)
+                    .join("codex_desktop.sealed")
+            )
+            .unwrap(),
+            sealed_bytes
+        );
+        assert!(root.join("original/codex_desktop/manifest.json").is_file());
+        assert!(root.join(CODEX_HISTORY_TAKEOVER_MARKER).is_file());
+        // 再次检查已归档目录仍然视为可继续初始化
+        assert_eq!(archive_legacy_keychain_sealed(&root), Ok(true));
+
+        // 遇到未知文件或临时文件时仍严格拒开，不静默丢弃
+        std::fs::write(root.join("unexpected.tmp"), b"keep").unwrap();
+        assert_eq!(archive_legacy_keychain_sealed(&root), Ok(false));
     }
 
     #[test]

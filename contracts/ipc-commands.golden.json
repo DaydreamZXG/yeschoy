@@ -17,6 +17,7 @@
     { "name": "activation_configure", "status": "active", "purpose": "接入一个应用的完整事务。" },
     { "name": "activation_targets_scan", "status": "active", "purpose": "扫描可接入的应用和它们的安装。" },
     { "name": "app_background", "status": "active", "purpose": "关窗时选择留在后台。" },
+    { "name": "app_clipboard_write", "status": "active", "purpose": "把诊断信息或错误码直接写入系统剪贴板，避免 WebView 异步手势失效导致复制失败。" },
     { "name": "app_data_purge", "status": "active", "purpose": "设置页「彻底卸载」：清除本机的 YesChoy 数据。" },
     { "name": "app_exit_prompt_dismiss", "status": "active", "purpose": "关掉退出确认框。" },
     { "name": "app_exit_state_read", "status": "active", "purpose": "读取关窗与退出的进度，界面重新挂载时恢复。" },

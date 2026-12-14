@@ -763,6 +763,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   app_exit_state_read: () => ({ closeRequested: false, shutdown: null }),
   app_exit_prompt_dismiss: () => null,
   app_background: () => null,
+  app_clipboard_write: () => null,
   // 预览里没有真的退出：停在进度那一屏，选没选「还原」看得出区别。
   app_quit: (a) => ({
     status: (a as { restoreSettings?: boolean }).restoreSettings

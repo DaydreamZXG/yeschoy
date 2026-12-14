@@ -36,6 +36,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         activation::activation_configure,
         activation::activation_targets_scan,
         app::app_background,
+        app::app_clipboard_write,
         app::app_data_purge,
         app::app_exit_prompt_dismiss,
         app::app_exit_state_read,

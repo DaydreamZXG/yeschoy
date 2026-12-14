@@ -495,13 +495,11 @@ describe("Settings", () => {
     expect(writeText).not.toHaveBeenCalled();
   });
 
-  it("说清数据放在哪、会不会上传；退出客户端交给那一问去办", () => {
+  it("不再展示冗长的隐私与安全说明；退出客户端交给那一问去办", () => {
     const asked = vi.fn();
     window.addEventListener("kaifan:open-exit-choice", asked);
     show();
-    expect(screen.getByTestId("kaifan-settings-privacy")).toHaveTextContent(
-      "密码库",
-    );
+    expect(screen.queryByTestId("kaifan-settings-privacy")).toBeNull();
     fireEvent.click(
       within(screen.getByTestId("kaifan-settings-quit")).getByRole("button"),
     );

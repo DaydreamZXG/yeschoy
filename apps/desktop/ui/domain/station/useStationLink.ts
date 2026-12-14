@@ -34,7 +34,7 @@ export const trustAnswerPending = (failure: string | null) =>
 export function useStationLink(options: {
   lineId: AccountLineId;
   onLineChange: (lineId: AccountLineId) => void;
-  refresh: () => Promise<AccountProjection | null>;
+  refresh?: () => Promise<AccountProjection | null>;
   onEvent: (event: LinkEvent) => void;
 }) {
   const latest = useRef(options);
@@ -48,15 +48,9 @@ export function useStationLink(options: {
   useEffect(() => {
     if (!arrived || arrived.lineId !== lineId) return;
     setArrived(null);
-    void Promise.resolve(latest.current.refresh())
-      .catch(() => null)
-      .then((projection) =>
-        latest.current.onEvent(
-          projection?.status === "signed_in"
-            ? { phase: "signed_in", lineId: arrived.reported }
-            : { phase: "failed", reasonCode: projection?.status },
-        ),
-      );
+    // 原生侧已完成令牌交换并持久化会话，线路切过去后立刻交回界面关闭授权弹窗；
+    // 账户余额与模型由首页 onConnected 发起一次刷新，不再在弹窗里阻塞等待数秒。
+    latest.current.onEvent({ phase: "signed_in", lineId: arrived.reported });
   }, [arrived, lineId]);
 
   useEffect(() => {

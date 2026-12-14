@@ -5,6 +5,7 @@ import type {
   ToolConnection,
 } from "../../domain/configuration/connections";
 import { DESKTOP_DOWNLOAD_PAGE_URL } from "../../domain/distribution/desktopDownload";
+import { copyText } from "../../platform/clipboard";
 import { isReasonCode } from "../../platform/ipc/contract";
 import { purgeAllData } from "../../platform/ipc/desktop";
 import {
@@ -316,12 +317,9 @@ export function Settings({
     const text = await onDiagnose().catch(() => "");
     const copied = !copy
       ? null
-      : text
-        ? await navigator.clipboard.writeText(text).then(
-            () => "yes" as const,
-            () => "no" as const,
-          )
-        : "no";
+      : text && (await copyText(text))
+        ? ("yes" as const)
+        : ("no" as const);
     setDiag({ busy: false, text, copied });
   };
 
@@ -621,15 +619,6 @@ export function Settings({
           })}
         </section>
       )}
-
-      <section>
-        <h4>{t("screens.settings.privacy")}</h4>
-        <ul className="chk" data-testid="kaifan-settings-privacy">
-          {(["keys", "apps", "reports"] as const).map((item) => (
-            <li key={item}>{t(`screens.settings.privacyNote.${item}`)}</li>
-          ))}
-        </ul>
-      </section>
 
       <section>
         <h4>{t("screens.settings.about")}</h4>

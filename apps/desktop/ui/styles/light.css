@@ -115,6 +115,16 @@
   background: rgba(20, 32, 74, 0.07);
   box-shadow: inset 0 0 0 1px rgba(20, 32, 74, 0.08);
 }
+[data-theme="light"] .side-foot a.recharge {
+  color: #0b7a54;
+  background: rgba(16, 163, 114, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(16, 163, 114, 0.22);
+}
+[data-theme="light"] .side-foot a.recharge:hover,
+[data-theme="light"] .side-foot a.recharge:focus-visible {
+  color: #075c3f;
+  background: rgba(16, 163, 114, 0.18);
+}
 [data-theme="light"] .money b {
   color: var(--ink);
 }
@@ -500,6 +510,27 @@
 }
 [data-theme="light"] .pg {
   background: rgba(20, 32, 74, 0.1);
+}
+[data-theme="light"] .featured-station {
+  background: linear-gradient(
+    135deg,
+    rgba(22, 184, 128, 0.13),
+    rgba(52, 120, 246, 0.09)
+  );
+  border-color: rgba(16, 152, 104, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 10px 26px -16px rgba(16, 130, 90, 0.25);
+}
+[data-theme="light"] .featured-station-head h3 {
+  color: var(--ink);
+}
+[data-theme="light"] .featured-station-badge {
+  color: #fff;
+  background: linear-gradient(90deg, #109e6b, #1ab880);
+}
+[data-theme="light"] .featured-station-host {
+  color: #0e7c55;
 }
 [data-theme="light"] .cnp .grp + .grp {
   border-top-color: rgba(20, 32, 74, 0.1);

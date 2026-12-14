@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { copyText } from "../platform/clipboard";
 import type { ReportedFault } from "../platform/diagnostics/faults";
 import { faultText } from "../platform/diagnostics/format";
 
@@ -15,7 +16,23 @@ interface Props {
 export function FaultNote({ fault }: Props) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState<"yes" | "no" | null>(null);
-  useEffect(() => setCopied(null), [fault]);
+  // 错误出现时提前把诊断文本拼好，用户点击「复制」时可直接同步走剪贴板，
+  // 避免先 await IPC 导致 macOS WKWebView 丢失点击手势上下文。
+  const prepared = useRef<{ fault: ReportedFault; text: string } | null>(null);
+  useEffect(() => {
+    setCopied(null);
+    prepared.current = null;
+    if (!fault) return;
+    let alive = true;
+    void faultText(fault)
+      .then((text) => {
+        if (alive) prepared.current = { fault, text };
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [fault]);
   useEffect(() => {
     if (copied !== "yes") return;
     const timer = setTimeout(() => setCopied(null), 2000);
@@ -24,8 +41,12 @@ export function FaultNote({ fault }: Props) {
   if (!fault) return null;
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(await faultText(fault));
-      setCopied("yes");
+      const text =
+        prepared.current?.fault === fault
+          ? prepared.current.text
+          : await faultText(fault);
+      prepared.current = { fault, text };
+      setCopied((await copyText(text)) ? "yes" : "no");
     } catch {
       setCopied("no");
     }

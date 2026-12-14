@@ -3141,26 +3141,31 @@ pub async fn account_wallet_open(
     open_wallet(state, &request.line_id).await
 }
 
+const DEFAULT_OFFICIAL_WALLET_URL: &str = "https://yeschoy.com/wallet";
+
 async fn open_wallet(state: &AccountV2State, line_id: &str) -> Result<(), String> {
     let _permit = crate::shutdown_coordinator::global()
         .admit_operation()
         .map_err(|_| "assistant_shutting_down")?;
-    let bootstrap = fetch_bootstrap(line_id)
-        .await
-        .map_err(|_| "wallet_unavailable".to_owned())?;
-    let stored = state
-        .runtime
-        .lock()
-        .map_err(|_| "wallet_unavailable".to_owned())?
-        .wallet_url
-        .clone();
-    let wallet = stored
-        .filter(|value| value == &bootstrap.wallet_url)
-        .unwrap_or(bootstrap.wallet_url);
-    let api_origin = account_line_origin(line_id).ok_or("wallet_unavailable")?;
-    if !wallet_page_is_allowed(&bootstrap.dialect, &wallet, &api_origin) {
-        return Err("wallet_unavailable".into());
-    }
+    let wallet = match fetch_bootstrap(line_id).await {
+        Ok(bootstrap) => {
+            let stored = state
+                .runtime
+                .lock()
+                .map_err(|_| "wallet_unavailable".to_owned())?
+                .wallet_url
+                .clone();
+            let candidate = stored
+                .filter(|value| value == &bootstrap.wallet_url)
+                .unwrap_or(bootstrap.wallet_url);
+            let api_origin = account_line_origin(line_id).ok_or("wallet_unavailable")?;
+            if !wallet_page_is_allowed(&bootstrap.dialect, &candidate, &api_origin) {
+                return Err("wallet_unavailable".into());
+            }
+            candidate
+        }
+        Err(_) => DEFAULT_OFFICIAL_WALLET_URL.to_owned(),
+    };
     if _permit.is_cancelled() {
         return Err("assistant_shutting_down".into());
     }

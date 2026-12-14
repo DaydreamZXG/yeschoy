@@ -117,6 +117,26 @@
 .side .sp {
   flex: 1;
 }
+.side-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.side-foot a {
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+}
+.side-foot a.recharge {
+  color: #8dffcf;
+  background: rgba(84, 240, 180, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(84, 240, 180, 0.24);
+}
+.side-foot a.recharge:hover,
+.side-foot a.recharge:focus-visible {
+  color: #d8ffef;
+  background: rgba(84, 240, 180, 0.22);
+}
 .money {
   padding: 0 8px 12px;
   font-size: 12px;

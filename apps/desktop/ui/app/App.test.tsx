@@ -14,7 +14,12 @@ import { idleUpdateProjection } from "../domain/update/contract";
 import { readAnnouncements } from "../domain/workbench/announcements";
 import { useDesktopUpdate } from "../domain/update/UpdateProvider";
 import { lookAtStation } from "../domain/station/station";
+import { openStationConnectPage } from "../domain/account/openStationConnectPage";
 import { App } from "./App";
+
+vi.mock("../domain/account/openStationConnectPage", () => ({
+  openStationConnectPage: vi.fn(),
+}));
 
 vi.mock("../domain/account/useAccountSession", () => ({
   useAccountSession: vi.fn(),
@@ -648,5 +653,40 @@ describe("开饭首页自己会做的事", () => {
   it("没有新版本：不提这件事", () => {
     render(<App />);
     expect(screen.queryByTitle("有新版本")).toBeNull();
+  });
+
+  it("首次未连站点启动：留在首页不强弹连接框；双入口分别直达野菜授权和完整连接页且均可关闭", async () => {
+    vi.mocked(openStationConnectPage).mockResolvedValue({
+      ok: true,
+      origin: "https://yeschoy.com",
+      lineId: "station_connect:https://yeschoy.com",
+      pageUrl: "https://yeschoy.com/desktop/connect",
+    });
+    session.mockReturnValue({
+      projection: { status: "signed_out" } as unknown as AccountProjection,
+      loading: false,
+      stationCheck: "idle",
+      lastError: null,
+      refresh,
+    } as unknown as ReturnType<typeof useAccountSession>);
+    render(<App />);
+    const sheet = screen.getByTestId("kaifan-connect");
+    expect(sheet).toHaveAttribute("aria-hidden", "true");
+    // 点次级按钮「其他站点 / 厂商」打开完整连接页，不自动跳转浏览器。
+    fireEvent.click(screen.getByRole("button", { name: "其他站点 / 厂商" }));
+    expect(sheet).toHaveAttribute("aria-hidden", "false");
+    expect(sheet).toHaveAttribute("data-step", "url");
+    fireEvent.click(within(sheet).getByRole("button", { name: "关闭" }));
+    expect(sheet).toHaveAttribute("aria-hidden", "true");
+    // 点主按钮「野菜一键登录」直接发起 https://yeschoy.com 一键授权。
+    fireEvent.click(screen.getByTestId("kaifan-go"));
+    await waitFor(() =>
+      expect(openStationConnectPage).toHaveBeenCalledWith(
+        "https://yeschoy.com",
+      ),
+    );
+    expect(sheet).toHaveAttribute("aria-hidden", "false");
+    fireEvent.click(within(sheet).getByRole("button", { name: "关闭" }));
+    expect(sheet).toHaveAttribute("aria-hidden", "true");
   });
 });

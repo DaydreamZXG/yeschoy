@@ -105,6 +105,15 @@ export function App() {
   const [phase, setPhase] = useState<"boot" | "home">("boot");
   const [overlay, show] = useReducer(reduce, CLOSED);
   const { connect: connectOpen, panel, join, joined, openFailed } = overlay;
+  const [connectQuick, setConnectQuick] = useState(false);
+  const openConnect = useCallback((quick = false) => {
+    setConnectQuick(quick);
+    show({ type: "connect" });
+  }, []);
+  const closeConnect = useCallback(() => {
+    setConnectQuick(false);
+    show({ type: "connectClosed" });
+  }, []);
   const [line, setLine] = useState<StageLine | null>(null);
   const [picked, setPicked] = useState<RosterId | null>(readPickedCharacter);
   const [retrying, setRetrying] = useState(false);
@@ -220,16 +229,6 @@ export function App() {
     },
     [t],
   );
-
-  // 没连站点：开机放完就由阿青迎新，不让人对着空首页找入口。
-  const greeted = useRef(false);
-  // 自己点的退出：之后打开「连接站点」可以关掉，不像第一次那样非连不可。
-  const [left, setLeft] = useState(false);
-  useEffect(() => {
-    if (phase !== "home" || greeted.current || state.cond !== "out") return;
-    greeted.current = true;
-    show({ type: "connect" });
-  }, [phase, state.cond]);
 
   // 站点连不上：自己隔一会儿再试，通了就说一声。
   const retry = useCallback(
@@ -406,7 +405,7 @@ export function App() {
 
   const onConnected = useCallback(
     (result: { host: string | null; viaKey: boolean }) => {
-      show({ type: "connectClosed" });
+      closeConnect();
       // 重新连上了，之前体检说的「登录失效」不作数了。
       setProbed(null);
       setFlash((n) => n + 1);
@@ -415,7 +414,7 @@ export function App() {
       setJustConnected({ ...result, asked: false });
       void connections.refresh();
     },
-    [connections],
+    [closeConnect, connections],
   );
 
   const notice = useCallback(
@@ -622,7 +621,8 @@ export function App() {
             sound.whoosh();
             show({ type: "card", open: true });
           }}
-          onConnect={() => show({ type: "connect" })}
+          onConnect={() => openConnect(false)}
+          onQuickConnect={() => openConnect(true)}
           onRetry={() => void retry()}
           onRecharge={() => void recharge()}
           onSetup={setup}
@@ -653,12 +653,13 @@ export function App() {
         />
         <Connect
           open={connectOpen}
-          dismissible={state.cond !== "out" || left}
+          dismissible
+          quickStart={connectQuick}
           linkEvent={linkEvent}
           onNotice={notice}
           onLineChange={applyLine}
           onConnected={onConnected}
-          onClose={() => show({ type: "connectClosed" })}
+          onClose={closeConnect}
         />
         <Join
           open={!!join}
@@ -671,7 +672,7 @@ export function App() {
           initialApp={join?.app}
           onClose={() => show({ type: "joinClosed" })}
           onJoined={onJoined}
-          onReconnect={() => show({ type: "connect" })}
+          onReconnect={() => openConnect(false)}
           onUndo={connections.restore}
           onOpen={connections.open}
           onSettled={() => void connections.refresh()}
@@ -705,7 +706,7 @@ export function App() {
           log={signedIn ? projection?.usageLog : undefined}
           appName={appName}
           onRecharge={() => void recharge()}
-          onConnect={() => show({ type: "connect" })}
+          onConnect={() => openConnect(false)}
           onClose={home}
         />
         <News
@@ -713,7 +714,7 @@ export function App() {
           who={state.current}
           reach={reach}
           notices={notices}
-          onConnect={() => show({ type: "connect" })}
+          onConnect={() => openConnect(false)}
           onClose={home}
         />
         <Settings
@@ -730,20 +731,15 @@ export function App() {
             report,
             run: () => void runCheckup(),
           }}
-          onConnect={() => show({ type: "connect" })}
+          onConnect={() => openConnect(false)}
           onLogout={async () => {
-            // 自己点的退出不迎新：设置里那句「已经退出」要让人看得到，
-            // 想连别的站，设置里就有「连接站点」。
-            const before = greeted.current;
-            greeted.current = true;
             const done = (await session.logout())?.status === "signed_out";
             if (done) {
-              setLeft(true);
               // 体检说的「登录有效」是退出前的事了；还在跑的那一轮也作废。
               checkRun.current++;
               setChecking(false);
               setProbed(null);
-            } else greeted.current = before;
+            }
             return done;
           }}
           onRestore={(toolId) => connections.restore(toolId)}

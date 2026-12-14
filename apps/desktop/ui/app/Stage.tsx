@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import brandLogo from "../assets/brand/yecai-logo.png";
 import type { ActivationToolId } from "../domain/configuration/activation";
 import { modelDisplayName } from "../domain/model-profiles/profile";
-import { Feedback } from "../features/feedback/Feedback";
 import type { FxHandle } from "./Fx";
 import {
   ROSTER,
@@ -56,6 +55,8 @@ interface Props {
   /** 再点一下当前这位、或者点她的型号：看她的名片。 */
   onCard: () => void;
   onConnect: () => void;
+  /** 首页未连站点时，主按钮直接走野菜一键授权登录；未传时退回 `onConnect`。 */
+  onQuickConnect?: () => void;
   onRetry: () => void;
   onRecharge: () => void;
   onSetup: (app?: ActivationToolId) => void;
@@ -100,6 +101,7 @@ export function Stage({
   onPick,
   onCard,
   onConnect,
+  onQuickConnect,
   onRetry,
   onRecharge,
   onSetup,
@@ -150,7 +152,8 @@ export function Stage({
           hero: t("screens.home.outHero"),
           sub: t("screens.home.outSub"),
           says: t("screens.home.outSays"),
-          go: t("screens.home.outGo"),
+          go: t("screens.home.outGoFeatured"),
+          go2: t("screens.home.outGoOther"),
         };
       case "checking":
         return {
@@ -365,7 +368,7 @@ export function Stage({
   );
 
   const primary = () => {
-    if (cond === "out") onConnect();
+    if (cond === "out") (onQuickConnect ?? onConnect)();
     else if (cond === "off") onRetry();
     else if (cond === "low") onRecharge();
     else if (cond === "fix") onSetup(broken?.toolId);
@@ -499,25 +502,40 @@ export function Stage({
               </b>
             </div>
           )}
-          <Feedback />
-          <a
-            href="#settings"
-            aria-current={panel === "settings" ? "page" : undefined}
-            data-testid="kaifan-nav-settings"
-            onClick={(event) => {
-              event.preventDefault();
-              onSettings();
-            }}
-          >
-            <svg viewBox="0 0 24 24">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" />
-            </svg>
-            {t("screens.nav.settings")}
-            {updateReady && (
-              <i className="dot" title={t("screens.nav.updateReady")} />
-            )}
-          </a>
+          <div className="side-foot">
+            <a
+              href="#settings"
+              aria-current={panel === "settings" ? "page" : undefined}
+              data-testid="kaifan-nav-settings"
+              onClick={(event) => {
+                event.preventDefault();
+                onSettings();
+              }}
+            >
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2" />
+              </svg>
+              {t("screens.nav.settings")}
+              {updateReady && (
+                <i className="dot" title={t("screens.nav.updateReady")} />
+              )}
+            </a>
+            <a
+              href="#recharge"
+              className="recharge"
+              data-testid="kaifan-nav-recharge"
+              onClick={(event) => {
+                event.preventDefault();
+                onRecharge();
+              }}
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+              {t("screens.nav.recharge")}
+            </a>
+          </div>
         </nav>
 
         <main className="mid" {...rest}>
