@@ -184,6 +184,87 @@ function mockUsageLog() {
   };
 }
 
+const l10nTools: Record<
+  "claude_desktop" | "codex_desktop",
+  {
+    installed: boolean;
+    appVersion: string;
+    state: "not_installed" | "not_localized" | "localized";
+    appliedMode: "none" | "full" | "locale_only";
+    appliedPackVersion: string;
+    availablePackVersion: string;
+  }
+> = {
+  claude_desktop: {
+    installed: true,
+    appVersion: "4.29.0",
+    state: "not_localized",
+    appliedMode: "none",
+    appliedPackVersion: "",
+    availablePackVersion: "1.4.32",
+  },
+  codex_desktop: {
+    installed: true,
+    appVersion: "26.311.0",
+    state: "not_localized",
+    appliedMode: "none",
+    appliedPackVersion: "",
+    availablePackVersion: "0.1.2",
+  },
+};
+
+function localization(args: Args) {
+  const request = (args.request ?? {}) as Record<string, unknown>;
+  const action = String(request.action ?? "inspect");
+  const toolId = String(request.toolId ?? "");
+  let phase: "idle" | "done" = "idle";
+  let source: "none" | "gitee" = "none";
+  if (action === "check_updates") {
+    source = "gitee";
+  } else if (
+    action === "apply" &&
+    (toolId === "claude_desktop" || toolId === "codex_desktop")
+  ) {
+    const item = l10nTools[toolId];
+    item.state = "localized";
+    item.appliedMode = "full";
+    item.appliedPackVersion = item.availablePackVersion;
+    phase = "done";
+    source = "gitee";
+  } else if (
+    action === "restore" &&
+    (toolId === "claude_desktop" || toolId === "codex_desktop")
+  ) {
+    const item = l10nTools[toolId];
+    item.state = "not_localized";
+    item.appliedMode = "none";
+    item.appliedPackVersion = "";
+    phase = "done";
+  }
+  return {
+    schemaVersion: 1,
+    requestId: String(request.requestId ?? ""),
+    phase,
+    activeToolId: phase === "done" ? toolId : "",
+    downloadedBytes: 0,
+    totalBytes: 0,
+    canCancel: false,
+    source,
+    reasonCode: "none",
+    tools: (["claude_desktop", "codex_desktop"] as const).map((id) => ({
+      toolId: id,
+      installed: l10nTools[id].installed,
+      supported: true,
+      appVersion: l10nTools[id].appVersion,
+      state: l10nTools[id].state,
+      appliedMode: l10nTools[id].appliedMode,
+      appliedPackVersion: l10nTools[id].appliedPackVersion,
+      availablePackVersion: l10nTools[id].availablePackVersion,
+      canRestore: l10nTools[id].state === "localized",
+    })),
+  };
+}
+
 // `?s=install` / `?s=install_offline`：Claude Code 没装，由客户端自己装。
 // 前者几秒内走完下载、核对、安装；后者下到一半报官方地址连不上。
 const installs = scenario === "install" || scenario === "install_offline";
@@ -760,6 +841,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   location_clear: (a) => ({ requestId: rid(a), outcome: "cleared" }),
   activation_configure: (a) => activationResult(a),
   install_manage: (a) => installation(a),
+  localization_manage: (a) => localization(a),
   app_exit_state_read: () => ({ closeRequested: false, shutdown: null }),
   app_exit_prompt_dismiss: () => null,
   app_background: () => null,

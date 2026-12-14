@@ -12,6 +12,7 @@ import {
   type ProviderPreset,
 } from "../../domain/station/providers";
 import { joinToolExtras } from "./tools";
+import { DesktopL10nInline } from "./tools/DesktopL10nInline";
 
 interface Props {
   preset: ProviderPreset | null;
@@ -148,6 +149,7 @@ export function JoinNotes({ preset, scan, pricing, activate, appName }: Props) {
         </p>
       )}
       {missing && AbsentGuide && <AbsentGuide />}
+      {!missing && <DesktopL10nInline toolId={app} appName={appName} />}
     </>
   );
 }

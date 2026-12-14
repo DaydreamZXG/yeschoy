@@ -15,7 +15,7 @@ use yeschoy_activation::{claude_login_takeover, exit_restore, open_connection, t
 use yeschoy_bridges::local_bridge;
 use yeschoy_catalog::{model_catalog, provider_presets};
 use yeschoy_credentials::tool_credentials;
-use yeschoy_install::app_installation;
+use yeschoy_install::{app_installation, app_localization};
 use yeschoy_net as net_route;
 use yeschoy_platform::{
     events, legacy, logging, platform, shutdown_coordinator, storage, ui_language,
@@ -96,6 +96,7 @@ pub fn run() {
         .manage(account_v2::AccountV2State::default())
         .manage(station_connect_loopback::StationConnectLoopbackState::default())
         .manage(app_installation::AppInstallationState::default())
+        .manage(app_localization::LocalizationState::default())
         .manage(app_update::AppUpdateState::default())
         .manage(tool_activation::ActivationOperationState::default())
         .manage(adapter_runtimes)

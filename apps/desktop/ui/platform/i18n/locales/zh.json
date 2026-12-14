@@ -913,6 +913,60 @@
         }
       },
       "quitAction": "退出"
+    },
+    "l10n": {
+      "badge": "Gitee 加速 · 免梯子",
+      "bannerTitle": "检测到 {{apps}} 尚未汉化",
+      "bannerNote": "语言包按需从 Gitee 加速下载，不内置到客户端，可随时一键还原英文。",
+      "bannerAction": "一键汉化",
+      "bannerDismiss": "暂不提示",
+      "inlinePrompt": "可为 {{app}} 按需下载中文语言包（Gitee 加速），随时可还原。",
+      "inlineReapply": "{{app}} 更新后覆盖了旧汉化，可一键重新汉化。",
+      "inlineDoneFull": "{{app}} 已汉化（{{version}}）",
+      "inlineDoneLocale": "{{app}} 已开启中文语言配置（{{version}}）",
+      "apply": "一键汉化",
+      "reapply": "重新汉化",
+      "updatePack": "更新汉化（{{version}}）",
+      "restore": "还原英文",
+      "cancel": "取消",
+      "retry": "重试",
+      "check": "检查语言包",
+      "checking": "正在检查…",
+      "settingsTitle": "桌面应用汉化",
+      "settingsNote": "为已安装的 Claude Desktop 与 Codex 按需下载中文语言包（优先 Gitee 镜像，失败自动切 GitHub），词库不内置，支持一键还原原版。",
+      "state": {
+        "not_installed": "未检测到安装",
+        "unsupported": "当前系统暂不支持",
+        "not_localized": "未汉化",
+        "localized_full": "已汉化（完整汉化 · {{version}}）",
+        "localized_locale_only": "已汉化（安全语言模式 · {{version}}）",
+        "needs_reapply": "应用已更新，建议重新汉化"
+      },
+      "phase": {
+        "checking": "正在获取语言包清单…",
+        "downloading": "正在从 {{source}} 下载语言包…",
+        "downloadingPercent": "正在从 {{source}} 下载语言包（{{percent}}%）…",
+        "verifying": "正在校验语言包 SHA-256…",
+        "patching": "正在备份原文件并应用汉化…",
+        "restoring": "正在还原原版文件与配置…"
+      },
+      "source": {
+        "gitee": "Gitee 镜像",
+        "github": "GitHub",
+        "cache": "本地缓存",
+        "none": "远端"
+      },
+      "fail": {
+        "network_unavailable": "暂时连不上 Gitee 或 GitHub，请稍后再试。",
+        "source_unavailable": "语言包仓库尚未发布对应版本，请稍后再试。",
+        "pack_not_found": "远端清单里还没找到这个应用的中文语言包。",
+        "sha256_mismatch": "下载的语言包校验没通过，已自动丢弃，请重试。",
+        "permission_denied": "没有修改应用目录的权限：如果装在系统目录里，请确认当前账号拥有写入权限。",
+        "unsupported_app_layout": "这个版本的客户端文件结构变了，暂不支持自动汉化。",
+        "codesign_failed": "macOS 本地重签名失败，未破坏原文件备份，可点击还原英文。",
+        "backup_missing": "找不到原始备份文件，无法自动还原；重新安装原版应用即可恢复。",
+        "generic": "汉化没能完成，可以稍后再试。"
+      }
     }
   }
 }

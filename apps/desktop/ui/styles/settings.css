@@ -386,3 +386,22 @@ h4 + .set,
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
 }
+/* 设置抽屉：桌面应用汉化管理 */
+.l10n-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.l10n-section-head h4 {
+  margin-bottom: 0;
+}
+.l10n-row {
+  align-items: center;
+}
+.l10n-status {
+  display: block;
+}
+.l10n-error {
+  color: #ff9c9c;
+}
