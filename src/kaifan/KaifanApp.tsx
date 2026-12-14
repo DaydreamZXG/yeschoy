@@ -191,8 +191,6 @@ export function KaifanApp() {
 
   // 没连站点：开机放完就由阿青迎新，不让人对着空首页找入口。
   const greeted = useRef(false);
-  // 自己点的退出：之后打开「连接站点」可以关掉，不像第一次那样非连不可。
-  const [left, setLeft] = useState(false);
   useEffect(() => {
     if (phase !== "home" || greeted.current || state.cond !== "out") return;
     greeted.current = true;
@@ -444,6 +442,7 @@ export function KaifanApp() {
     setCardOpen(false);
   };
   const setup = (app?: ActivationToolId) => {
+    if (!signedIn) return;
     home();
     setJoin({ app });
   };
@@ -631,7 +630,6 @@ export function KaifanApp() {
         />
         <Connect
           open={connectOpen}
-          dismissible={state.cond !== "out" || left}
           linkEvent={linkEvent}
           onNotice={notice}
           onLineChange={applyLine}
@@ -731,7 +729,6 @@ export function KaifanApp() {
             greeted.current = true;
             const done = (await session.logout())?.status === "signed_out";
             if (done) {
-              setLeft(true);
               // 体检说的「登录有效」是退出前的事了；还在跑的那一轮也作废。
               checkRun.current++;
               setChecking(false);
