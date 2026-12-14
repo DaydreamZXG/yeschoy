@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import brandLogo from "../assets/brand/yecai-logo.png";
 import type { ActivationToolId } from "../domain/configuration/activation";
 import { modelDisplayName } from "../domain/model-profiles/profile";
 import { Feedback } from "../features/feedback/Feedback";
@@ -401,7 +402,9 @@ export function Stage({
             onClick={onConnect}
             title={t("screens.home.changeStation")}
           >
-            <i aria-hidden="true">{t("screens.mark")}</i>
+            <i aria-hidden="true">
+              <img src={brandLogo} alt="" draggable={false} />
+            </i>
             <div>
               <b>{station ?? t("screens.appName")}</b>
               <small>

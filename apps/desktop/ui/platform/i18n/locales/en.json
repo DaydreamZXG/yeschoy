@@ -203,7 +203,6 @@
   },
   "screens": {
     "appName": "YesChoy",
-    "mark": "Y",
     "backHome": "Back to home",
     "close": "Close",
     "listSeparator": ", ",
