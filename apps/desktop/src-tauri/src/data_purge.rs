@@ -12,6 +12,7 @@
 //! 3. 删钥匙串里我们的条目（登录、各应用的凭据、备份密钥）。
 //! 4. 写口令、退出；退出时拉起清理进程。
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -58,8 +59,7 @@ pub(crate) async fn app_data_purge(
         forget_secrets().map_err(|()| "secure_storage_unavailable")?;
         let root = crate::storage::root().ok_or("data_root_unavailable")?;
         let nonce = new_nonce().ok_or("purge_unavailable")?;
-        std::fs::create_dir_all(&root).map_err(|_| "purge_unavailable")?;
-        std::fs::write(root.join(MARKER), &nonce).map_err(|_| "purge_unavailable")?;
+        write_marker(&root, &nonce).map_err(|()| "purge_unavailable")?;
         *PENDING.lock().map_err(|_| "purge_unavailable")? = Some(Pending {
             nonce,
             remove_app: request.remove_app,
@@ -99,6 +99,37 @@ fn new_nonce() -> Option<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).ok()?;
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+const MAX_MARKER_BYTES: u64 = 128;
+
+fn write_marker(root: &Path, nonce: &str) -> Result<(), ()> {
+    let marker = root.join(MARKER);
+    crate::tool_adapters::common::ensure_safe_target(&marker, MAX_MARKER_BYTES).map_err(|_| ())?;
+    std::fs::create_dir_all(root).map_err(|_| ())?;
+    crate::tool_adapters::common::ensure_safe_target(&marker, MAX_MARKER_BYTES).map_err(|_| ())?;
+    if marker.symlink_metadata().is_ok() {
+        std::fs::remove_file(&marker).map_err(|_| ())?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&marker).map_err(|_| ())?;
+    file.write_all(nonce.as_bytes()).map_err(|_| ())?;
+    file.sync_all().map_err(|_| ())?;
+    drop(file);
+    crate::tool_adapters::common::restrict_to_owner(&marker).map_err(|_| ())
+}
+
+fn read_marker(root: &Path) -> Option<String> {
+    crate::tool_adapters::common::snapshot_bounded(&root.join(MARKER), MAX_MARKER_BYTES)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 /// 主进程退出时调用：要清理的话，拉起清理进程。
@@ -154,7 +185,7 @@ pub fn purge_helper_exit_code() -> Option<i32> {
         return Some(69);
     };
     let root = crate::legacy::data_root(&home);
-    let expected = std::fs::read_to_string(root.join(MARKER)).unwrap_or_default();
+    let expected = read_marker(&root).unwrap_or_default();
     if expected.is_empty() || expected.trim() != nonce {
         return Some(65);
     }
@@ -435,5 +466,35 @@ mod tests {
     fn the_request_rejects_unknown_fields() {
         assert!(serde_json::from_str::<PurgeRequest>(r#"{"removeApp":true}"#).is_ok());
         assert!(serde_json::from_str::<PurgeRequest>(r#"{"removeApp":true,"path":"/"}"#).is_err());
+    }
+
+    #[test]
+    fn marker_roundtrips_with_owner_only_permissions_and_rejects_symlinks() {
+        let base = scratch("marker");
+        let root = base.join(".yeschoy");
+        write_marker(&root, "0123456789abcdef0123456789abcdef").unwrap();
+        assert_eq!(
+            read_marker(&root).as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let mode = std::fs::metadata(root.join(MARKER))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            std::fs::remove_file(root.join(MARKER)).unwrap();
+            let victim = base.join("victim");
+            std::fs::write(&victim, "keep").unwrap();
+            symlink(&victim, root.join(MARKER)).unwrap();
+            assert!(write_marker(&root, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").is_err());
+            assert!(read_marker(&root).is_none());
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        }
+        let _ = std::fs::remove_dir_all(base);
     }
 }

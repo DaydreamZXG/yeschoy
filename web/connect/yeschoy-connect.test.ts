@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   buildConnectDeepLink,
+  DEFAULT_DOWNLOAD_URL,
   issueConnectCode,
   navigateDeepLinkWithDownloadFallback,
   normalizeConnectIssueReasonCode,
   pageHttpsOrigin,
+  safeDownloadUrl,
   YeschoyConnectError,
 } from "./yeschoy-connect";
 
@@ -109,6 +111,45 @@ describe("issueConnectCode", () => {
       httpStatus: 401,
     });
   });
+
+  it("rejects mismatched origin returned by the issue endpoint", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: { code: "c1", origin: "https://evil.test" },
+      }),
+    });
+
+    await expect(
+      issueConnectCode(fetchImpl, "https://station.test", "/api/desktop/v2/connect-codes"),
+    ).rejects.toMatchObject({
+      reasonCode: "connect_origin_mismatch",
+      httpStatus: 200,
+    });
+  });
+});
+
+describe("safeDownloadUrl", () => {
+  it("accepts https URLs and same-origin relative paths", () => {
+    expect(safeDownloadUrl("https://yeschoy.app/download")).toBe(
+      "https://yeschoy.app/download",
+    );
+    expect(safeDownloadUrl("/download/")).toBe("/download/");
+  });
+
+  it("rejects javascript:, http:, and protocol-relative URLs", () => {
+    for (const unsafe of [
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "http://yeschoy.app/download",
+      "//evil.example/download",
+      "/\\evil.example/download",
+      "https://user:pass@yeschoy.app/download",
+    ]) {
+      expect(safeDownloadUrl(unsafe)).toBe(DEFAULT_DOWNLOAD_URL);
+    }
+  });
 });
 
 // 只带用到的那几个成员的假窗口。
@@ -188,6 +229,31 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
     blurHandler?.();
     timeoutCb?.();
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("replaces unsafe fallback URL with the default HTTPS download URL", () => {
+    const assign = vi.fn();
+    const location = { href: "", assign };
+    let timeoutCb: (() => void) | undefined;
+    const win = {
+      location,
+      addEventListener: vi.fn(),
+      setTimeout: vi.fn((cb: () => void) => {
+        timeoutCb = cb;
+        return 1;
+      }),
+      clearTimeout: vi.fn(),
+    };
+
+    navigateDeepLinkWithDownloadFallback(
+      "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
+      "javascript:alert(1)",
+      asWindow(win),
+      { missingAppTimeoutMs: 100 },
+    );
+
+    timeoutCb?.();
+    expect(assign).toHaveBeenCalledWith(DEFAULT_DOWNLOAD_URL);
   });
 });
 

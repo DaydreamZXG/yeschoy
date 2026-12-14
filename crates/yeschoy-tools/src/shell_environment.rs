@@ -165,9 +165,57 @@ async fn probe(_extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
 }
 
 #[cfg(not(target_os = "windows"))]
+const MAX_PROBE_STDOUT_BYTES: usize = 256 * 1024;
+
+#[cfg(not(target_os = "windows"))]
+async fn run_probe_command(
+    mut command: tokio::process::Command,
+    limit: usize,
+    duration: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use std::process::Stdio;
+    use tokio::{io::AsyncReadExt, time::timeout};
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let observed = timeout(duration, async {
+        let read_stdout = async {
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                let read = stdout.read(&mut chunk).await.map_err(|_| ())?;
+                if read == 0 {
+                    return Ok(buffer);
+                }
+                if buffer.len().saturating_add(read) > limit {
+                    return Err(());
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+        };
+        let wait_child = async { child.wait().await.map(|_| ()).map_err(|_| ()) };
+        let (output, ()) = tokio::try_join!(read_stdout, wait_child)?;
+        Ok::<_, ()>(output)
+    })
+    .await;
+    match observed {
+        Ok(Ok(output)) => Some(output),
+        _ => {
+            let _ = child.start_kill();
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 async fn probe(extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
-    use std::{process::Stdio, time::Duration};
-    use tokio::{process::Command, time::timeout};
+    use std::time::Duration;
+    use tokio::process::Command;
 
     let wanted = wanted_keys(extra);
     // Interactive (`-i`) as well as login (`-l`): plenty of people export these
@@ -176,24 +224,16 @@ async fn probe(extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
     // banners, which is why this is bounded and sentinel-delimited.
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/sh"));
     let mut command = Command::new(&shell);
-    command
-        .arg("-lic")
-        .arg(script(&wanted))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    command.arg("-lic").arg(script(&wanted));
     for key in cleared_before_probe(extra) {
         command.env_remove(key);
     }
-    let output = timeout(Duration::from_secs(10), command.output())
-        .await
-        .ok()?
-        .ok()?;
+    let stdout =
+        run_probe_command(command, MAX_PROBE_STDOUT_BYTES, Duration::from_secs(10)).await?;
     // The exit status is deliberately ignored. An interactive rc that ends on a
     // failing command is common and says nothing about whether the block below
     // printed. The sentinels are the success condition.
-    let values = parse(&String::from_utf8_lossy(&output.stdout), &wanted);
+    let values = parse(&String::from_utf8_lossy(&stdout), &wanted);
     (!values.is_empty()).then_some(values)
 }
 
@@ -377,5 +417,21 @@ mod tests {
         // The probe strips these before spawning, so anything that comes back
         // was set by the user's rc files rather than inherited from this test.
         assert!(values.contains_key("ANTHROPIC_BASE_URL"));
+    }
+
+    #[test]
+    fn probe_command_caps_stdout_and_drops_oversized_output() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let mut small = tokio::process::Command::new("/bin/sh");
+            small.args(["-c", "printf 'ok'"]);
+            let output = run_probe_command(small, 64, std::time::Duration::from_secs(5)).await;
+            assert_eq!(output.as_deref(), Some(b"ok".as_slice()));
+
+            let mut noisy = tokio::process::Command::new("/bin/sh");
+            noisy.args(["-c", "head -c 256 /dev/zero | tr '\\0' 'x'"]);
+            let oversized = run_probe_command(noisy, 64, std::time::Duration::from_secs(5)).await;
+            assert!(oversized.is_none());
+        });
     }
 }

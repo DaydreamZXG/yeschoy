@@ -27,6 +27,27 @@
     }
     return location.origin;
   }
+  function normalizeOrigin(origin) {
+    return origin.trim().replace(/\/+$/, "").toLowerCase();
+  }
+  function safeDownloadUrl(raw, fallback = DEFAULT_DOWNLOAD_URL) {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return fallback;
+    }
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
+      return trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+        return parsed.toString();
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  }
   function buildConnectDeepLink(origin, code) {
     const params = new URLSearchParams();
     params.set("origin", origin);
@@ -61,8 +82,11 @@
       throw new YeschoyConnectError("issue_invalid_response", response.status);
     }
     const record = data;
-    if (typeof record.code !== "string" || typeof record.origin !== "string") {
+    if (typeof record.code !== "string" || !record.code.trim() || typeof record.origin !== "string") {
       throw new YeschoyConnectError("issue_invalid_response", response.status);
+    }
+    if (normalizeOrigin(record.origin) !== normalizeOrigin(origin)) {
+      throw new YeschoyConnectError("connect_origin_mismatch", response.status);
     }
     return { code: record.code, origin: record.origin };
   }
@@ -71,10 +95,11 @@
     const clearFallback = () => {
       fallbackScheduled = false;
     };
+    const safeFallbackUrl = safeDownloadUrl(downloadUrl);
     const timer = win.setTimeout(() => {
       if (!fallbackScheduled) return;
       options.onFallbackDownload?.();
-      win.location.assign(downloadUrl);
+      win.location.assign(safeFallbackUrl);
     }, options.missingAppTimeoutMs);
     const onBlur = () => {
       win.clearTimeout(timer);
@@ -87,7 +112,7 @@
   }
   function createYeschoyConnect(defaults = {}) {
     const issuePath = defaults.issuePath ?? CONNECT_CODES_ISSUE_PATH;
-    const downloadUrl = defaults.downloadUrl ?? DEFAULT_DOWNLOAD_URL;
+    const downloadUrl = safeDownloadUrl(defaults.downloadUrl);
     const missingAppTimeoutMs = defaults.missingAppTimeoutMs ?? 2e3;
     const getOrigin = defaults.getOrigin ?? (() => typeof window !== "undefined" ? pageHttpsOrigin(window.location) : null);
     const dispatchPhase = defaults.dispatchPhase ?? (() => {
@@ -99,7 +124,7 @@
         throw new YeschoyConnectError("connect_origin_not_https");
       }
       const path = options.issuePath ?? issuePath;
-      const fallbackUrl = options.downloadUrl ?? downloadUrl;
+      const fallbackUrl = safeDownloadUrl(options.downloadUrl, downloadUrl);
       const timeoutMs = options.missingAppTimeoutMs ?? missingAppTimeoutMs;
       dispatchPhase("issuing");
       const issued = await issueConnectCode(fetchImpl, origin, path);
