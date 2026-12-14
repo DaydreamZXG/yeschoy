@@ -52,7 +52,7 @@ fn timestamp() -> String {
 }
 
 /// 日志和别的运行文件放在一起（数据目录下的 `logs/`），卸载时一起删掉。
-fn log_path() -> Option<PathBuf> {
+pub(crate) fn log_path() -> Option<PathBuf> {
     crate::storage::logs_dir().map(|dir| dir.join("yeschoy.log"))
 }
 
@@ -67,8 +67,11 @@ pub fn init(version: &str) {
             return;
         }
     }
-    // 单文件上限：超过后从空文件重新开始，避免无限增长。
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_BYTES) {
+    // 单文件上限：超过后挪成 `yeschoy.log.1` 再从空文件开始。出问题时要看的往往
+    // 正是上一段，直接删掉的话，用户刚撞上的错误可能就跟着没了。
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_BYTES)
+        && std::fs::rename(&path, path.with_extension("log.1")).is_err()
+    {
         let _ = std::fs::remove_file(&path);
     }
     let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) else {

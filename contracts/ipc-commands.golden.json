@@ -26,6 +26,8 @@
     { "name": "connection_manage", "status": "active", "purpose": "列出各应用的连接状态，或还原、修复一个连接。" },
     { "name": "connection_open", "status": "active", "purpose": "打开一个已接入的应用。" },
     { "name": "diagnostics_connectivity_check", "status": "exempted", "purpose": "固定主机的 DNS 与 TCP-443 诊断。", "reason": "界面不调用，但有意保留：诊断页的原生侧（connectivity.rs）和前端解码器（src/diagnostics/contract.ts）已就绪，两侧共读 contracts/fixtures/connectivity-native.json，只差界面入口。命令只查固定主机的 DNS 与 TCP-443，没有任何输入能指向别处。" },
+    { "name": "diagnostics_fault_record", "status": "active", "purpose": "界面每报一个错误记一行日志（只收固定的词和型号名），回给它出错前同一个应用的几行脱敏日志。" },
+    { "name": "diagnostics_report_read", "status": "active", "purpose": "诊断信息：客户端版本、系统、代理、更新渠道，日志里最近的错误和本次启动以来的警告（已脱敏、合并）。" },
     { "name": "discovery_desktop_apps_scan", "status": "exempted", "purpose": "冻结契约 desktop-app-discovery@v1 的查询入口。", "reason": "界面改用 activation_targets_scan。检测逻辑本身仍被安装、手动位置和启动模块使用，闲置的只是这条命令入口；删它会连带删 desktop_app_discovery_core 的分类代码和一批带平台条件的 dead_code 豁免，只有 macOS 能编译验证，等推送后的 CI 能验证 Windows/Linux 再删。" },
     { "name": "discovery_tools_scan", "status": "exempted", "purpose": "冻结契约 tool-discovery-scan@v1 的查询入口。", "reason": "界面改用 activation_targets_scan。tool_discovery 模块仍被接入和手动位置使用，闲置的只是这条命令入口；删它会连带删 tool_discovery_core 的分类代码和版本探测（含 Windows 专用的 version_command），与上一条同样要等能验证 Windows 的 CI。" },
     { "name": "feedback_open", "status": "active", "purpose": "在浏览器里打开反馈页。" },

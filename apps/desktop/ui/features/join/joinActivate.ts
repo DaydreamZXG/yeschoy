@@ -21,12 +21,19 @@ import {
   type UndoKey,
 } from "../../domain/configuration/undo";
 import { useInstall } from "../../domain/installation/useInstall";
+import {
+  reportFault,
+  type FaultInput,
+  type ReportedFault,
+} from "../../platform/diagnostics/faults";
 
 export type { Joined };
 
 interface Input {
   open: boolean;
   lineId: AccountLineId;
+  /** 连的是哪种站（`stationKind`），记错误时带上。 */
+  line: string;
   scan: JoinScan;
   pricing: JoinPricing;
   appName: string;
@@ -44,6 +51,7 @@ interface Input {
 export function useJoinActivate({
   open,
   lineId,
+  line,
   scan,
   pricing,
   appName,
@@ -62,6 +70,7 @@ export function useJoinActivate({
     claim,
     look,
     inTerminal,
+    targets,
   } = scan;
   const { who, modelId, billingGroup, gone, nextGroup, bindings } = pricing;
   const [reopening, setReopening] = useState(false);
@@ -86,6 +95,24 @@ export function useJoinActivate({
   const [undoing, setUndoing] = useState(false);
   const [undone, setUndone] = useState<UndoKey | null>(null);
   const working = applying || installing;
+  /** 改回原样没成时记下的错误（成了就不看它）。 */
+  const [undoFault, setUndoFault] = useState<ReportedFault | null>(null);
+
+  // 记一个错误，默认带上这个应用、它的版本、型号、方案和站点。
+  const blame = (fault: Omit<FaultInput, "tool">, at = installationId) =>
+    reportFault({
+      tool: app,
+      version: targets
+        .find((item) => item.toolId === app)
+        ?.installations.find((item) => item.installationId === at)?.version,
+      model: modelId,
+      group: billingGroup,
+      line,
+      ...fault,
+    });
+  // 她着急了才算出错：要用户点头的（应用开着、换个方案）不算，不给错误码。
+  const failed = (next: JoinOutcome, fault: () => ReportedFault) =>
+    next.mood === "panic" ? { ...next, fault: fault() } : next;
 
   const peek = fetcher.peek;
   useEffect(() => {
@@ -181,7 +208,19 @@ export function useJoinActivate({
     }
     if (next.kind === "planBlocked") pricing.refuse(group);
     if (next.mood === "panic") sound.sad();
-    setOutcome(next);
+    setOutcome(
+      failed(next, () =>
+        blame(
+          {
+            area: "join",
+            status: result.status,
+            code: result.reasonCode || result.status,
+            group,
+          },
+          at,
+        ),
+      ),
+    );
   };
   // 安装停下来了：没成的照实说；交给系统安装窗口的等用户点完；装好的接着接入。
   const afterInstall = async (
@@ -196,7 +235,16 @@ export function useJoinActivate({
     if (next === "stopped") return;
     if (next) {
       if (next.mood === "panic") sound.sad();
-      return setOutcome(next);
+      return setOutcome(
+        failed(next, () =>
+          blame({
+            area: "install",
+            status: result?.phase,
+            code: result?.reasonCode || "installation_unanswered",
+            group,
+          }),
+        ),
+      );
     }
     if (result)
       await run(undefined, group, {
@@ -291,9 +339,24 @@ export function useJoinActivate({
     setUndoing(true);
     let key: UndoKey;
     try {
-      key = undoKey(await onUndo(app), saved.restoreMode, app);
-    } catch {
+      const result = await onUndo(app);
+      key = undoKey(result, saved.restoreMode, app);
+      if (undoFailed(key))
+        setUndoFault(
+          blame({
+            area: "restore",
+            status: result.status,
+            code: result.reasonCode || result.status,
+          }),
+        );
+    } catch (error) {
       key = "restoreError";
+      setUndoFault(
+        blame({
+          area: "restore",
+          code: error instanceof Error ? error.message : String(error),
+        }),
+      );
     }
     if (undoFailed(key)) sound.sad();
     else sound.ok();
@@ -361,6 +424,7 @@ export function useJoinActivate({
     undone,
     setUndone,
     undoing,
+    undoFault,
     waiting,
     installing,
     applying,

@@ -364,3 +364,24 @@ h4 + .set,
 .oth dd .sm {
   flex: none;
 }
+/* 「关于」里的诊断信息：展开看要复制的全文。复制不上时用户得能自己选中。 */
+.diag-preview {
+  margin: 2px 0 6px;
+}
+.diag-preview pre {
+  max-height: 220px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font: 11.5px/1.6 var(--mono);
+  color: var(--dim);
+  /* 抽屉窄，长行折下来看；复制走的原文不受影响。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}

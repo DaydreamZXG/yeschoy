@@ -24,6 +24,11 @@ const GITHUB_REPO: &str = env!("YESCHOY_GITHUB_REPO");
 const COMMUNITY_PUBKEY: &str = env!("YESCHOY_COMMUNITY_UPDATER_PUBKEY");
 const CHANNELS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/update-channels.json"));
 
+/// 编译时定的发行身份：community、official 或 partner。
+pub(crate) fn distribution() -> &'static str {
+    DISTRIBUTION
+}
+
 pub(crate) fn compiled_channel() -> Result<Channel, &'static str> {
     // 只有 AppImage 能就地换新；deb 归 dpkg 管，换不了，让人去官网下新包。
     if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {

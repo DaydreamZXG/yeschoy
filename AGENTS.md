@@ -109,7 +109,8 @@ apps/desktop/ui/         React 渲染进程（Vite root = apps/desktop/ui，入�
     query/               queryClient.ts
     i18n/                index.ts、language.ts、locales/{zh,en}.json（各屏文案键为 screens.*）、i18n.test.ts、noInlineChinese.test.ts
     sound/               sound.ts（WebAudio 合成）
-  shared/                跨 feature 领域无关小组件/工具（仅依赖 platform）：Drawer.tsx、useTyped.ts、quitSignal.ts
+    diagnostics/         faults.ts（reportFault 记错误、readDiagnostics 读诊断数据与严格解码）、format.ts（诊断文字写法、单条错误的复制文本）
+  shared/                跨 feature 领域无关小组件/工具（仅依赖 platform）：Drawer.tsx、useTyped.ts、quitSignal.ts、FaultNote.tsx（错误码 + 复制）
   styles/                index.css（仅按层叠顺序排的 @import）、7 份按屏拆分的 *.css、cssClassNames.test.ts
   importDirection.test.ts  守住 app→features→domain→platform、shared→platform、无跨 feature 引用、domain/account 不引 domain/configuration
   dev/                   mockIpc.ts + uxaudit.html + ipcContract.test.ts（浏览器用假 IPC 预览界面：?s=<场景>）
@@ -117,12 +118,12 @@ apps/desktop/ui/         React 渲染进程（Vite root = apps/desktop/ui，入�
 apps/desktop/src-tauri/  Tauri 应用壳（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
   src/lib.rs             组合根：Builder、插件、state、启动时恢复本地转发、关闭/退出流程
-  src/commands/          全部 40 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
+  src/commands/          全部 42 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
   src/                   其余 10 个 app 层模块：app_update、data_purge、deep_link、exit_restore_guards、feedback、ipc_contract、linux_renderer、native_shell、station_upstream、tauri_events、update_channel、window_appearance
   tauri.conf.json 及 overlay、capabilities/default.json、update-channels.json、community-updater.pub、windows/、wix/
 crates/                  11 个零 tauri 依赖的领域 crate
   yeschoy-registry/      13 个接入应用的唯一清单（ToolId + TOOLS + 前端派生 4 字段），快照在 contracts/tool-registry.golden.json
-  yeschoy-platform/      legacy、logging、platform、shutdown_coordinator、storage、ui_language、origin_rules、events（EventSink）
+  yeschoy-platform/      legacy、logging、log_digest（排障摘要：ui_fault 错误行、警告合并、脱敏）、platform、shutdown_coordinator、storage、ui_language、origin_rules、events（EventSink）
   yeschoy-net/           net_route（系统代理与不重发路由）
   yeschoy-catalog/       model_catalog、provider_presets、tool_model_profile（include_str! 编入 contracts/model-catalog.json）
   yeschoy-station/       account_v2（含 neutral、app_token、key_session）、connectivity*、probe_marks、request_diagnostics、station_*、upstream_auth
@@ -165,6 +166,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ar
 - **localStorage**：键都用 `kaifan.` 前缀（例外：`kaifan-card-picks`），这是用户数据兼容键，不得随意改名。每次读写都包在 try/catch 里，存储失败不能卡住界面。
 - **原生事件**：前端监听 `yeschoy://update-progress`、`yeschoy://activation-progress`、`yeschoy://station-connect-progress` 等，事件名在对应模块里有常量。
 - **发行版标记**：`VITE_YESCHOY_DISTRIBUTION=official` 开启官方包行为，默认是 `oss`（`domain/distribution/identity.ts`）。
+- **报错与诊断**：界面上真出了错（角色着急、`mood === "panic"`）时调 `platform/diagnostics/faults.ts` 的 `reportFault`，并在那句话下面放 `shared/FaultNote`；要用户点头的询问、输入校验不算错误。错误只记在原生日志一处（`diagnostics_fault_record` 写 `ui_fault …` 行，只收 `[a-z0-9_]` 的词和无空白的版本号/型号），设置「关于」里的「诊断信息」由 `domain/diagnostics/report.ts` 拼全文。诊断文字一律是英文代号，不带密钥、余额金额、网址和账户；日志行由 `log_digest` 脱敏（家目录 → `~`、网址 → `<url>`、`sk-…` → `<key>`）、截到 160 字符、同类合并。
 
 ### 4.2 Rust 后端
 

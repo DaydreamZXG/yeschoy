@@ -7,6 +7,7 @@ import type { JoinScan } from "./joinScan";
 import { chibiOf } from "../../domain/roster/roster";
 import { undoFailed } from "../../domain/configuration/undo";
 import { useTyped } from "../../shared/useTyped";
+import { FaultNote } from "../../shared/FaultNote";
 
 interface Props {
   scan: JoinScan;
@@ -42,6 +43,7 @@ export function JoinWork({
     undone,
     setUndone,
     undoing,
+    undoFault,
     waiting,
     installing,
     applying,
@@ -120,6 +122,15 @@ export function JoinWork({
         alt=""
       />
       <h3 data-testid="kaifan-join-says">{typed}</h3>
+      <FaultNote
+        fault={
+          undone
+            ? undoFailed(undone)
+              ? undoFault
+              : null
+            : (outcome?.fault ?? null)
+        }
+      />
       {installing && !applying ? (
         <>
           <div className="pg">

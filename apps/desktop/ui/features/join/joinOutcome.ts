@@ -11,6 +11,7 @@ import type {
 import { TOOL_BY_ID } from "../../domain/configuration/toolRegistry.generated";
 import type { InstallationProgress } from "../../domain/installation/api";
 import type { Mood } from "../../domain/roster/roster";
+import type { ReportedFault } from "../../platform/diagnostics/faults";
 
 export type JoinKind =
   | "done"
@@ -58,6 +59,8 @@ export interface JoinOutcome {
   action: JoinAction;
   /** 后端给的原因有自己的一句话时带上：界面说它，不说笼统的那句。 */
   why?: string;
+  /** 真出了错（她着急了）时记下的那个错误：话下面显示错误码，能复制给开发。 */
+  fault?: ReportedFault;
 }
 
 /**

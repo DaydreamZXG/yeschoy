@@ -45,6 +45,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         connection::connection_manage,
         connection::connection_open,
         diagnostics::diagnostics_connectivity_check,
+        diagnostics::diagnostics_fault_record,
+        diagnostics::diagnostics_report_read,
         discovery::discovery_desktop_apps_scan,
         discovery::discovery_tools_scan,
         feedback::feedback_open,

@@ -606,6 +606,54 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ],
   provider_key_page_open: () => null,
   feedback_open: () => null,
+  // 诊断：记错误时回出错前的几行日志；读诊断时给一份像样的环境、错误和警告。
+  diagnostics_fault_record: () => [
+    {
+      atEpochMs: Date.now() - 1500,
+      level: "info",
+      text: "activation stage=local_commit tool=codex_desktop ok=false",
+    },
+    {
+      atEpochMs: Date.now() - 1000,
+      level: "warn",
+      text: "activation stage=rollback tool=codex_desktop reason=Io(PermissionDenied)",
+    },
+  ],
+  diagnostics_report_read: () => ({
+    schemaVersion: 1,
+    client: {
+      version: "0.5.8",
+      distribution: "community",
+      updateChannel: "updater_not_configured",
+      os: "macos",
+      osVersion: "15.6",
+      arch: "aarch64",
+      proxy: true,
+    },
+    faults: [
+      {
+        area: "join",
+        code: "configuration_write_failed",
+        status: "configuration_failed",
+        tool: "codex_desktop",
+        version: "26.1203.1",
+        model: "gpt-5.5",
+        group: "default",
+        line: "builtin:mainland_optimized",
+        atEpochMs: Date.now() - 120_000,
+      },
+    ],
+    warnings: [
+      {
+        firstAtEpochMs: Date.now() - 600_000,
+        lastAtEpochMs: Date.now() - 300_000,
+        count: 8,
+        level: "warn",
+        text: "connection_inspection code=connection_operation_busy elapsed_ms=12",
+      },
+    ],
+    previousSession: false,
+  }),
   app_data_purge: () => null,
   account_authorization_poll: (a) => account(rid(a), scenario),
   account_authorization_open: (a) => account(rid(a), scenario),

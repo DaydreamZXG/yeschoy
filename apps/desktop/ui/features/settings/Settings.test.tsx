@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../../platform/i18n";
 import type {
@@ -18,6 +19,7 @@ import { reportOf } from "../../domain/diagnostics/checkup";
 import { Settings, type Checkup } from "./Settings";
 import { isMuted, setMuted } from "../../platform/sound/sound";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../domain/update/UpdateProvider", () => ({
   useDesktopUpdate: vi.fn(),
 }));
@@ -74,6 +76,7 @@ const show = (props: Partial<Props> = {}) => {
     onRestore: vi.fn(async () => reply()),
     onRepair: vi.fn(),
     onJoin: vi.fn(),
+    onDiagnose: vi.fn(async () => ""),
     onClose: vi.fn(),
     ...props,
   };
@@ -228,6 +231,54 @@ describe("Settings", () => {
     }
   });
 
+  it("没改回成：话下面给错误码，并记进日志，复制得到给开发看的那几行", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) =>
+      command === "diagnostics_fault_record"
+        ? [
+            {
+              atEpochMs: 1,
+              level: "warn",
+              text: "restore files failed tool=pi",
+            },
+          ]
+        : undefined,
+    );
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    show({
+      connections: [app("pi")],
+      onRestore: vi.fn(async () =>
+        reply({
+          status: "recovery_failed",
+          reasonCode: "configuration_rollback_failed",
+        }),
+      ),
+    });
+    fireEvent.click(
+      screen.getByTestId("kaifan-settings-app-pi").querySelector("button")!,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText("确定改回"));
+    });
+    expect(await screen.findByTestId("kaifan-fault")).toHaveTextContent(
+      "configuration_rollback_failed",
+    );
+    expect(invoke).toHaveBeenCalledWith("diagnostics_fault_record", {
+      fault: {
+        area: "restore",
+        code: "configuration_rollback_failed",
+        status: "recovery_failed",
+        tool: "pi",
+      },
+    });
+    fireEvent.click(screen.getByTestId("kaifan-fault-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const text = writeText.mock.calls[0][0];
+    expect(text).toContain("restore pi");
+    expect(text).toContain("recovery_failed/configuration_rollback_failed");
+    expect(text).toContain("WARN restore files failed tool=pi");
+  });
+
   it("旧版本接的应用说的是撤掉，并说明原设置没存下来", async () => {
     show({
       connections: [app("codex_desktop", { restoreMode: "remove_yeschoy" })],
@@ -361,39 +412,64 @@ describe("Settings", () => {
     expect(props.onConnect).toHaveBeenCalled();
   });
 
-  it("体检结果能复制给帮忙的人：只有状态词和应用代号，没有地址和账户", async () => {
-    const writeText = vi.fn(async (_text: string) => undefined);
-    Object.assign(navigator, { clipboard: { writeText } });
+  it("体检结果下面不再单独复制，指去「关于」里的诊断信息", async () => {
     show({
-      host: "secret.example",
-      connections: [app("claude_code", { state: "changed" }), app("pi")],
       checkup: {
         ...idleCheck,
         report: reportOf({
           online: true,
           probe: { ok: true as const, probe: {} as never },
           status: "signed_in",
-          connections: [app("claude_code", { state: "changed" }), app("pi")],
+          connections: [app("pi")],
           connectionsFailed: false,
         }),
       },
     });
-    fireEvent.click(screen.getByTestId("kaifan-settings-check-copy"));
-    await waitFor(() => expect(writeText).toHaveBeenCalled());
-    const text = writeText.mock.calls[0][0];
-    expect(text).toContain("version: 0.6.0");
-    expect(text).toContain("claude_code: changed");
-    expect(text).toContain("verdict: repair");
-    expect(text).not.toContain("secret.example");
-    expect(await screen.findByText(/复制好了/)).toBeInTheDocument();
-    writeText.mockRejectedValueOnce(new Error("denied"));
-    fireEvent.click(screen.getByTestId("kaifan-settings-check-copy"));
-    expect(await screen.findByText(/没复制成/)).toBeInTheDocument();
+    expect(screen.queryByTestId("kaifan-settings-check-copy")).toBeNull();
+    expect(
+      screen.getByText(/到下面「关于」里复制诊断信息/),
+    ).toBeInTheDocument();
   });
 
-  it("没体检过就没有结果可复制", () => {
-    show();
-    expect(screen.queryByTestId("kaifan-settings-check-copy")).toBeNull();
+  it("诊断信息：点一下当场收集并复制；复制不上就展开全文让人自己选", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const onDiagnose = vi.fn(async () => "YesChoy diagnostics · test");
+    show({ reach: "out", onDiagnose });
+    const row = screen.getByTestId("kaifan-settings-diag");
+    expect(row).toHaveTextContent("不含密钥、网址和账户");
+    fireEvent.click(screen.getByTestId("kaifan-settings-diag-copy"));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("YesChoy diagnostics · test"),
+    );
+    expect(await within(row).findByText(/已复制/)).toBeInTheDocument();
+    expect(screen.getByTestId("kaifan-settings-diag-text")).toHaveTextContent(
+      "YesChoy diagnostics · test",
+    );
+
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    fireEvent.click(screen.getByTestId("kaifan-settings-diag-copy"));
+    expect(await within(row).findByText(/没复制上/)).toBeInTheDocument();
+    expect(
+      screen.getByTestId("kaifan-settings-diag-text").closest("details"),
+    ).toHaveAttribute("open");
+    expect(onDiagnose).toHaveBeenCalledTimes(2);
+  });
+
+  it("诊断信息：复制之前可以先展开看，只收集不复制", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const onDiagnose = vi.fn(async () => "apps none");
+    show({ onDiagnose });
+    const details = screen
+      .getByText("看看复制了什么")
+      .closest("details") as HTMLDetailsElement;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(
+      await screen.findByTestId("kaifan-settings-diag-text"),
+    ).toHaveTextContent("apps none");
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it("说清数据放在哪、会不会上传；退出客户端交给那一问去办", () => {

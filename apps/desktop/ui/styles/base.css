@@ -258,3 +258,20 @@ canvas#fx {
   pointer-events: none;
   z-index: 10;
 }
+/* 出错那句话下面的错误码和「复制」（shared/FaultNote.tsx），哪一屏都长一样。 */
+.fault-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--faint);
+}
+.fault-note code {
+  font-family: var(--mono);
+  color: var(--dim);
+  overflow-wrap: anywhere;
+  user-select: all;
+}

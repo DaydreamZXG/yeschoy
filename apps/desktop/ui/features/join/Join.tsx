@@ -17,6 +17,7 @@ import { useJoinPricing } from "./joinPricing";
 import { useJoinScan } from "./joinScan";
 import type { ProviderPreset } from "../../domain/station/providers";
 import { ROSTER, type RosterId } from "../../domain/roster/roster";
+import { stationKind } from "../../domain/diagnostics/report";
 
 export type { Joined };
 
@@ -91,6 +92,7 @@ export function Join({
   const activate = useJoinActivate({
     open,
     lineId,
+    line: stationKind(lineId, preset),
     scan,
     pricing,
     appName,

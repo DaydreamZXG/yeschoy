@@ -16,8 +16,13 @@ import {
   type Language,
 } from "../../platform/i18n/language";
 import { useDesktopUpdate } from "../../domain/update/UpdateProvider";
-import { reportText, type CheckReport } from "../../domain/diagnostics/checkup";
+import type { CheckReport } from "../../domain/diagnostics/checkup";
 import { Drawer } from "../../shared/Drawer";
+import { FaultNote } from "../../shared/FaultNote";
+import {
+  reportFault,
+  type ReportedFault,
+} from "../../platform/diagnostics/faults";
 import {
   drawerSpeaker,
   type Mood,
@@ -65,10 +70,13 @@ interface Props {
   onRestore: (toolId: ToolId) => Promise<ConnectionResponse>;
   onRepair: (toolId: ToolId) => void;
   onJoin: () => void;
+  /** 当场收集诊断信息，写成给开发看的全文。 */
+  onDiagnose: () => Promise<string>;
   onClose: () => void;
 }
 
-type Said = { text: string; mood: Mood };
+/** 刚做完的事她怎么说；没做成时带上那个错误，话下面显示错误码。 */
+type Said = { text: string; mood: Mood; fault?: ReportedFault };
 
 /**
  * 设置：换站点、体检、声音和语言、把应用改回原样、更新。
@@ -91,6 +99,7 @@ export function Settings({
   onRestore,
   onRepair,
   onJoin,
+  onDiagnose,
   onClose,
 }: Props) {
   const { t, i18n } = useTranslation();
@@ -102,12 +111,17 @@ export function Settings({
   const [purging, setPurging] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [muted, setMute] = useState(isMuted);
-  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
+  /** 诊断信息：正在收集、收到的全文、复制成没成。 */
+  const [diag, setDiag] = useState<{
+    busy: boolean;
+    text: string;
+    copied: "yes" | "no" | null;
+  }>({ busy: false, text: "", copied: null });
   useEffect(() => {
     if (open) return;
     setSaid(null);
     setAsking(null);
-    setCopied(null);
+    setDiag({ busy: false, text: "", copied: null });
   }, [open]);
 
   const language = (SUPPORTED_LANGUAGES as readonly string[]).includes(
@@ -140,6 +154,7 @@ export function Settings({
           defaultValue: t("screens.settings.purge.fail.generic"),
         }),
         mood: "panic",
+        fault: reportFault({ area: "purge", code: String(error) }),
       });
       setPurging(false);
     }
@@ -153,7 +168,11 @@ export function Settings({
     setSaid(
       done
         ? { text: t("screens.settings.loggedOut"), mood: "idle" }
-        : { text: t("screens.settings.logoutFailed"), mood: "panic" },
+        : {
+            text: t("screens.settings.logoutFailed"),
+            mood: "panic",
+            fault: reportFault({ area: "account", code: "logout_failed" }),
+          },
     );
   };
 
@@ -166,11 +185,24 @@ export function Settings({
       setSaid({
         text: t(`screens.settings.${key}`, { app }),
         mood: key === "restoreFailed" ? "panic" : "happy",
+        ...(key === "restoreFailed" && {
+          fault: reportFault({
+            area: "restore",
+            tool: connection.toolId,
+            status: result.status,
+            code: result.reasonCode || result.status,
+          }),
+        }),
       });
-    } catch {
+    } catch (error) {
       setSaid({
         text: t("screens.settings.restoreError", { app }),
         mood: "panic",
+        fault: reportFault({
+          area: "restore",
+          tool: connection.toolId,
+          code: error instanceof Error ? error.message : String(error),
+        }),
       });
     }
   };
@@ -207,17 +239,6 @@ export function Settings({
       }),
       mood: "panic",
     };
-  };
-  const copy = async () => {
-    if (!report) return;
-    try {
-      await navigator.clipboard.writeText(
-        reportText(report, connections, update.projection.currentVersion),
-      );
-      setCopied("yes");
-    } catch {
-      setCopied("no");
-    }
   };
   const act =
     !report || checkup.running
@@ -270,6 +291,33 @@ export function Settings({
             `screens.settings.update.${p.phase === "idle" ? "checking" : p.phase}`,
           );
   const stuck = p.phase === "unavailable" || p.phase === "failed";
+  // 更新没成也记一个错误；同一次检查或安装（同一个 requestId）只记一次。
+  const [updateFault, setUpdateFault] = useState<ReportedFault | null>(null);
+  const updateFailed = p.phase === "failed";
+  useEffect(() => {
+    setUpdateFault(
+      updateFailed
+        ? reportFault({ area: "update", status: "failed", code: p.reasonCode })
+        : null,
+    );
+  }, [updateFailed, p.requestId, p.reasonCode]);
+
+  // —— 诊断信息 ——
+  // 复制之前也能先展开看看（第一次展开时去收集，不复制）。
+  const diagnose = async (copy: boolean) => {
+    if (diag.busy) return;
+    setDiag((now) => ({ ...now, busy: true, copied: null }));
+    const text = await onDiagnose().catch(() => "");
+    const copied = !copy
+      ? null
+      : text
+        ? await navigator.clipboard.writeText(text).then(
+            () => "yes" as const,
+            () => "no" as const,
+          )
+        : "no";
+    setDiag({ busy: false, text, copied });
+  };
 
   // 最近发生的事优先说：刚做完的操作，其次是体检，最后才是开场白。
   const current =
@@ -299,6 +347,7 @@ export function Settings({
       says={current.text}
       onClose={onClose}
     >
+      <FaultNote fault={(!asking && said?.fault) || null} />
       <section>
         <h4>{t("screens.settings.station")}</h4>
         <div className="set" data-testid="kaifan-settings-station">
@@ -445,22 +494,7 @@ export function Settings({
                   {act.label}
                 </button>
               )}
-              <div className="set">
-                <span>
-                  {t("screens.settings.check.copyNote")}
-                  <small role="status">
-                    {copied && t(`screens.settings.check.copied.${copied}`)}
-                  </small>
-                </span>
-                <button
-                  type="button"
-                  className="sb"
-                  data-testid="kaifan-settings-check-copy"
-                  onClick={() => void copy()}
-                >
-                  {t("screens.settings.check.copy")}
-                </button>
-              </div>
+              <p className="nt">{t("screens.settings.check.copyHint")}</p>
             </>
           )}
         </section>
@@ -605,6 +639,7 @@ export function Settings({
         {percent !== null && (
           <progress className="pg" value={percent} max={100} />
         )}
+        {updateFailed && <FaultNote fault={updateFault} />}
         {stuck && (
           <p className="nt">
             {unconfigured ? "" : `${t("screens.settings.update.manual")} `}
@@ -618,6 +653,45 @@ export function Settings({
             </a>
           </p>
         )}
+        <div className="set" data-testid="kaifan-settings-diag">
+          <span>
+            {t("screens.settings.diag.name")}
+            <small role="status">
+              {t(
+                diag.copied
+                  ? `screens.settings.diag.copied.${diag.copied}`
+                  : "screens.settings.diag.note",
+              )}
+            </small>
+          </span>
+          <button
+            type="button"
+            className="sb"
+            disabled={diag.busy}
+            data-testid="kaifan-settings-diag-copy"
+            onClick={() => void diagnose(true)}
+          >
+            {t(
+              diag.busy
+                ? "screens.settings.diag.busy"
+                : "screens.settings.diag.copy",
+            )}
+          </button>
+        </div>
+        <details
+          className="diag-preview"
+          open={diag.copied === "no" || undefined}
+          onToggle={(event) => {
+            if (event.currentTarget.open && !diag.text) void diagnose(false);
+          }}
+        >
+          <summary className="lnk">
+            {t("screens.settings.diag.preview")}
+          </summary>
+          {diag.text && (
+            <pre data-testid="kaifan-settings-diag-text">{diag.text}</pre>
+          )}
+        </details>
       </section>
       <section>
         <h4>{t("screens.settings.purge.title")}</h4>

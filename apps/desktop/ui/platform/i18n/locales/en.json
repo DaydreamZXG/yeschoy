@@ -661,6 +661,12 @@
     "drawer": {
       "close": "Close"
     },
+    "fault": {
+      "code": "Error code",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyFailed": "Couldn't copy, try again"
+    },
     "card": {
       "title": "{{name}}'s card",
       "good": "Good at",
@@ -843,12 +849,7 @@
           "partial_one": "{{count}} app connected; some couldn't be read",
           "partial_other": "{{count}} apps connected; some couldn't be read"
         },
-        "copyNote": "Asking someone for help? Paste them the result",
-        "copy": "Copy checkup result",
-        "copied": {
-          "yes": "Copied. It has no addresses, account details or keys.",
-          "no": "Couldn't copy. Try once more."
-        }
+        "copyHint": "Need help? Copy the diagnostics under About below."
       },
       "update": {
         "version": "Version {{version}}",
@@ -867,6 +868,17 @@
         "install": "Install and restart",
         "manual": "If it keeps failing, you can",
         "manualLink": "download the latest version from the website"
+      },
+      "diag": {
+        "name": "Diagnostics",
+        "note": "Copy this for the developers when something goes wrong. No keys, addresses or account.",
+        "copy": "Copy",
+        "busy": "Collecting…",
+        "preview": "See what gets copied",
+        "copied": {
+          "yes": "Copied. Paste it to the developers.",
+          "no": "Couldn't copy. Open the text below, select it and copy it yourself."
+        }
       },
       "privacy": "Privacy & security",
       "privacyNote": {

@@ -25,6 +25,13 @@ import {
 } from "../../domain/station/station";
 import type { LinkEvent } from "../../domain/station/useStationLink";
 import { useTyped } from "../../shared/useTyped";
+import { FaultNote } from "../../shared/FaultNote";
+import { stationKind } from "../../domain/diagnostics/report";
+import {
+  reportFault,
+  type FaultInput,
+  type ReportedFault,
+} from "../../platform/diagnostics/faults";
 
 type Step =
   | "url"
@@ -84,12 +91,28 @@ export function Connect({
   const [region, setRegion] = useState(0);
   const [moreCloud, setMoreCloud] = useState(false);
   const preset = step === "vendor" ? (vendor?.regions[region] ?? null) : null;
+  /** 她说的那句是个错误时，话下面的错误码。说下一句时就收掉。 */
+  const [fault, setFault] = useState<ReportedFault | null>(null);
 
-  const say = useCallback((text: string, face: Mood = "idle") => {
-    setLine(text);
-    setMood(face);
-    if (face === "panic") sound.sad();
-  }, []);
+  const say = useCallback(
+    (text: string, face: Mood = "idle", failure?: ReportedFault) => {
+      setLine(text);
+      setMood(face);
+      setFault(failure ?? null);
+      if (face === "panic") sound.sad();
+    },
+    [],
+  );
+  // 记一个连站点的错误，带上是哪种站（不带网址）。
+  const blame = (
+    fault: Omit<FaultInput, "area">,
+    lineId = `station_connect:${origin}`,
+  ) =>
+    reportFault({
+      area: "connect",
+      line: stationKind(lineId, preset),
+      ...fault,
+    });
 
   const toUrl = useCallback(() => {
     run.current += 1;
@@ -130,14 +153,18 @@ export function Connect({
     try {
       await openProviderKeyPage(preset.id);
     } catch {
-      say(t("screens.connect.keyPageFailed"), "panic");
+      say(
+        t("screens.connect.keyPageFailed"),
+        "panic",
+        blame({ code: "key_page_open_failed" }),
+      );
     }
   };
 
   const toKey = useCallback(
-    (text: string, face: Mood = "idle") => {
+    (text: string, face: Mood = "idle", failure?: ReportedFault) => {
       setStep("key");
-      say(text, face);
+      say(text, face, failure);
     },
     [say],
   );
@@ -151,7 +178,15 @@ export function Connect({
       setBusy(false);
       if (!result.ok) {
         // 浏览器打不开时不让人卡在这里：密钥这条路照样能连。
-        toKey(t("screens.connect.browserFailed"), "panic");
+        toKey(
+          t("screens.connect.browserFailed"),
+          "panic",
+          reportFault({
+            area: "connect",
+            code: result.reason,
+            line: stationKind(`station_connect:${target}`),
+          }),
+        );
         return;
       }
       // 线路等授权真做完了再换（`useStationLink` 收到结果时换）：现在就换的话，
@@ -185,6 +220,7 @@ export function Connect({
           defaultValue: t("screens.connect.failed.unreachable"),
         }),
         "panic",
+        blame({ status: "probe", code: outcome.reason }),
       );
       return;
     }
@@ -202,37 +238,51 @@ export function Connect({
     const current = ++run.current;
     setBusy(true);
     say(t("screens.connect.trying"));
-    const fail = (code: string) => {
+    // `key` 是该说哪一句，`fault` 是给开发看的原因码。
+    const fail = (key: string, fault: Omit<FaultInput, "area">) => {
       setBusy(false);
-      say(t(`screens.connect.key.${code}`), "panic");
+      say(
+        t(`screens.connect.key.${key}`),
+        "panic",
+        blame(fault, `station_key:${origin}`),
+      );
     };
     // 云厂商不先探一遍：那一步问的是中转站才有的接口。连接本身就会核对密钥。
     if (!preset) {
       const outcome = await lookAtStation(origin, token);
       if (current !== run.current) return;
-      if (!outcome.ok) return fail("error");
-      if (outcome.probe.tokenStatus !== "valid")
+      if (!outcome.ok)
+        return fail("error", { status: "probe", code: outcome.reason });
+      const { tokenStatus } = outcome.probe;
+      if (tokenStatus !== "valid")
         return fail(
-          ["invalid", "no_quota"].includes(outcome.probe.tokenStatus)
-            ? outcome.probe.tokenStatus
-            : "error",
+          ["invalid", "no_quota"].includes(tokenStatus) ? tokenStatus : "error",
+          { status: "probe", code: `token_${tokenStatus}` },
         );
     }
-    let failure: string | null = null;
+    let failure: [string, Omit<FaultInput, "area">] | null = null;
     try {
       const projection = await connectWithKey(origin, token);
       if (projection.status !== "signed_in")
-        failure =
+        failure = [
           projection.status === "secure_storage_unavailable"
             ? "storage"
             : projection.reasonCode === "key_rejected"
               ? "rejected"
-              : "failed";
-    } catch {
-      failure = "failed";
+              : "failed",
+          {
+            status: projection.status,
+            code: projection.reasonCode || projection.status,
+          },
+        ];
+    } catch (error) {
+      failure = [
+        "failed",
+        { code: error instanceof Error ? error.message : String(error) },
+      ];
     }
     const left = current !== run.current;
-    if (failure) return left ? undefined : fail(failure);
+    if (failure) return left ? undefined : fail(...failure);
     // 走到这里，本机已经存好新密钥、换到这个站了。中途关了面板或者点了上一步
     // 也一样要跟过去，不然界面还停在原来那个站上，和本机实际连的对不上。
     if (!left) {
@@ -265,8 +315,15 @@ export function Connect({
             defaultValue: t("screens.connect.strayFailed"),
           })
         : t("screens.connect.trying");
+      const fault = failed
+        ? reportFault({
+            area: "connect",
+            status: "station_connect",
+            code: linkEvent.reasonCode || "station_connect_failed",
+          })
+        : undefined;
       return open
-        ? say(text, failed ? "panic" : "idle")
+        ? say(text, failed ? "panic" : "idle", fault)
         : onNotice(text, failed ? "panic" : undefined);
     }
     if (linkEvent.phase === "connecting") {
@@ -283,6 +340,10 @@ export function Connect({
           defaultValue: t("screens.connect.browserRetry"),
         }),
         "panic",
+        blame({
+          status: "station_connect",
+          code: linkEvent.reasonCode || "station_connect_failed",
+        }),
       );
     }
   }, [linkEvent, onConnected, onNotice, open, origin, say, step, t, toKey]);
@@ -339,6 +400,7 @@ export function Connect({
             <p aria-live="polite" data-testid="kaifan-connect-says">
               {typed}
             </p>
+            <FaultNote fault={fault} />
           </div>
         </header>
 

@@ -944,6 +944,20 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByRole("button", { name: "再试一次" })).toBeEnabled();
   });
 
+  it("真出了错：话下面给错误码能复制；要用户点头的那种不算错", async () => {
+    setup();
+    await ready();
+    answer("configuration_failed", "configuration_readback_failed");
+    fireEvent.click(go());
+    expect(await screen.findByTestId("kaifan-fault")).toHaveTextContent(
+      "configuration_readback_failed",
+    );
+    answer("application_running", "application_running");
+    fireEvent.click(screen.getByRole("button", { name: "再试一次" }));
+    await waitFor(() => expect(says()).not.toContain("杀毒软件或云同步盘"));
+    expect(screen.queryByTestId("kaifan-fault")).toBeNull();
+  });
+
   it("登录不算数了：带去重新连站点", async () => {
     const props = setup();
     await ready();

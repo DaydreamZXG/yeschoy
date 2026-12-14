@@ -171,6 +171,16 @@ describe("连接站点", () => {
     await typeUrl("down.example.com");
     await waitFor(() => expect(says()).toContain("敲了两次门都没回应"));
     expect(step()).toBe("url");
+    // 话下面给错误码，记进日志时只说是哪一种站，不带网址。
+    expect(screen.getByTestId("kaifan-fault")).toHaveTextContent("unreachable");
+    expect(ipc).toHaveBeenCalledWith("diagnostics_fault_record", {
+      fault: {
+        area: "connect",
+        code: "unreachable",
+        status: "probe",
+        line: "login:custom",
+      },
+    });
   });
 
   it("密钥连上：切到这个站的线路，回首页，输入框里不留密钥", async () => {

@@ -34,6 +34,7 @@ const show = () => {
     onRestore: vi.fn(),
     onRepair: vi.fn(),
     onJoin: vi.fn(),
+    onDiagnose: vi.fn(async () => ""),
     onClose: vi.fn(),
   };
   render(<Settings {...props} />);
