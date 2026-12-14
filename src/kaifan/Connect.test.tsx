@@ -302,6 +302,25 @@ describe("连接站点", () => {
     );
   });
 
+  it("还没在浏览器里授权时，回到客户端可以按 Esc 关闭", async () => {
+    look.mockResolvedValue(station({ desktopConnect: true }));
+    openPage.mockResolvedValue({
+      ok: true,
+      origin: "https://auth.example.com",
+      lineId: "station_connect:https://auth.example.com",
+      pageUrl: "",
+    });
+    const { onClose } = setup();
+    await typeUrl("auth.example.com");
+    const confirm = await screen.findByRole("button", { name: /是我的站/ });
+    confirm.focus();
+    fireEvent.click(confirm);
+    await waitFor(() => expect(step()).toBe("browser"));
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("网页那边发起的连接成了：不管面板停在哪一步，都回首页", async () => {
     const { onConnected, onNotice, rerender, ...props } = setup();
     expect(step()).toBe("url");

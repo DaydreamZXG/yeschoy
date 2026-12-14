@@ -73,6 +73,7 @@ export function Connect({
   const [busy, setBusy] = useState(false);
   const [ticks, setTicks] = useState(0);
   const run = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
   const urlInput = useRef<HTMLInputElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const typed = useTyped(line);
@@ -106,7 +107,9 @@ export function Connect({
   useEffect(() => {
     if (!open) return;
     if (step === "url") urlInput.current?.focus();
-    if (step === "key" || step === "vendor") keyInput.current?.focus();
+    else if (step === "key" || step === "vendor") keyInput.current?.focus();
+    else if (!panel.current?.contains(document.activeElement))
+      panel.current?.focus();
   }, [open, step]);
 
   const pickVendor = (family: VendorFamily, at = 0) => {
@@ -315,6 +318,8 @@ export function Connect({
         role="dialog"
         aria-modal="true"
         aria-label={t("kaifan.connect.title")}
+        ref={panel}
+        tabIndex={-1}
       >
         <button
           type="button"
