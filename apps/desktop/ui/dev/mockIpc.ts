@@ -781,6 +781,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     reasonCode: "not_newer",
   }),
   app_ui_language_set: () => null,
+  app_ui_theme_set: () => true,
   update_manage: (a) => {
     // `?s=update_ready` 报有新版本；其余场景查完就是「已经是最新」。
     const asked =

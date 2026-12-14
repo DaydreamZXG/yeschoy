@@ -1,4 +1,4 @@
-//! 客户端自身：退出与后台、界面语言、彻底卸载。
+//! 客户端自身：退出与后台、界面语言与外观、彻底卸载。
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -7,6 +7,7 @@ use crate::data_purge::{self, PurgeRequest};
 use crate::exit_restore::ExitResponse;
 use crate::shutdown_coordinator::global as shutdown;
 use crate::ui_language::Language;
+use crate::window_appearance::Palette;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +43,11 @@ pub(crate) fn app_exit_prompt_dismiss() {
 #[tauri::command]
 pub(crate) fn app_ui_language_set(app: AppHandle, language: Language) -> bool {
     crate::native_shell::app_ui_language_set(&app, language)
+}
+
+#[tauri::command]
+pub(crate) fn app_ui_theme_set(app: AppHandle, theme: Palette) -> bool {
+    crate::window_appearance::app_ui_theme_set(&app, theme)
 }
 
 #[tauri::command]

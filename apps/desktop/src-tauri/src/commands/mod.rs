@@ -41,6 +41,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         app::app_exit_state_read,
         app::app_quit,
         app::app_ui_language_set,
+        app::app_ui_theme_set,
         catalog::catalog_refresh,
         connection::connection_manage,
         connection::connection_open,

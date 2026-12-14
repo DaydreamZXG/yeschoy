@@ -779,7 +779,13 @@
       "askLogout": "After signing out you'll need to connect a station again to see your balance and notices. I won't touch the apps you've connected. Sure?",
       "loggedOut": "Signed out. Click “Connect a station” to connect again.",
       "logoutFailed": "That didn't sign out. Try again in a moment.",
-      "look": "Sound and language",
+      "look": "Look, sound and language",
+      "theme": "Appearance",
+      "themeChoice": {
+        "dark": "Dark",
+        "light": "Light",
+        "system": "Match system"
+      },
       "sound": "Sound",
       "language": "Language",
       "apps": "Connected apps",

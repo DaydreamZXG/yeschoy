@@ -31,6 +31,11 @@ import {
 import { isStationKeyLineId } from "../../domain/account/lineId";
 import { askToQuit } from "../../shared/quitSignal";
 import { isMuted, setMuted, sound } from "../../platform/sound/sound";
+import {
+  THEME_CHOICES,
+  chooseTheme,
+  currentTheme,
+} from "../../platform/theme/theme";
 import { undoKey } from "../../domain/configuration/undo";
 
 type ToolId = ToolConnection["toolId"];
@@ -79,7 +84,7 @@ interface Props {
 type Said = { text: string; mood: Mood; fault?: ReportedFault };
 
 /**
- * 设置：换站点、体检、声音和语言、把应用改回原样、更新。
+ * 设置：换站点、体检、外观/声音/语言、把应用改回原样、更新。
  *
  * 每一行都是「左边一句人话，右边一个按钮」。会改掉东西的两件事
  * （退出登录、把应用改回原样）点第一下只是问一句，说清后果，再点才做。
@@ -111,6 +116,7 @@ export function Settings({
   const [purging, setPurging] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [muted, setMute] = useState(isMuted);
+  const [theme, setTheme] = useState(currentTheme);
   /** 诊断信息：正在收集、收到的全文、复制成没成。 */
   const [diag, setDiag] = useState<{
     busy: boolean;
@@ -502,6 +508,25 @@ export function Settings({
 
       <section>
         <h4>{t("screens.settings.look")}</h4>
+        <div className="set" data-testid="kaifan-settings-theme">
+          <span>{t("screens.settings.theme")}</span>
+          <span className="ask">
+            {THEME_CHOICES.map((id) => (
+              <button
+                type="button"
+                className="sb"
+                key={id}
+                aria-pressed={theme === id}
+                onClick={() => {
+                  chooseTheme(id);
+                  setTheme(id);
+                }}
+              >
+                {t(`screens.settings.themeChoice.${id}`)}
+              </button>
+            ))}
+          </span>
+        </div>
         <div className="set">
           <span>{t("screens.settings.sound")}</span>
           <button

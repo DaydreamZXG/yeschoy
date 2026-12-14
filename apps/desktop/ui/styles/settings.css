@@ -45,7 +45,8 @@ h4 + .set,
     background 0.2s,
     border-color 0.2s;
 }
-.sb:hover:not(:disabled) {
+/* 选中的、要紧的那几个悬停时不变：不然鼠标还停在刚点的那个上，看不出点中了。 */
+.sb:hover:not(:disabled):not([aria-pressed="true"]):not(.hot):not(.warn) {
   background: rgba(255, 255, 255, 0.18);
 }
 .sb[aria-pressed="true"],

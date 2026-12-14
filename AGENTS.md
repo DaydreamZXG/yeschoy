@@ -109,16 +109,17 @@ apps/desktop/ui/         React 渲染进程（Vite root = apps/desktop/ui，入�
     query/               queryClient.ts
     i18n/                index.ts、language.ts、locales/{zh,en}.json（各屏文案键为 screens.*）、i18n.test.ts、noInlineChinese.test.ts
     sound/               sound.ts（WebAudio 合成）
+    theme/               theme.ts（外观：深色/浅色/跟随系统，写 <html data-theme>，并通知原生侧涂窗口底色）
     diagnostics/         faults.ts（reportFault 记错误、readDiagnostics 读诊断数据与严格解码）、format.ts（诊断文字写法、单条错误的复制文本）
   shared/                跨 feature 领域无关小组件/工具（仅依赖 platform）：Drawer.tsx、useTyped.ts、quitSignal.ts、FaultNote.tsx（错误码 + 复制）
-  styles/                index.css（仅按层叠顺序排的 @import）、7 份按屏拆分的 *.css、cssClassNames.test.ts
+  styles/                index.css（仅按层叠顺序排的 @import）、7 份按屏拆分的 *.css、最后 import 的 light.css（浅色外观）、cssClassNames.test.ts
   importDirection.test.ts  守住 app→features→domain→platform、shared→platform、无跨 feature 引用、domain/account 不引 domain/configuration
   dev/                   mockIpc.ts + uxaudit.html + ipcContract.test.ts（浏览器用假 IPC 预览界面：?s=<场景>）
   assets/                brand/、icons/（应用图标）、roster/portrait/*.webp、roster/chibi/<id>-<mood>.webp
 apps/desktop/src-tauri/  Tauri 应用壳（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
   src/lib.rs             组合根：Builder、插件、state、启动时恢复本地转发、关闭/退出流程
-  src/commands/          全部 42 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
+  src/commands/          全部 43 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
   src/                   其余 10 个 app 层模块：app_update、data_purge、deep_link、exit_restore_guards、feedback、ipc_contract、linux_renderer、native_shell、station_upstream、tauri_events、update_channel、window_appearance
   tauri.conf.json 及 overlay、capabilities/default.json、update-channels.json、community-updater.pub、windows/、wix/
 crates/                  11 个零 tauri 依赖的领域 crate
@@ -352,7 +353,8 @@ pnpm gen:registry
 - **组件**：具名函数组件（`export function X`），本地定义 `interface Props`，不用默认导出。用 `as const` 数组派生联合类型。
 - **依赖方向**：严格遵守 `app → features → domain → platform`、`shared → platform`、feature 之间不许互相 import、`domain/account/` 不 import `domain/configuration/`（线路 ID 在 `domain/account/lineId.ts`）。`apps/desktop/ui/importDirection.test.ts` 守着。
 - **文件命名**：逻辑文件用 camelCase，组件用 PascalCase。导入一律用相对路径；`@/` 别名虽然配置了，但没人用。
-- **样式**：写在 `apps/desktop/ui/styles/*.css`（按屏拆成 7 份），`styles/index.css` 只有按层叠顺序排的 `@import`；新增文件要在那里 import 一次（`styles/cssClassNames.test.ts` 会查）。规则靠先后顺序覆盖，别按类型重排。全局短类名（≤ 3 字符）的清单在 `styles/cssClassNames.test.ts`，只减不增，新类名取有意义的长名字。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。只有深色主题。
+- **样式**：写在 `apps/desktop/ui/styles/*.css`（按屏拆成 7 份，外加浅色外观的 `light.css`），`styles/index.css` 只有按层叠顺序排的 `@import`；新增文件要在那里 import 一次（`styles/cssClassNames.test.ts` 会查）。规则靠先后顺序覆盖，别按类型重排。全局短类名（≤ 3 字符）的清单在 `styles/cssClassNames.test.ts`，只减不增，新类名取有意义的长名字。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。
+- **外观（深色/浅色）**：默认深色，就是前面 7 份的原样；浅色全部写在最后 import 的 `styles/light.css`，选择器一律带 `[data-theme="light"]` 前缀（`platform/theme/theme.ts` 启动时写到 `<html>` 上，偏好存 `kaifan.theme`，可选 `dark`/`light`/`system`）。前面几份里新写了白字、白边、深底或绿/黄/红的字，要在 `light.css` 里补浅色版本；盖掉一条基础规则时，它后面更具体的状态（选中、悬停、`.warn` 等）也会被一起压过，要在 `light.css` 里再写一次。角色色当字用时在浅色里就地 `color-mix` 压暗（几位角色色很浅）。原生侧由 `app_ui_theme_set`（`window_appearance.rs`）给窗口涂同色底，并落盘 `~/.yeschoy/state/window-palette`，下次启动第一帧就是对的颜色。
 - **TypeScript**：开启 `strict`、`noUnusedLocals`、`noUnusedParameters`。
 - **Prettier**：用默认配置（双引号、分号、尾逗号），仓库里没有 `.prettierrc`。
 - **注释**：解释「为什么」，多数用中文。

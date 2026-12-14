@@ -779,7 +779,13 @@
       "askLogout": "退出后要重新连接站点才能看余额和公告。接好的应用我不会去动。确定吗？",
       "loggedOut": "退好啦。想回来再点「连接站点」。",
       "logoutFailed": "刚才没退成，过两秒再试一次。",
-      "look": "声音和语言",
+      "look": "外观、声音和语言",
+      "theme": "外观",
+      "themeChoice": {
+        "dark": "深色",
+        "light": "浅色",
+        "system": "跟随系统"
+      },
       "sound": "声音",
       "language": "语言",
       "apps": "接好的应用",

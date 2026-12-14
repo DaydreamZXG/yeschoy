@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { prefersCalm } from "../platform/sound/sound";
+import { currentPalette } from "../platform/theme/theme";
 
 export interface FxHandle {
   sparks: (x: number, y: number, color: string, count: number) => void;
@@ -77,25 +78,33 @@ export const Fx = forwardRef<FxHandle, { stage: () => HTMLElement | null }>(
       };
 
       // 一颗星尘的光晕只画一次，之后每帧贴图，不再每帧新建渐变。
-      const sprite = document.createElement("canvas");
-      sprite.width = SPRITE;
-      sprite.height = SPRITE;
-      const spriteContext = sprite.getContext("2d");
-      if (spriteContext) {
-        const half = SPRITE / 2;
-        const glow = spriteContext.createRadialGradient(
-          half,
-          half,
-          0,
-          half,
-          half,
-          half,
-        );
-        glow.addColorStop(0, "rgba(214,238,255,1)");
-        glow.addColorStop(1, "rgba(214,238,255,0)");
-        spriteContext.fillStyle = glow;
-        spriteContext.fillRect(0, 0, SPRITE, SPRITE);
-      }
+      const glowSprite = (rgb: string) => {
+        const sprite = document.createElement("canvas");
+        sprite.width = SPRITE;
+        sprite.height = SPRITE;
+        const spriteContext = sprite.getContext("2d");
+        if (spriteContext) {
+          const half = SPRITE / 2;
+          const glow = spriteContext.createRadialGradient(
+            half,
+            half,
+            0,
+            half,
+            half,
+            half,
+          );
+          glow.addColorStop(0, `rgba(${rgb},1)`);
+          glow.addColorStop(1, `rgba(${rgb},0)`);
+          spriteContext.fillStyle = glow;
+          spriteContext.fillRect(0, 0, SPRITE, SPRITE);
+        }
+        return sprite;
+      };
+      // 浅色底上那种近白的星尘看不见，换成淡蓝灰。
+      const sprites = {
+        dark: glowSprite("214,238,255"),
+        light: glowSprite("110,142,210"),
+      };
 
       let targetX = 0;
       let targetY = 0;
@@ -136,6 +145,9 @@ export const Fx = forwardRef<FxHandle, { stage: () => HTMLElement | null }>(
       };
 
       const drawDust = (dt: number) => {
+        const palette = currentPalette();
+        const sprite = sprites[palette];
+        const strength = palette === "light" ? 0.6 : 1;
         for (const mote of dust) {
           mote.y -= mote.v * dt;
           mote.p += dt * mote.s;
@@ -146,7 +158,8 @@ export const Fx = forwardRef<FxHandle, { stage: () => HTMLElement | null }>(
           const px = (mote.x + Math.sin(mote.p) * 0.006) * width;
           const py = mote.y * height;
           const radius = mote.r * 2.2;
-          context.globalAlpha = 0.2 + 0.5 * Math.sin(mote.p * 1.7) ** 2;
+          context.globalAlpha =
+            (0.2 + 0.5 * Math.sin(mote.p * 1.7) ** 2) * strength;
           context.drawImage(
             sprite,
             px - radius,
