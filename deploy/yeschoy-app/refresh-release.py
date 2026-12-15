@@ -31,6 +31,12 @@ INSTALLER = {
     "linux": re.compile(r"-linux-x86_64\.AppImage$"),
     "linux-deb": re.compile(r"-linux-x86_64\.deb$"),
 }
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
+SAFE_DOWNLOAD_URL_RE = re.compile(
+    r"^https://(github\.com|gitee\.com)/[A-Za-z0-9._/-]+$"
+)
 
 
 def fetch(url):
@@ -178,15 +184,23 @@ def prefer_gitee_installers(version, installers, cache_path):
 def latest_release(cache_path=VERIFIED_CACHE):
     manifest = json.loads(fetch(f"{RELEASES_PAGE}/download/latest.json"))
     version = str(manifest.get("version") or "").removeprefix("v")
-    if not version:
-        raise ValueError("latest.json has no version")
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError("latest.json has invalid version")
     base = f"https://github.com/{REPO}/releases/download/v{version}"
     files = [line.split() for line in fetch(f"{base}/SHA256SUMS.txt").splitlines()]
     installers = {}
     for platform, pattern in INSTALLER.items():
         for parts in files:
-            if len(parts) == 2 and pattern.search(parts[1]):
-                installers[platform] = {"url": f"{base}/{parts[1]}", "sha256": parts[0]}
+            if (
+                len(parts) == 2
+                and SHA256_RE.fullmatch(parts[0])
+                and FILENAME_RE.fullmatch(parts[1])
+                and pattern.search(parts[1])
+            ):
+                installers[platform] = {
+                    "url": f"{base}/{parts[1]}",
+                    "sha256": parts[0].lower(),
+                }
                 break
     prefer_gitee_installers(version, installers, cache_path)
     return {
@@ -199,9 +213,17 @@ def latest_release(cache_path=VERIFIED_CACHE):
 
 
 def snippet(release):
-    lines = [f"# 由 refresh-release.py 生成：v{release['version']}"]
+    version = str(release.get("version") or "")
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError("invalid release version")
+    lines = [f"# 由 refresh-release.py 生成：v{version}"]
     for platform, item in release["installers"].items():
-        lines.append(f"location = /dl/{platform} {{ return 302 {item['url']}; }}")
+        if platform not in INSTALLER:
+            raise ValueError(f"unexpected platform: {platform}")
+        url = str(item.get("url") or "")
+        if not SAFE_DOWNLOAD_URL_RE.fullmatch(url) or ".." in url:
+            raise ValueError(f"unsafe installer url for {platform}")
+        lines.append(f"location = /dl/{platform} {{ return 302 {url}; }}")
     return "\n".join(lines) + "\n"
 
 

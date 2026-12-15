@@ -9,7 +9,6 @@ release-assets/
 *.tsbuildinfo
 .npmrc
 CLAUDE.md
-AGENTS.md
 GEMINI.md
 /.claude
 /.codex
@@ -33,3 +32,4 @@ mainWindow.js
 tools/station-connect-mock/target/
 __pycache__/
 .wrangler/
+/target/

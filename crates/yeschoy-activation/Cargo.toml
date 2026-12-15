@@ -1,0 +1,43 @@
+[package]
+name = "yeschoy-activation"
+version = "0.0.0"
+description = "YesChoy: tool activation transactions, connection open/restore, takeover, and exit restore orchestration"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[dependencies]
+yeschoy-registry.workspace = true
+yeschoy-platform.workspace = true
+yeschoy-net.workspace = true
+yeschoy-catalog.workspace = true
+yeschoy-station.workspace = true
+yeschoy-credentials.workspace = true
+yeschoy-bridges.workspace = true
+yeschoy-tools.workspace = true
+yeschoy-recovery.workspace = true
+yeschoy-install.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+keyring.workspace = true
+log.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+yeschoy-platform = { workspace = true, features = ["test-support"] }
+yeschoy-station = { workspace = true, features = ["test-support"] }
+yeschoy-bridges = { workspace = true, features = ["test-support"] }
+yeschoy-tools = { workspace = true, features = ["test-support"] }
+yeschoy-recovery = { workspace = true, features = ["test-support"] }
+axum.workspace = true

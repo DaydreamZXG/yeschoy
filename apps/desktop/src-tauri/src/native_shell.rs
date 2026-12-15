@@ -1,0 +1,314 @@
+//! 系统那一层的外壳：macOS 顶部菜单栏、托盘图标（macOS 是菜单栏图标）、Windows 原生关闭提示的按钮文字，
+//! 以及轻量后台里主窗口的释放与重建。文字都跟着界面语言（`ui_language`）走。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Window};
+
+use crate::ui_language::{self, Language};
+
+const TRAY_ID: &str = "main";
+const TRAY_OPEN: &str = "tray-open";
+const TRAY_QUIT: &str = "tray-quit";
+
+/// Tauri 自带的 macOS 菜单只有英文（File / Edit / View）。这里照着系统惯例自己搭一份。
+/// 编辑菜单必须在：没有它，macOS 上 ⌘C / ⌘V 在输入框里不起作用。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn app_menu<R: Runtime>(app: &AppHandle<R>, language: Language) -> tauri::Result<Menu<R>> {
+    let t = |zh: &'static str, en: &'static str| Some(language.pick(zh, en));
+    let name = app.package_info().name.clone();
+    let about = format!("{} {name}", language.pick("关于", "About"));
+    let hide = format!("{} {name}", language.pick("隐藏", "Hide"));
+    let quit = format!("{} {name}", language.pick("退出", "Quit"));
+    let application = Submenu::with_items(
+        app,
+        &name,
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some(&about), None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, t("服务", "Services"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, Some(&hide))?,
+            &PredefinedMenuItem::hide_others(app, t("隐藏其他", "Hide Others"))?,
+            &PredefinedMenuItem::show_all(app, t("全部显示", "Show All"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some(&quit))?,
+        ],
+    )?;
+    let edit = Submenu::with_items(
+        app,
+        language.pick("编辑", "Edit"),
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, t("撤销", "Undo"))?,
+            &PredefinedMenuItem::redo(app, t("重做", "Redo"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, t("剪切", "Cut"))?,
+            &PredefinedMenuItem::copy(app, t("拷贝", "Copy"))?,
+            &PredefinedMenuItem::paste(app, t("粘贴", "Paste"))?,
+            &PredefinedMenuItem::select_all(app, t("全选", "Select All"))?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        app,
+        language.pick("窗口", "Window"),
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, t("最小化", "Minimize"))?,
+            &PredefinedMenuItem::maximize(app, t("缩放", "Zoom"))?,
+            &PredefinedMenuItem::fullscreen(app, t("进入全屏幕", "Enter Full Screen"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, t("关闭窗口", "Close Window"))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&application, &edit, &window])
+}
+
+/// 启动时和界面换语言时各调一次。
+pub(crate) fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    match app_menu(app, ui_language::current()) {
+        Ok(menu) => {
+            if let Err(error) = app.set_menu(menu) {
+                log::warn!("native_shell stage=set_menu_failed error={error}");
+            }
+        }
+        Err(error) => log::warn!("native_shell stage=build_menu_failed error={error}"),
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
+/// 渲染层启动时和换语言时各调一次。只认得已经完整翻译的两种；别的值反序列化不过，保持现状。
+/// 命令放在这里而不是 `ui_language`：换了语言要顺带重建菜单，`ui_language` 只管记住值。
+pub(crate) fn app_ui_language_set<R: Runtime>(app: &AppHandle<R>, language: Language) -> bool {
+    ui_language::set(language);
+    refresh_menu(app);
+    true
+}
+
+/// 「后台运行」把窗口藏进托盘（macOS 是菜单栏图标）：任务栏里不占位置，托盘里点一下就回来。
+pub(crate) fn show_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    // 托盘只建一次，之后只切换显示。这里可能正跑在托盘自己的菜单回调里（退出… → 更多 → 后台），
+    // Tauri 那时还攥着菜单回调表的锁；再 build 一个带 on_menu_event 的托盘会去抢同一把锁，界面就卡死。
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        return tray.set_visible(true);
+    }
+    let language = ui_language::current();
+    let open = MenuItem::with_id(
+        app,
+        TRAY_OPEN,
+        language.pick("打开 YesChoy", "Open YesChoy"),
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        TRAY_QUIT,
+        language.pick("退出…", "Quit…"),
+        true,
+        None::<&str>,
+    )?;
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("YesChoy")
+        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            TRAY_OPEN => crate::focus_main_webview(app),
+            TRAY_QUIT => crate::ask_how_to_close(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                crate::focus_main_webview(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+pub(crate) fn hide_tray<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(false);
+    }
+}
+
+/// 轻量后台里把窗口销毁时置位，由紧接着的那次 `ExitRequested` 消费掉（见 `take_window_release`）。
+static RELEASING_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// 销毁最后一个窗口后 Tauri 会请求退出；这次请求是不是轻量后台引起的。读一次就清掉。
+pub(crate) fn take_window_release() -> bool {
+    RELEASING_WINDOW.swap(false, Ordering::SeqCst)
+}
+
+/// 主窗口每次建出来都要做的设置：启动时一次，从轻量后台回来时再一次。
+pub(crate) fn prepare_main_window<R: Runtime>(webview: &WebviewWindow<R>) -> tauri::Result<()> {
+    crate::window_appearance::paint(webview)?;
+    #[cfg(target_os = "linux")]
+    crate::linux_renderer::reload_when_renderer_dies(webview);
+    Ok(())
+}
+
+/// 按 tauri.conf.json 里的那份配置把主窗口重新建出来。`focus` 为假时不抢焦点：
+/// 用户正在别的应用里干活，网页发来的连接请求不该把他拽过来。
+fn rebuild_main_window<R: Runtime>(app: &AppHandle<R>, focus: bool) -> Option<WebviewWindow<R>> {
+    RELEASING_WINDOW.store(false, Ordering::SeqCst);
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")?
+        .clone();
+    let built = tauri::WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|builder| builder.focused(focus).build());
+    match built {
+        Ok(window) => {
+            if let Err(error) = prepare_main_window(&window) {
+                log::warn!("desktop_shell stage=prepare_window_failed error={error}");
+            }
+            log::info!("desktop_shell stage=window_rebuilt");
+            Some(window)
+        }
+        Err(error) => {
+            log::warn!("desktop_shell stage=window_rebuild_failed error={error}");
+            None
+        }
+    }
+}
+
+/// 取主窗口；在轻量后台里被释放了就重建一个。
+fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    app.get_webview_window("main")
+        .or_else(|| rebuild_main_window(app, true))
+}
+
+/// 把主窗口拿到最前面（需要时先重建），然后收起托盘。
+/// 重建失败时托盘留着：那是用户唯一的回来和退出入口。
+pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    let window = main_window(app)?;
+    hide_tray(app);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    Some(window)
+}
+
+/// 窗口在轻量后台里被释放了才重建，不抢焦点。给不该把窗口拉到前面、
+/// 但又需要界面在场的事件用（比如网页发来的连接请求）。
+/// 返回真表示这次新建了窗口，界面还在加载，发给它的事件要等它就绪。
+pub(crate) fn restore_released_window<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if app.get_webview_window("main").is_some() {
+        return false;
+    }
+    let Some(_) = rebuild_main_window(app, false) else {
+        return false;
+    };
+    hide_tray(app);
+    true
+}
+
+/// 窗口收进托盘，界面整个释放，只留进程里的本地转发。
+/// 托盘建不出来时退回最小化：没有托盘就没有回来的入口，不能把界面销毁。
+pub(crate) fn release_to_tray<R: Runtime>(window: &Window<R>) -> Result<(), String> {
+    if let Err(error) = show_tray(window.app_handle()) {
+        log::warn!("desktop_shutdown stage=tray_failed error={error}");
+        window.minimize().map_err(|_| "window_minimize_failed")?;
+        return Ok(());
+    }
+    // 放到主线程队列里再销毁：这里可能正处在这个窗口自己的事件或 IPC 回调里。
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            RELEASING_WINDOW.store(true, Ordering::SeqCst);
+            if target.destroy().is_err() {
+                RELEASING_WINDOW.store(false, Ordering::SeqCst);
+                log::warn!("desktop_shell stage=window_destroy_failed");
+                let _ = target.hide();
+            } else {
+                log::info!("desktop_shell stage=lightweight_background");
+            }
+        })
+        .map_err(|_| "window_release_failed".to_string())
+}
+/// 系统提示框的按钮文字跟着系统语言走：英文 Windows 上正文写「是/否」，按钮却是 Yes/No。
+/// 在提示框出现的那一刻把三个按钮改成我们自己的字，正文就能照着按钮写。
+#[cfg(target_os = "windows")]
+pub(crate) mod labeled_message_box {
+    use std::cell::RefCell;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, MessageBoxW, SetDlgItemTextW, SetWindowsHookExW, UnhookWindowsHookEx,
+        HCBT_ACTIVATE, IDCANCEL, IDNO, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNOCANCEL,
+        MESSAGEBOX_RESULT, WH_CBT,
+    };
+
+    thread_local! {
+        static LABELS: RefCell<Option<[HSTRING; 3]>> = const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn relabel(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HCBT_ACTIVATE as i32 {
+            let dialog = HWND(wparam.0 as *mut _);
+            if let Some(labels) = LABELS.with(|labels| labels.borrow_mut().take()) {
+                for (id, label) in [IDYES, IDNO, IDCANCEL].into_iter().zip(labels.iter()) {
+                    // SAFETY: `dialog` is the message box being activated on this thread.
+                    let _ = unsafe { SetDlgItemTextW(dialog, id.0, label) };
+                }
+            }
+        }
+        // SAFETY: forwarding the hook call unchanged.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    /// 是 / 否 / 取消 三个按钮依次换成 `labels`。
+    pub(crate) fn ask(
+        owner: Option<HWND>,
+        title: &str,
+        body: &str,
+        labels: [&str; 3],
+    ) -> MESSAGEBOX_RESULT {
+        LABELS.with(|slot| *slot.borrow_mut() = Some(labels.map(HSTRING::from)));
+        // SAFETY: a thread-local CBT hook, removed right after the modal call returns.
+        let hook =
+            unsafe { SetWindowsHookExW(WH_CBT, Some(relabel), None, GetCurrentThreadId()) }.ok();
+        // SAFETY: plain modal message box owned by our window.
+        let result = unsafe {
+            MessageBoxW(
+                owner,
+                &HSTRING::from(body),
+                &HSTRING::from(title),
+                MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND,
+            )
+        };
+        if let Some(hook) = hook {
+            // SAFETY: `hook` was installed above and is still ours.
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
+        LABELS.with(|slot| slot.borrow_mut().take());
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn menu_and_tray_builders_type_check() {
+        // 真正的菜单要在 macOS、托盘要在 Windows 上看；这里只保证两边的代码都编得过。
+        let _ = super::app_menu::<tauri::Wry>;
+        let _ = super::show_tray::<tauri::Wry>;
+    }
+}

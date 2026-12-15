@@ -1,0 +1,365 @@
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { AccountModel } from "../../domain/account/session";
+import type {
+  ActivationToolId,
+  ModelBinding,
+} from "../../domain/configuration/activation";
+import {
+  DEFAULT_BILLING_GROUP,
+  chooseBillingGroup,
+} from "../../domain/configuration/billing";
+import type { ToolConnection } from "../../domain/configuration/connections";
+import type { AccountLineId } from "../../domain/account/lineId";
+import {
+  isImageGenerationModel,
+  modelDisplayName,
+} from "../../domain/model-profiles/profile";
+import {
+  joinModel,
+  modelRoom,
+  pickedPlan,
+  planLabelOf,
+  plansForApp,
+  savingLabel,
+  savingOf,
+  type CardPicks,
+} from "../../domain/configuration/cardInfo";
+import { brokenOf } from "./joinScan";
+import {
+  ROSTER_IDS,
+  characterOfModel,
+  type RosterId,
+} from "../../domain/roster/roster";
+import { workerOf } from "../../domain/configuration/connectionState";
+import { joinToolExtras } from "./tools";
+
+interface Input {
+  open: boolean;
+  app: ActivationToolId;
+  lineId: AccountLineId;
+  /** 这个站上的模型。 */
+  models: AccountModel[];
+  /** 首页现在陪着用户的人：默认就让她去。 */
+  current: RosterId;
+  /** 选中的这个应用在站点上现在的接入情况。 */
+  saved: ToolConnection | undefined;
+  /** 在名片上挑过的型号和方案。 */
+  picks: CardPicks;
+}
+
+/**
+ * 谁来干、用哪个型号、走哪个价格方案、还一起带上哪些型号。
+ * 全是从站点给的名单和用户的选择算出来的，不碰电脑上的任何东西。
+ */
+export function useJoinPricing({
+  open,
+  app,
+  lineId,
+  models,
+  current,
+  saved,
+  picks,
+}: Input) {
+  const { t } = useTranslation();
+  const usable = useMemo(
+    () => models.filter((model) => !isImageGenerationModel(model.id)),
+    [models],
+  );
+  const cast = useMemo(() => {
+    const out: Partial<Record<RosterId, string[]>> = {};
+    for (const { id } of usable) (out[characterOfModel(id)] ??= []).push(id);
+    return out;
+  }, [usable]);
+  const people = useMemo(
+    () => [...ROSTER_IDS, ...(cast.new ? (["new"] as const) : [])],
+    [cast.new],
+  );
+
+  const [who, setWho] = useState<RosterId>(current);
+  const [chosenModel, setChosenModel] = useState("");
+  const [chosenPlan, setChosenPlan] = useState("");
+  /** 这次亲手勾过、换过方案的「一起带上」的型号（型号 → 带不带、用哪个方案）。 */
+  const [extras, setExtras] = useState<
+    Record<string, { on: boolean; plan?: string }>
+  >({});
+  /** 用户点过就照他的；没点过时，有型号的方案被换了就先摊开给他看。 */
+  const [showAlong, setShowAlong] = useState<boolean | null>(null);
+  /** 用户点头换过的价格方案（应用 + 型号 → 方案），只管这一次打开。 */
+  const [approved, setApproved] = useState<Record<string, string>>({});
+  /** 这一次打开里站点没给开通的（型号 + 方案），推荐下一个时跳过。 */
+  const [refused, setRefused] = useState<string[]>([]);
+  useEffect(() => {
+    setExtras({});
+    setShowAlong(null);
+  }, [app, open]);
+
+  const ids = cast[who];
+  const modelId =
+    chosenModel && ids?.includes(chosenModel)
+      ? chosenModel
+      : joinModel(who, ids, saved, picks);
+  const model = usable.find((item) => item.id === modelId);
+  // 这个应用里已经存过的型号和分组。分组决定价格，存过的原样沿用，不替用户换。
+  const remembered = useMemo(
+    () =>
+      !saved || saved.state === "not_connected"
+        ? []
+        : [
+            { modelId: saved.modelId, billingGroup: saved.billingGroup },
+            ...(saved.models ?? []),
+          ].filter((item) => item.modelId && item.billingGroup),
+    [saved],
+  );
+  // 存过的方案站点还给不给，决定了能不能原样再用。不给了也不替用户换：
+  // 先问一句，他点了头才用新的（`approved`）。
+  const offered = useMemo(
+    () => plansForApp(app, model).map((group) => group.id),
+    [app, model],
+  );
+  // 这个应用带不上专属价要的设备凭证：专属价的方案在它这儿不算数。
+  const narrowed = offered.length < (model?.billing?.groups ?? []).length;
+  const unpriced = narrowed && offered.length === 0;
+  const fits = (id: string | undefined) =>
+    id !== undefined && (!narrowed || offered.includes(id)) ? id : undefined;
+  const savedGroup = remembered.find(
+    (item) => item.modelId === modelId,
+  )?.billingGroup;
+  // 点头只算在当时那个应用上：别的应用存的是它自己的方案，不能跟着被换。
+  const approval = `${app}\n${modelId}`;
+  // 名片上挑的方案是用户自己定的，排在存过的前面；站点不再提供的不算。
+  const wanted = pickedPlan(model, picks);
+  // 这次在接入面板里亲手换的方案，排在最前面。
+  const billingGroup =
+    (offered.includes(chosenPlan) ? chosenPlan : undefined) ??
+    approved[approval] ??
+    fits(wanted) ??
+    savedGroup ??
+    fits(chooseBillingGroup(model, "")) ??
+    offered[0] ??
+    DEFAULT_BILLING_GROUP;
+  const gone = offered.length > 0 && !offered.includes(billingGroup);
+  // 名片上挑的是专属价，这个应用用不了：换了哪个方案要说出来，不能悄悄换。
+  // 存过的方案自己也用不了时还没换成谁，等接入时那一问。
+  const swapped =
+    !unpriced && !gone && wanted !== undefined && fits(wanted) === undefined
+      ? wanted
+      : null;
+  const others = offered.filter(
+    (id) => id !== billingGroup && !refused.includes(`${modelId}\n${id}`),
+  );
+  const nextGroup =
+    others.find((id) => id === DEFAULT_BILLING_GROUP) ?? others[0];
+
+  // 除了她，这个应用里还能一起带上的型号：原来名单里的排前面、默认带着。
+  const room = modelRoom(app);
+  const plansOf = (id: string) =>
+    plansForApp(
+      app,
+      usable.find((item) => item.id === id),
+    ).map((group) => group.id);
+  const priced = (id: string) =>
+    (usable.find((item) => item.id === id)?.billing?.groups ?? []).length > 0;
+  // Pi 只有一把密钥：能带上谁取决于这次用哪个方案，站点换了方案要重新算。
+  const companionsFor = (group: string) =>
+    room === "one" || !modelId
+      ? []
+      : [
+          ...remembered.map((item) => item.modelId),
+          ...usable.map((m) => m.id),
+        ].filter(
+          (id, index, all) =>
+            all.indexOf(id) === index &&
+            id !== modelId &&
+            usable.some((item) => item.id === id) &&
+            (!priced(id) ||
+              (room === "sameKey"
+                ? plansOf(id).includes(group)
+                : plansOf(id).length > 0)),
+        );
+  const companions = companionsFor(billingGroup);
+  // 只加不删的应用（如 WorkBuddy）：已经接进去的型号不给去掉，免得留下一个用不了的型号。
+  const extrasSpec = joinToolExtras(app);
+  const frozen = (id: string) =>
+    !!extrasSpec.appendOnlyCatalog &&
+    remembered.some((item) => item.modelId === id);
+  const along = (id: string) =>
+    frozen(id) ||
+    (extras[id]?.on ?? remembered.some((item) => item.modelId === id));
+  const extraPlan = (id: string, group: string) => {
+    if (room === "sameKey") return group;
+    const offer = plansOf(id);
+    const ok = (plan: string | undefined) =>
+      plan !== undefined && (offer.length === 0 || offer.includes(plan))
+        ? plan
+        : undefined;
+    const item = usable.find((entry) => entry.id === id);
+    return (
+      ok(extras[id]?.plan) ??
+      ok(remembered.find((entry) => entry.modelId === id)?.billingGroup) ??
+      ok(pickedPlan(item, picks)) ??
+      ok(chooseBillingGroup(item, "")) ??
+      offer[0] ??
+      DEFAULT_BILLING_GROUP
+    );
+  };
+  const brought = companions.filter(along);
+  // 原来名单里的型号，存过的方案站点不提供了：换成了哪个要让用户看得见。
+  const moved = (id: string) => {
+    const was = remembered.find((item) => item.modelId === id)?.billingGroup;
+    return was !== undefined && was !== extraPlan(id, billingGroup);
+  };
+  const shifted = brought.some(moved);
+  const listed = showAlong ?? shifted;
+  const bindings = (group: string): ModelBinding[] => [
+    { modelId, billingGroup: group },
+    ...companionsFor(group)
+      .filter(along)
+      .map((id) => ({
+        modelId: id,
+        billingGroup: extraPlan(id, group),
+      })),
+  ];
+  // 一起带上的型号跟原来名单不一样了（勾了、去了、换了方案），这次点下去也算换。
+  const before = remembered.filter(
+    (item, index, all) =>
+      item.modelId !== modelId &&
+      all.findIndex((entry) => entry.modelId === item.modelId) === index,
+  );
+  const alongChanged =
+    brought.length !== before.length ||
+    brought.some(
+      (id) =>
+        before.find((item) => item.modelId === id)?.billingGroup !==
+        extraPlan(id, billingGroup),
+    );
+  // 这个应用在现在这个站上已经接好了：是谁在干活，这次点下去会变什么。
+  const worker = workerOf(saved, lineId);
+  const change = !worker
+    ? null
+    : worker !== who
+      ? "swap"
+      : saved?.modelId !== modelId ||
+          (!!saved.billingGroup && saved.billingGroup !== billingGroup) ||
+          alongChanged
+        ? "retune"
+        : "same";
+
+  // 方案的名字就是站点给的那个；只有 default 换成人话。
+  const planName = (id: string) =>
+    planLabelOf(models, id) ??
+    (id === DEFAULT_BILLING_GROUP ? t("configuration.defaultGroupLabel") : id);
+  // 挑型号、挑方案时把「省多少」写在名字后面：按站点报的倍率算。
+  const ratioOf = (id: string, group: string) =>
+    usable
+      .find((item) => item.id === id)
+      ?.billing?.groups.find((entry) => entry.id === group)?.ratio ?? null;
+  const savingFor = (id: string, group: string) =>
+    savingLabel(t, savingOf(ratioOf(id, group)));
+  const withSaving = (label: string, id: string, group: string) => {
+    const saving = savingFor(id, group);
+    return saving ? `${label} · ${saving}` : label;
+  };
+  const modelOption = (id: string) => modelDisplayName(id);
+  const onlySaving =
+    modelId && offered.length === 1 && !gone
+      ? savingFor(modelId, offered[0])
+      : "";
+  // 文案里要填的「哪个型号、从哪个方案换到哪个」。
+  const plan = {
+    model: modelDisplayName(modelId),
+    from: planName(billingGroup),
+    to: nextGroup ? planName(nextGroup) : "",
+  };
+
+  /** 每次打开：用户的选择全部作废。来修一个应用时先选回它原来的那一位和型号：修的是原来那次接入，不是换人。 */
+  const restart = (was: ToolConnection | undefined) => {
+    const back =
+      was &&
+      brokenOf(was.state) &&
+      usable.some((item) => item.id === was.modelId)
+        ? was.modelId
+        : "";
+    setApproved({});
+    setChosenPlan("");
+    setRefused([]);
+    setWho(
+      back
+        ? characterOfModel(back)
+        : cast[current]
+          ? current
+          : (people.find((id) => cast[id]) ?? current),
+    );
+    setChosenModel(back);
+  };
+  /** 换了应用：上一个应用上挑的型号和方案不跟过来。 */
+  const clearChoice = () => {
+    setChosenModel("");
+    setChosenPlan("");
+  };
+  const pickWho = (id: RosterId) => {
+    setWho(id);
+    clearChoice();
+  };
+  const pickModel = (id: string) => {
+    setChosenModel(id);
+    setChosenPlan("");
+  };
+  /** 用户点头换方案：记下来（之后重启、再试都沿用它）。 */
+  const approve = (group: string) => {
+    setChosenPlan("");
+    setApproved((map) => ({ ...map, [approval]: group }));
+  };
+  /** 站点没给开通这一档：这一次打开里推荐下一个时跳过它。 */
+  const refuse = (group: string) =>
+    setRefused((list) => [...list, `${modelId}\n${group}`]);
+  const toggleAlong = () => setShowAlong(!listed);
+  const bring = (id: string, on: boolean) =>
+    setExtras((map) => ({ ...map, [id]: { ...map[id], on } }));
+  const replan = (id: string, group: string) =>
+    setExtras((map) => ({ ...map, [id]: { on: true, plan: group } }));
+
+  return {
+    usable,
+    cast,
+    people,
+    who,
+    ids,
+    modelId,
+    offered,
+    unpriced,
+    gone,
+    swapped,
+    billingGroup,
+    nextGroup,
+    room,
+    plansOf,
+    companions,
+    brought,
+    listed,
+    frozen,
+    along,
+    extraPlan,
+    moved,
+    bindings,
+    worker,
+    change,
+    planName,
+    withSaving,
+    modelOption,
+    onlySaving,
+    plan,
+    setChosenPlan,
+    restart,
+    clearChoice,
+    pickWho,
+    pickModel,
+    approve,
+    refuse,
+    toggleAlong,
+    bring,
+    replan,
+  };
+}
+
+export type JoinPricing = ReturnType<typeof useJoinPricing>;

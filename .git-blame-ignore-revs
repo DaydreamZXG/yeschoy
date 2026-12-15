@@ -1,0 +1,24 @@
+# 只搬目录、不改内容的提交。git blame 跳过它们：
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub 的 blame 页面会自动读取这个文件。
+
+# chore(layout): src → apps/desktop/ui，src-tauri → apps/desktop/src-tauri，public/connect/download → web/
+88036410cfbd784cd14af7b25750c895bee2fb54
+
+# chore(layout): 搬文件：注册表、平台、网络、型号目录各成一个 crate（R2，纯 git mv）
+9e8210a5b1aec822b642e9665669531c30c590ff
+
+# chore(layout): 搬文件：站点、凭据各成一个 crate（R4，纯 git mv）
+20f31dc4acecf89f7ccf90d8092c014e5f9db432
+
+# chore(layout): 搬文件：本地转发和原样拷贝的 proxy/ 成一个 crate（R5，纯 git mv）
+78caab695f73f238b2a40c93a51c3b31762f3f91
+
+# chore(layout): 搬文件：适配器和本机检测成一个 crate（R6，纯 git mv）
+7dbcddc9d7220fcc737251516f74be34121130c9
+
+# chore(layout): 搬文件：还原、安装、接入各成一个 crate（R7，纯 git mv）
+6373a191764df01a676c1632d34e19b8c32ab745
+
+# chore(layout): 搬文件：前端按 app/features/domain/platform/shared/styles 分层，catalog.json 移入 contracts（R8，纯 git mv）
+6fe3644f18c8100837c61aed682c0cf7c1ff8468

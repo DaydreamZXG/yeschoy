@@ -4,7 +4,7 @@ import react from "@vitejs/plugin-react";
 import { codeInspectorPlugin } from "code-inspector-plugin";
 
 export default defineConfig(({ command }) => ({
-  root: "src",
+  root: "apps/desktop/ui",
   plugins: [
     command === "serve" &&
       codeInspectorPlugin({
@@ -14,7 +14,7 @@ export default defineConfig(({ command }) => ({
   ].filter(Boolean),
   base: "./",
   build: {
-    outDir: "../dist",
+    outDir: path.resolve(__dirname, "dist"),
     emptyOutDir: true,
   },
   server: {
@@ -23,7 +23,7 @@ export default defineConfig(({ command }) => ({
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
+      "@": path.resolve(__dirname, "./apps/desktop/ui"),
     },
   },
   clearScreen: false,

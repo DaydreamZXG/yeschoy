@@ -12,7 +12,7 @@ const [output, version, repository, minisign] = process.argv.slice(2);
 assert.match(version || '', /^\d+\.\d+\.\d+$/);
 assert.match(repository || '', /^[\w.-]+\/[\w.-]+$/);
 assert.equal(JSON.parse(readFileSync(`${root}/package.json`)).version, version);
-const publicKey = Buffer.from(readFileSync(`${root}/src-tauri/community-updater.pub`, 'utf8').trim(), 'base64');
+const publicKey = Buffer.from(readFileSync(`${root}/apps/desktop/src-tauri/community-updater.pub`, 'utf8').trim(), 'base64');
 const notes = (process.env.RELEASE_NOTES || '').trim();
 assert(notes.length >= 1 && notes.length <= 600, 'release notes must be 1-600 characters');
 const release = `${output}/release`;

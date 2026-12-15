@@ -1,0 +1,15 @@
+/*
+ * 开饭的界面样式。以确认过的样机为底，一屏一屏搬过来；不依赖旧界面的任何样式。
+ *
+ * 按屏拆在 styles/ 下，类名一个没改。**这里的顺序就是层叠顺序**：后面的规则覆盖
+ * 前面的，不要调换，也不要把后面文件里的规则挪到前面去。
+ * 短类名（不超过 3 个字符）是历史遗留，数量由 cssClassNames.test.ts 守着，只减不增。
+ */
+@import "./base.css";
+@import "./home.css";
+@import "./connect.css";
+@import "./join.css";
+@import "./ledger.css";
+@import "./settings.css";
+@import "./chrome.css";
+@import "./light.css";

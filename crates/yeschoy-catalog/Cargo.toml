@@ -1,0 +1,24 @@
+[package]
+name = "yeschoy-catalog"
+version = "0.0.0"
+description = "YesChoy: model catalog, provider presets, per-tool model profiles"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[dependencies]
+yeschoy-net.workspace = true
+yeschoy-platform.workspace = true
+log.workspace = true
+minisign-verify.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true

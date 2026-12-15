@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 
 refresh = runpy.run_path(str(Path(__file__).with_name("refresh-release.py")))
 latest_release = refresh["latest_release"]
+snippet = refresh["snippet"]
 attachment_size = refresh["attachment_size"]
 attachment_sha256 = refresh["attachment_sha256"]
 GITHUB = "https://github.com/DaydreamZXG/yeschoy/releases"
@@ -247,6 +248,80 @@ class DownloadRoutingTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+    def test_rejects_malformed_version_and_nginx_injection_in_manifest(self):
+        for bad_version in (
+            "",
+            "1.2.3\nlocation /evil { alias /etc/passwd; }",
+            "1.2.3; }",
+            "../1.2.3",
+        ):
+            with self.subTest(version=bad_version):
+                with patch.dict(latest_release.__globals__, {
+                    "fetch": lambda _url: json.dumps({"version": bad_version}),
+                }):
+                    with self.assertRaisesRegex(ValueError, "invalid version"):
+                        latest_release(self.cache)
+                with self.assertRaisesRegex(ValueError, "invalid release version"):
+                    snippet({"version": bad_version, "installers": {}})
+
+    def test_skips_unsafe_filenames_and_bad_hashes_in_sha256sums(self):
+        malicious_sums = "\n".join([
+            f"{'a' * 64}  foo;}}location/x{{alias/etc/passwd;}}#-windows-x86_64-installer.exe",
+            f"{'a' * 64}  ../yeschoy-1.2.3-windows-x86_64-installer.exe",
+            f"not-a-sha256  {WINDOWS}",
+            f"{'b' * 64}  {MAC}",
+        ])
+
+        def fetch(url):
+            return {
+                f"{GITHUB}/latest/download/latest.json": '{"version":"1.2.3"}',
+                f"{GITHUB}/download/v1.2.3/SHA256SUMS.txt": malicious_sums,
+            }[url]
+
+        with patch.dict(latest_release.__globals__, {
+            "fetch": fetch,
+            "attachment_size": Mock(return_value=None),
+        }):
+            result = latest_release(self.cache)
+        self.assertNotIn("windows", result["installers"])
+        self.assertEqual(
+            result["installers"]["mac"],
+            {"url": f"{GITHUB}/download/v1.2.3/{MAC}", "sha256": "b" * 64},
+        )
+        rendered = snippet(result)
+        self.assertIn(f"location = /dl/mac {{ return 302 {GITHUB}/download/v1.2.3/{MAC}; }}", rendered)
+
+    def test_snippet_rejects_unsafe_urls_and_platforms(self):
+        for bad_release in (
+            {
+                "version": "1.2.3",
+                "installers": {"windows": {"url": "https://evil.example/a.exe"}},
+            },
+            {
+                "version": "1.2.3",
+                "installers": {
+                    "windows": {
+                        "url": f"{GITHUB}/download/v1.2.3/a;}}location /x{{return 200;}}#"
+                    }
+                },
+            },
+            {
+                "version": "1.2.3",
+                "installers": {
+                    "windows": {"url": f"{GITHUB}/download/v1.2.3/../../etc/passwd"}
+                },
+            },
+            {
+                "version": "1.2.3",
+                "installers": {
+                    "bad; }": {"url": f"{GITHUB}/download/v1.2.3/{WINDOWS}"}
+                },
+            },
+        ):
+            with self.subTest(release=bad_release):
+                with self.assertRaises(ValueError):
+                    snippet(bad_release)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,27 @@
+[package]
+name = "yeschoy-net"
+version = "0.0.0"
+description = "YesChoy: system proxy, route fallback, never resend a started request"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+autotests = false
+
+[lib]
+doctest = false
+
+[dependencies]
+base64.workspace = true
+http.workspace = true
+hyper-util.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+system-configuration.workspace = true

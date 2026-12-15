@@ -26,7 +26,7 @@ const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
 );
-let catalogPath = path.join(repoRoot, "src/model-profiles/catalog.json");
+let catalogPath = path.join(repoRoot, "contracts/model-catalog.json");
 
 const args = process.argv.slice(2);
 const flag = (name) => {

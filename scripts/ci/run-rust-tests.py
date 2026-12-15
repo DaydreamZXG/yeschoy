@@ -18,15 +18,21 @@ for stream in (sys.stdout, sys.stderr):
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = "yeschoy_desktop_lib"
+# 应用壳的库是 staticlib/cdylib/rlib，其余 crate 是普通 lib。
+LIBRARY_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib"})
+
+# 下面三份名单都按**测试函数名**点名，不写模块路径：把测试挪到别的模块（拆文件、
+# 改目录）不该让 CI 变红。代价是名字必须在整套测试里唯一，否则就点不准是哪一个
+# —— `resolve_named` 遇到重名直接失败，要么改测试名，要么别把它放进名单。
 REQUIRED_TESTS = frozenset(
     {
-        "connectivity_core::tests::diagnostics_contract_catalog_is_exact_and_fixed_to_tls_port",
-        "connectivity_core::tests::diagnostics_contract_layer_catalog_is_fixed_and_ordered",
-        "connectivity_core::tests::diagnostics_contract_request_id_rejects_network_or_path_input",
-        "tool_discovery_core::tests::detected_version_is_exact_and_read_only",
-        "tool_discovery_core::tests::fixed_catalog_and_empty_state",
-        "tool_discovery_core::tests::multiple_installations_fail_closed",
-        "tool_discovery_core::tests::probe_failure_and_timeout_are_isolated",
+        "diagnostics_contract_catalog_is_exact_and_fixed_to_tls_port",
+        "diagnostics_contract_layer_catalog_is_fixed_and_ordered",
+        "diagnostics_contract_request_id_rejects_network_or_path_input",
+        "detected_version_is_exact_and_read_only",
+        "fixed_catalog_and_empty_state",
+        "multiple_installations_fail_closed",
+        "probe_failure_and_timeout_are_isolated",
     }
 )
 
@@ -39,24 +45,25 @@ REQUIRED_TESTS = frozenset(
 # 照样把 CI 弄红：那种才是「悄悄不跑了」。
 ALLOWED_IGNORED = frozenset(
     {
-        "codex_responses_bridge::tests::real_codex_cli_drives_the_bridge_end_to_end",
+        # codex_responses_bridge：要本机装着 codex CLI、15731 空闲。
+        "real_codex_cli_drives_the_bridge_end_to_end",
         # 真的连官方下载源把命令行应用装一遍再运行：要联网、要下几百兆，CI 里不跑。
-        "app_installation::tests::cli_tools::real_official_cli_packages_install_and_run",
+        "real_official_cli_packages_install_and_run",
     }
 )
 # 平台专属的真机 e2e（需要真装好的 DeepSeek Harness，由 dsh-*-discovery.yml 跑）。
 # 只在对应平台编译进来，所以按平台点名。
 PLATFORM_IGNORED = {
     "win32": {
-        "desktop_app_discovery::tests::e2e_windows_dsh_desktop_is_discovered",
-        "desktop_app_discovery::tests::e2e_windows_workbuddy_is_discovered",
+        "e2e_windows_dsh_desktop_is_discovered",
+        "e2e_windows_workbuddy_is_discovered",
     },
     "darwin": {
-        "desktop_app_discovery::tests::e2e_macos_dsh_desktop_is_discovered",
-        "desktop_app_discovery::tests::e2e_macos_workbuddy_is_discovered",
+        "e2e_macos_dsh_desktop_is_discovered",
+        "e2e_macos_workbuddy_is_discovered",
     },
 }
-EXPECTED_IGNORED = ALLOWED_IGNORED | PLATFORM_IGNORED.get(sys.platform, set())
+EXPECTED_IGNORED = frozenset(ALLOWED_IGNORED | PLATFORM_IGNORED.get(sys.platform, set()))
 
 
 class VerificationError(RuntimeError):
@@ -92,8 +99,9 @@ def run_command(argv: list[str], root: Path, timeout: int, *, cargo=False):
     return result.stdout
 
 
-def select_test_binary(output: str) -> str:
-    binaries = []
+def select_test_binaries(output: str) -> dict[str, str]:
+    """workspace 里每个库的单元测试二进制：库名 -> 可执行文件。应用壳那个必须在。"""
+    binaries: dict[str, list[str]] = {}
     for line in output.splitlines():
         try:
             event = json.loads(line)
@@ -102,27 +110,60 @@ def select_test_binary(output: str) -> str:
         if (
             isinstance(event, dict)
             and event.get("reason") == "compiler-artifact"
-            and event.get("target", {}).get("name") == LIBRARY
+            and LIBRARY_KINDS.intersection(event.get("target", {}).get("kind", []))
             and event.get("profile", {}).get("test") is True
             and isinstance(event.get("executable"), str)
             and event["executable"]
         ):
-            binaries.append(event["executable"])
-    if len(binaries) != 1:
+            binaries.setdefault(event["target"]["name"], []).append(event["executable"])
+    if LIBRARY not in binaries:
+        raise VerificationError(f"Expected a {LIBRARY} test binary; found {sorted(binaries)}")
+    repeated = sorted(name for name, found in binaries.items() if len(found) != 1)
+    if repeated:
+        raise VerificationError(f"Expected one test binary per library; repeated: {repeated}")
+    return {name: found[0] for name, found in binaries.items()}
+
+
+def test_name(path: str) -> str:
+    """`a::tests::b` → `b`：名单只认函数名。"""
+    return path.rsplit("::", 1)[-1]
+
+
+def resolve_named(paths: set[str], wanted: frozenset[str], label: str) -> dict[str, str]:
+    """把名单里的每个名字对到唯一的完整路径；缺了或重名都失败。"""
+    found: dict[str, list[str]] = {name: [] for name in wanted}
+    for path in paths:
+        name = test_name(path)
+        if name in found:
+            found[name].append(path)
+    missing = sorted(name for name, hits in found.items() if not hits)
+    if missing:
+        raise VerificationError(f"{label} are missing: {missing}")
+    ambiguous = {name: sorted(hits) for name, hits in found.items() if len(hits) > 1}
+    if ambiguous:
         raise VerificationError(
-            f"Expected one {LIBRARY} test binary; found {len(binaries)}"
+            f"{label} must have unique test names to be named here: {ambiguous}"
         )
-    return binaries[0]
+    return {name: hits[0] for name, hits in found.items()}
 
 
-def listed_tests(output: str) -> set[str]:
+def listed_tests(output: str, required: frozenset[str] = REQUIRED_TESTS) -> set[str]:
     names = re.findall(r"^([^\s]+): test$", output, flags=re.MULTILINE)
     if not names or len(names) != len(set(names)):
         raise VerificationError("Native test discovery is empty or duplicated")
-    missing = REQUIRED_TESTS - set(names)
-    if missing:
-        raise VerificationError(f"Current candidate tests are missing: {sorted(missing)}")
+    resolve_named(set(names), required, "Current candidate tests")
     return set(names)
+
+
+def verify_ignored(
+    names: set[str], ignored: set[str], expected: frozenset[str] = EXPECTED_IGNORED
+) -> None:
+    resolve_named(names, expected, "Declared ignored tests")
+    if {test_name(path) for path in ignored} != expected or len(ignored) != len(expected):
+        raise VerificationError(
+            f"Ignored tests changed; expected {sorted(expected)}, "
+            f"found {sorted(ignored)}"
+        )
 
 
 def verify_test_summary(output: str, expected_count: int, ignored_count: int) -> None:
@@ -143,13 +184,16 @@ def verify_test_summary(output: str, expected_count: int, ignored_count: int) ->
 
 
 def verify(root: Path = ROOT) -> int:
+    # 分层边界检查不用编译、不到一秒，放在最前面：违规时不必先等一轮编译。
+    run_command(
+        [sys.executable, "scripts/ci/check_module_boundaries.py"], root, timeout=120
+    )
     artifacts = run_command(
         [
             "cargo",
             "test",
             "--locked",
-            "--manifest-path",
-            "src-tauri/Cargo.toml",
+            "--workspace",
             "--lib",
             "--no-run",
             "--message-format=json",
@@ -158,31 +202,35 @@ def verify(root: Path = ROOT) -> int:
         timeout=2400,
         cargo=True,
     )
-    binary = select_test_binary(artifacts)
-    names = listed_tests(
-        run_command([binary, "--list", "--format=terse"], root, timeout=120)
-    )
-    ignored = set(
-        re.findall(
+    binaries = select_test_binaries(artifacts)
+    # 每个二进制里的测试路径前面加上库名，跨 crate 不会撞名；名单仍按函数名点名。
+    listing, ignored_listing = [], []
+    for library, binary in sorted(binaries.items()):
+        for path in re.findall(
             r"^([^\s]+): test$",
-            run_command(
-                [binary, "--ignored", "--list", "--format=terse"], root, timeout=120
-            ),
+            run_command([binary, "--list", "--format=terse"], root, timeout=120),
             flags=re.MULTILINE,
+        ):
+            listing.append(f"{library}::{path}: test\n")
+        for path in re.findall(
+            r"^([^\s]+): test$",
+            run_command([binary, "--ignored", "--list", "--format=terse"], root, timeout=120),
+            flags=re.MULTILINE,
+        ):
+            ignored_listing.append(f"{library}::{path}")
+    names = listed_tests("".join(listing))
+    ignored = set(ignored_listing)
+    verify_ignored(names, ignored)
+    for library, binary in sorted(binaries.items()):
+        own = sum(1 for name in names if name.startswith(f"{library}::"))
+        own_ignored = sum(1 for name in ignored if name.startswith(f"{library}::"))
+        output = run_command(
+            [binary, "--test-threads=1", "--color=never"], root, timeout=300
         )
-    )
-    if ignored != EXPECTED_IGNORED:
-        raise VerificationError(
-            f"Ignored tests changed; expected {sorted(EXPECTED_IGNORED)}, "
-            f"found {sorted(ignored)}"
-        )
-    output = run_command(
-        [binary, "--test-threads=1", "--color=never"], root, timeout=300
-    )
-    verify_test_summary(output, len(names) - len(ignored), len(ignored))
+        verify_test_summary(output, own - own_ignored, own_ignored)
     print(
-        f"Verified {len(names) - len(ignored)} current native tests: no failures "
-        f"or filters, and only the {len(ignored)} declared ignored."
+        f"Verified {len(names) - len(ignored)} current native tests in {len(binaries)} "
+        f"libraries: no failures or filters, and only the {len(ignored)} declared ignored."
     )
     return len(names)
 

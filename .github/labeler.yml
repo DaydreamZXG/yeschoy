@@ -4,8 +4,9 @@
 frontend:
   - changed-files:
       - any-glob-to-any-file:
-          - "src/**"
-          - "index.html"
+          - "apps/desktop/ui/**"
+          - "web/connect/**"
+          - "web/download/**"
           - "vite.config.ts"
           - "vitest.config.ts"
           - "postcss.config.cjs"
@@ -16,12 +17,13 @@ frontend:
 backend:
   - changed-files:
       - any-glob-to-any-file:
-          - "src-tauri/**"
+          - "apps/desktop/src-tauri/**"
+          - "crates/**"
 
 i18n:
   - changed-files:
       - any-glob-to-any-file:
-          - "src/i18n/locales/**"
+          - "apps/desktop/ui/platform/i18n/locales/**"
 
 actions:
   - changed-files:
@@ -34,8 +36,10 @@ dependencies:
           - "package.json"
           - "pnpm-lock.yaml"
           - "pnpm-workspace.yaml"
-          - "src-tauri/Cargo.toml"
-          - "src-tauri/Cargo.lock"
+          - "Cargo.toml"
+          - "Cargo.lock"
+          - "crates/*/Cargo.toml"
+          - "apps/desktop/src-tauri/Cargo.toml"
 
 documentation:
   - changed-files:
@@ -44,29 +48,12 @@ documentation:
           - "docs/**"
           - "LICENSE"
 
-mcp:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "src/components/mcp/**"
-          - "src/lib/api/mcp.ts"
-          - "src-tauri/src/mcp/**"
-          - "src-tauri/src/claude_mcp.rs"
-          - "src-tauri/src/gemini_mcp.rs"
-          - "src-tauri/src/commands/mcp.rs"
-
-skills:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "src/components/skills/**"
-          - "src/lib/api/skills.ts"
-          - "src-tauri/src/commands/skill.rs"
-          - "src-tauri/src/services/skill.rs"
-          - "src-tauri/src/database/dao/skills.rs"
-
+# The vendored CC Switch code and the only files allowed to reach into it
+# (see proxy::tests in crates/yeschoy-bridges/src/proxy/mod.rs).
 proxy:
   - changed-files:
       - any-glob-to-any-file:
-          - "src/components/proxy/**"
-          - "src/lib/api/proxy.ts"
-          - "src-tauri/src/proxy/**"
-          - "src-tauri/src/commands/proxy.rs"
+          - "crates/yeschoy-bridges/src/proxy/**"
+          - "crates/yeschoy-bridges/src/provider.rs"
+          - "crates/yeschoy-bridges/src/codex_responses_bridge.rs"
+          - "crates/yeschoy-bridges/src/claude_bridge/chat.rs"

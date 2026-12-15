@@ -46,9 +46,9 @@ for (const suffix of ['', '.pub']) {
   chmodSync(destination, 0o600);
 }
 if (action === 'sign') {
-  const registry = JSON.parse(readFileSync(`${root}/src-tauri/update-channels.json`, 'utf8'));
+  const registry = JSON.parse(readFileSync(`${root}/apps/desktop/src-tauri/update-channels.json`, 'utf8'));
   const expected = variant === 'community'
-    ? readFileSync(`${root}/src-tauri/community-updater.pub`, 'utf8').trim()
+    ? readFileSync(`${root}/apps/desktop/src-tauri/community-updater.pub`, 'utf8').trim()
     : registry[variant]?.publicKey;
   if (expected !== publicKey) throw new Error('Signing key does not match the compiled channel');
   if (!artifact || !lstatSync(artifact).isFile() || lstatSync(artifact).isSymbolicLink()) throw new Error('Regular artifact required');

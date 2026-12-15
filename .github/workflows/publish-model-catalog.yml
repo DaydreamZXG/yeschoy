@@ -3,7 +3,7 @@ name: Publish YesChoy model catalog
 on:
   push:
     branches: [main]
-    paths: [src/model-profiles/catalog.json]
+    paths: [contracts/model-catalog.json]
   workflow_dispatch:
 
 permissions:

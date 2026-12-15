@@ -1,0 +1,87 @@
+# YesChoy 的 Rust workspace。每个 crate 管哪一层、能依赖谁，见
+# docs/architecture/12-open-source-restructure.md 的 12.3；越界的依赖由
+# scripts/ci/check_module_boundaries.py 拦下。
+#
+# 依赖只用 Cargo.lock 和本地缓存里已有的 crate，保证 `--locked --offline` 能构建。
+# 用 `=` 锁定的版本不要随手升级。
+[workspace]
+resolver = "2"
+members = ["apps/desktop/src-tauri", "crates/*"]
+# 站点连接接口的本地 mock 是独立的小 crate，有自己的 Cargo.lock。
+exclude = ["tools/station-connect-mock"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.89.0"
+license = "MIT"
+authors = ["YesChoy contributors"]
+
+[workspace.dependencies]
+yeschoy-registry = { path = "crates/yeschoy-registry" }
+yeschoy-platform = { path = "crates/yeschoy-platform" }
+yeschoy-net = { path = "crates/yeschoy-net" }
+yeschoy-catalog = { path = "crates/yeschoy-catalog" }
+yeschoy-station = { path = "crates/yeschoy-station" }
+yeschoy-credentials = { path = "crates/yeschoy-credentials" }
+yeschoy-bridges = { path = "crates/yeschoy-bridges" }
+yeschoy-tools = { path = "crates/yeschoy-tools" }
+yeschoy-recovery = { path = "crates/yeschoy-recovery" }
+yeschoy-install = { path = "crates/yeschoy-install" }
+yeschoy-activation = { path = "crates/yeschoy-activation" }
+
+aes-gcm = "0.10.3"
+# 原样拷贝的 proxy/ 要的：async-stream 0.3.6、bytes、thiserror 2.0.18 本来就在 lock 与本地缓存里。
+async-stream = "0.3"
+
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+
+base64 = "0.22"
+bytes = "1.5"
+caseless = "=0.2.2"
+# 只用来找系统分给应用的数据目录；6.0.0 本来就在 lock 里（tauri 依赖它）。
+dirs = "6"
+# 命令行工具的官方包有 tar.gz；两者本来就在 lock 与本地缓存里（更新插件在用）。
+flate2 = "1"
+futures = "0.3"
+getrandom = "0.3"
+http = "1"
+json5 = "0.4"
+hyper-util = { version = "0.1.20", default-features = false, features = ["client-proxy", "client-proxy-system"] }
+keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
+log = "0.4"
+# 模型目录的内容签名校验：和更新插件是同一个 crate（零依赖），0.2.5 本来就在 lock 与本地缓存里。
+minisign-verify = "=0.2.5"
+# 读 Windows 的 AppxManifest；只有本机检测用。
+quick-xml = "0.42"
+semver = "1"
+reqwest = { version = "=0.13.2", default-features = false, features = ["json", "native-tls", "socks", "stream"] }
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+sha2 = "0.10"
+tar = "0.4"
+toml_edit = { version = "0.24", features = ["serde"] }
+thiserror = "2.0"
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tower = { version = "0.5", default-features = false }
+unicode-normalization = "=0.1.25"
+# reqwest::Url 就是它；平台层只要解析网址，不必拉进整个 reqwest。2.5.8 本来就在 lock 里。
+url = "2"
+# vendored 的 proxy/usage/parser.rs 和站点层的设备 ID 都要；1.22.0 已在 lock 与本地缓存里。
+uuid = { version = "1.11", features = ["v4"] }
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+winreg = "=0.56.0"
+# 各 crate 自己加用得到的 features。
+windows-sys = "0.61"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+system-configuration = "=0.7.0"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSRunningApplication"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSURL"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+panic = "unwind"
+strip = "symbols"

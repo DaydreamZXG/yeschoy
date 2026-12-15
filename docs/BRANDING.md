@@ -10,7 +10,7 @@
 |---|---|---|
 | 怎么打 | `deploy/self-update/build-local.mjs`，设 `YESCHOY_DISTRIBUTION=official\|partner` 与 `VITE_YESCHOY_DISTRIBUTION=official` | `pnpm build` / CI；**不**设上述变量（默认为 `community` / OSS UI） |
 | 应用内更新 | 编入 `src-tauri/update-channels.json`，主源为 `ergou.qzz.io/updates/{official\|partner}/stable.json` | GitHub Releases（需 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`）；否则关闭自动更新并引导去 GitHub |
-| 安装包镜像 / 远程模型目录 | 可由官方流水线编入（`YESCHOY_APP_MIRROR_*`、`YESCHOY_MODEL_CATALOG_URL`） | 默认关闭；fork **不要**填 ergou 的目录地址 |
+| 安装包镜像 / 远程模型目录 | 可由官方流水线编入（`YESCHOY_APP_MIRROR_*`、`YESCHOY_MODEL_CATALOG_URL`，以及目录签名公钥 `YESCHOY_MODEL_CATALOG_PUBKEY`） | 默认关闭；fork **不要**填 ergou 的目录地址 |
 | 默认中转站预填 | 可预填参考站 `https://yeschoy.com`（用户仍可改） | **不预填**官方站；由用户粘贴自己的站或走网页深链 |
 | 轻量官网入口 | 设置页底部一行链到 `https://yeschoy.app`，**可关掉** | **无**官方广告；可选「参考实现」归因（见下） |
 
