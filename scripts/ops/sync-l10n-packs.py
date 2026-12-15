@@ -3,7 +3,7 @@
 
 Builds clean, deterministic, data-only `.zip` packs (JSON & `.strings` dictionaries only,
 zero executable scripts) plus `manifest.json` and `SHA256SUMS.txt`, and optionally uploads
-them to the Gitee mirror (`vanderliang/yeschoy`, tag `l10n-packs`) and GitHub release
+them to the Gitee mirror (`kevincatcat/yeschoy`, tag `l10n-packs`) and GitHub release
 (`DaydreamZXG/yeschoy`, tag `l10n-packs`).
 
 Examples:
@@ -41,7 +41,7 @@ from typing import Any
 
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 DEFAULT_RELEASE_TAG = "l10n-packs"
-DEFAULT_GITEE_REPO = "vanderliang/yeschoy"
+DEFAULT_GITEE_REPO = "kevincatcat/yeschoy"
 DEFAULT_GITHUB_REPO = "DaydreamZXG/yeschoy"
 
 CLAUDE_UPSTREAM = "javaht/claude-desktop-zh-cn"

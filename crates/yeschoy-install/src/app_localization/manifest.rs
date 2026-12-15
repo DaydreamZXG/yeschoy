@@ -21,7 +21,7 @@ use super::asar::hex_lower;
 
 /// Primary Gitee release mirror (accessible in mainland China without VPN).
 pub(super) const GITEE_BASE_URL: &str =
-    "https://gitee.com/vanderliang/yeschoy/releases/download/l10n-packs";
+    "https://gitee.com/kevincatcat/yeschoy/releases/download/l10n-packs";
 /// Secondary GitHub release mirror (fallback when Gitee is unreachable).
 pub(super) const GITHUB_BASE_URL: &str =
     "https://github.com/DaydreamZXG/yeschoy/releases/download/l10n-packs";

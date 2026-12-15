@@ -21,7 +21,7 @@ import urllib.request
 
 REPO = "DaydreamZXG/yeschoy"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
-GITEE_REPO = "vanderliang/yeschoy"
+GITEE_REPO = "kevincatcat/yeschoy"
 WEB_ROOT = pathlib.Path("/var/www/yeschoy-app")
 VERIFIED_CACHE = WEB_ROOT / "api" / ".gitee-verified.json"
 SNIPPET = pathlib.Path("/etc/nginx/snippets/yeschoy-app-dl.conf")

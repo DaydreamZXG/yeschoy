@@ -15,7 +15,7 @@
 - 用户填一个中转站（station）网址并登录，或者粘贴密钥、直连主流厂商。
 - 用户挑一位「AI 同学」。每位同学对应一个模型家族：橘子/Claude、阿青/GPT、小星/Gemini、小黑/Grok、小鲸/DeepSeek、小千/Qwen、小月/Kimi、小谱/GLM、小豆/Doubao，未识别的模型归「转校生」`new`。
 - 一键把本机的 AI 应用接到站点上：写入它们的配置文件，必要时在本地起转发；一键还原时，只撤掉 YesChoy 写的那部分。
-- 仓库：`DaydreamZXG/yeschoy`（GitHub，默认分支 `main`），Gitee 镜像 `vanderliang/yeschoy`。
+- 仓库：`DaydreamZXG/yeschoy`（GitHub，默认分支 `main`），Gitee 镜像 `kevincatcat/yeschoy`。
 - 许可：MIT。项目起源于 CC Switch 的分叉，`crates/yeschoy-bridges/src/proxy/` 原样保留了上游代码，见 `THIRD_PARTY_NOTICES.md`。
 - 当前版本：`0.5.8`。
 
