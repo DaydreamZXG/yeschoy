@@ -22,7 +22,7 @@ export interface ModelCatalogFile {
 }
 
 export type RemoteCatalogOutcome =
-  | { status: "updated"; verifiedAt: string; modelCount: number }
+  | { status: "updated" | "cached"; verifiedAt: string; modelCount: number }
   | {
       status: "bundled";
       reason:
@@ -189,13 +189,13 @@ export async function refreshModelCatalog(): Promise<RemoteCatalogOutcome> {
   if (value.schemaVersion !== 1 || typeof value.reasonCode !== "string") {
     return { status: "bundled", reason: "invalid_payload" };
   }
-  if (value.status !== "updated") {
+  if (value.status !== "updated" && value.status !== "cached") {
     return {
       status: "bundled",
       reason: FALLBACK_REASONS.has(value.reasonCode)
         ? (value.reasonCode as Exclude<
             RemoteCatalogOutcome,
-            { status: "updated" }
+            { status: "updated" | "cached" }
           >["reason"])
         : "invalid_payload",
     };
@@ -206,7 +206,7 @@ export async function refreshModelCatalog(): Promise<RemoteCatalogOutcome> {
   }
   applyModelCatalogOverride(parsed.models);
   return {
-    status: "updated",
+    status: value.status,
     verifiedAt: parsed.verifiedAt,
     modelCount: parsed.models.length,
   };

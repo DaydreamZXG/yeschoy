@@ -38,11 +38,15 @@ const env = {
     : { VITE_YESCHOY_DISTRIBUTION: 'official' }),
 };
 if (community) delete env.VITE_YESCHOY_DISTRIBUTION;
-// 远程模型目录地址（可选）：只接受 https://，空值或非 https 一律不编入，客户端只用内置目录。
-const catalogUrl = (process.env.YESCHOY_MODEL_CATALOG_URL || '').trim();
-if (catalogUrl && !catalogUrl.startsWith('https://')) throw new Error('YESCHOY_MODEL_CATALOG_URL must start with https://');
-if (catalogUrl) env.YESCHOY_MODEL_CATALOG_URL = catalogUrl;
-else delete env.YESCHOY_MODEL_CATALOG_URL;
+// 目录地址可用逗号分隔，按从左到右的顺序回退。
+for (const name of ['YESCHOY_MODEL_CATALOG_URL', 'YESCHOY_MODEL_CATALOG_URLS']) {
+  const value = (process.env[name] || '').trim();
+  if (value && value.split(',').some(url => !url.trim().startsWith('https://'))) {
+    throw new Error(`${name} must contain only https:// URLs`);
+  }
+  if (value) env[name] = value;
+  else delete env[name];
+}
 // 模型目录签名公钥（可选）：编入后客户端只认带 .minisig 的目录；空值不编入，客户端只核对 sha256。
 // 格式不对就在这里中止，免得发出一个永远验不过目录的包。minisign 公钥 = "Ed" + 8 字节 key id + 32 字节公钥。
 const catalogKey = (process.env.YESCHOY_MODEL_CATALOG_PUBKEY || '').trim();

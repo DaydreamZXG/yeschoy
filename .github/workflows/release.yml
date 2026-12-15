@@ -32,6 +32,10 @@ concurrency:
 env:
   RELEASE_VERSION: ${{ inputs.version }}
   OUT: release/internal/ci-${{ inputs.version }}-${{ github.run_id }}
+  YESCHOY_MODEL_CATALOG_URLS: ${{ github.repository == 'DaydreamZXG/yeschoy' &&
+    (vars.YESCHOY_MODEL_CATALOG_URLS ||
+    format('https://gitee.com/zeng-xiangguo/yeschoy/raw/model-catalog/model-catalog.json,https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json,{0}',
+    vars.YESCHOY_MODEL_CATALOG_URL || 'https://ergou.qzz.io/apps/model-catalog.json')) || '' }}
 
 jobs:
   gate:
@@ -188,8 +192,6 @@ jobs:
       - name: build-local.mjs windows ${{ matrix.variant }}
         run: node deploy/self-update/build-local.mjs windows "${{ matrix.variant }}" "$GITHUB_WORKSPACE/$OUT"
         env:
-          # 远程模型目录：只在官方仓库、且设置了仓库变量时编入；为空则客户端只用内置目录。
-          YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
           # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
           YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Show build log on failure
@@ -296,8 +298,6 @@ jobs:
       - name: build-local.mjs macos ${{ matrix.variant }}
         run: node deploy/self-update/build-local.mjs macos "${{ matrix.variant }}" "$GITHUB_WORKSPACE/$OUT"
         env:
-          # 远程模型目录：只在官方仓库、且设置了仓库变量时编入；为空则客户端只用内置目录。
-          YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
           # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
           YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Notarize the app
@@ -399,7 +399,6 @@ jobs:
         run: node deploy/self-update/build-local.mjs linux "${{ matrix.variant }}" "$GITHUB_WORKSPACE/$OUT"
         env:
           RUSTUP_TOOLCHAIN: 1.94.0
-          YESCHOY_MODEL_CATALOG_URL: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_URL || '' }}
           # 目录签名公钥（minisign .pub 的第二行，是公钥不是密钥）：设了，客户端就只认带 .minisig 的目录。
           YESCHOY_MODEL_CATALOG_PUBKEY: ${{ github.repository == 'DaydreamZXG/yeschoy' && vars.YESCHOY_MODEL_CATALOG_PUBKEY || '' }}
       - name: Show build log on failure

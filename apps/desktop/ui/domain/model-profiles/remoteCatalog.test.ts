@@ -135,6 +135,20 @@ describe("refreshModelCatalog adopts what the native side adopted", () => {
     ).toMatchObject({ contextWindow: 1000000 });
   });
 
+  it("adopts the active cached revision even when the sources are not newer", async () => {
+    native.mockResolvedValue(
+      nativeReply({ status: "cached", reasonCode: "not_newer" }),
+    );
+    expect(await refreshModelCatalog()).toEqual({
+      status: "cached",
+      verifiedAt: "2099-01-01",
+      modelCount: 1,
+    });
+    expect(
+      (await import("./profile")).modelCapabilities("future-model"),
+    ).toMatchObject({ contextWindow: 1000000 });
+  });
+
   // The native side decides each of these; this asserts the renderer reports
   // the cause it was given rather than flattening them all into one fallback.
   it.each([

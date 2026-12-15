@@ -1071,6 +1071,45 @@ mod tests {
         assert_eq!(std::str::from_utf8(&arrived).unwrap(), sent_body);
     }
 
+    #[tokio::test]
+    async fn unknown_gpt_effort_reaches_both_upstream_transports() {
+        let (origin, mut received) = stub_upstream(
+            "application/json",
+            r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-99-future","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+        )
+        .await;
+        let model = "gpt-99-future";
+        for transport in ["direct_responses", "chat_bridge"] {
+            let mut state = pointed_at(&origin);
+            state.credential.models[0].model_id = model.into();
+            state.credential.models[0].codex_transport = Some(transport.into());
+            let token = state.local_token.clone();
+            let shared = Arc::new(RwLock::new(Arc::new(state)));
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                let response = dispatch(
+                    State(shared.clone()),
+                    signed(
+                        "/codex/v1/responses",
+                        &token,
+                        json!({"model": model, "input": "fixture", "reasoning": {"effort": effort}}),
+                    ),
+                )
+                .await;
+                assert_eq!(response.status(), StatusCode::OK, "{transport}: {effort}");
+                let (path, sent) = received.try_recv().unwrap();
+                let sent: Value = serde_json::from_slice(&sent).unwrap();
+                assert_eq!(sent["model"], model);
+                if transport == "chat_bridge" {
+                    assert_eq!(path, "/v1/chat/completions");
+                    assert_eq!(sent["reasoning_effort"], effort);
+                } else {
+                    assert_eq!(path, "/v1/responses");
+                    assert_eq!(sent["reasoning"]["effort"], effort);
+                }
+            }
+        }
+    }
+
     /// 顶层不是对象的请求体走完整解析那条老路：读不出模型，按「不在列表里」
     /// 在本地拒绝，和改动之前一样，也不往上游发。
     #[tokio::test]

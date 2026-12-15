@@ -236,6 +236,8 @@ pub(crate) struct Catalog {
     pub schema_version: u32,
     pub verified_at: String,
     pub models: Vec<ModelProfile>,
+    #[serde(skip)]
+    pub verified_payload: Option<Value>,
 }
 
 /// The reviewed catalog compiled into the binary. Always valid: malformed
@@ -278,13 +280,11 @@ pub(crate) fn install(catalog: Catalog) {
     }
 }
 
-/// The `verifiedAt` of whatever is currently active, which may already be
-/// ahead of the bundled copy when a cached revision was adopted at startup.
-pub(crate) fn profile_catalog_verified_at() -> String {
+pub(crate) fn active_catalog() -> &'static Catalog {
     active()
         .read()
-        .map(|catalog| catalog.verified_at.clone())
-        .unwrap_or_else(|_| bundled().verified_at.clone())
+        .map(|catalog| *catalog)
+        .unwrap_or_else(|_| bundled())
 }
 
 /// 站点后台填的型号名大小写随人（`DeepSeek-V4.1-Flash-1017`），目录里一律小写：

@@ -1,0 +1,67 @@
+name: Publish YesChoy model catalog
+
+on:
+  push:
+    branches: [main]
+    paths: [contracts/model-catalog.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-catalog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'DaydreamZXG/yeschoy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.publish.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - run: pnpm verify:catalog
+      - id: publish
+        run: bash scripts/ci/publish-model-catalog-branch.sh
+
+  mirror:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: yeschoy-release
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.publish.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Mirror the published commit to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GITEE_TOKEN" ]]; then
+            echo "::warning::GITEE_TOKEN is not configured; the GitHub catalog was published without a Gitee mirror."
+            exit 0
+          fi
+          credentials="$(printf 'zeng-xiangguo:%s' "$GITEE_TOKEN" | base64 -w 0)"
+          echo "::add-mask::$credentials"
+          unset GITEE_TOKEN
+          if ! GIT_CONFIG_COUNT=1 \
+               GIT_CONFIG_KEY_0=http.https://gitee.com/.extraHeader \
+               GIT_CONFIG_VALUE_0="Authorization: Basic $credentials" \
+               GIT_TERMINAL_PROMPT=0 \
+               git push https://gitee.com/zeng-xiangguo/yeschoy.git HEAD:refs/heads/model-catalog; then
+            echo "::warning::Gitee catalog mirror failed; GitHub publication is unaffected."
+          fi

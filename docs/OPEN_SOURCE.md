@@ -8,15 +8,15 @@
 
 | 构建 | 怎么来 | 更新源 | 安装包镜像 | 远程模型目录 |
 |---|---|---|---|---|
-| 社区版（默认） | 正式包由 `.github/workflows/release.yml` 调 `deploy/self-update/build-local.mjs <平台> community` 构建；自己编译用 `pnpm build` | GitHub Releases 的 `latest.json`。正式包把 `src-tauri/community-updater.pub` 注入为 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`；自己编译时没提供这个变量，自动更新就关闭，界面提示去 GitHub 下载 | 默认关闭；构建时设了 `YESCHOY_APP_MIRROR_HOST`（可选 `YESCHOY_APP_MIRROR_ADDR`）才启用。`release.yml` 不设 | 构建时设了 `YESCHOY_MODEL_CATALOG_URL` 才启用，否则只用内置目录。`release.yml` 只在官方仓库读取同名仓库变量 |
+| 社区版（默认） | 正式包由 `.github/workflows/release.yml` 调 `deploy/self-update/build-local.mjs <平台> community` 构建；自己编译用 `pnpm build` | GitHub Releases 的 `latest.json`。正式包把 `src-tauri/community-updater.pub` 注入为 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`；自己编译时没提供这个变量，自动更新就关闭，界面提示去 GitHub 下载 | 默认关闭；构建时设了 `YESCHOY_APP_MIRROR_HOST`（可选 `YESCHOY_APP_MIRROR_ADDR`）才启用。`release.yml` 不设 | `YESCHOY_MODEL_CATALOG_URLS`（兼容 `YESCHOY_MODEL_CATALOG_URL`）。`release.yml` 只在官方仓库默认注入 Gitee → GitHub → ergou 多源回退 |
 | 旧官方 / 合作方包（已停止发行） | `build-local.mjs <平台> official\|partner` | 只用于桥接：设 `YESCHOY_BRIDGE_TO_COMMUNITY=1` 时按社区版编译、用旧通道密钥签名，让老用户最后一次从旧通道升级到社区版；不设时编入 `src-tauri/update-channels.json` 里的旧更新源 | 同上 | 同上 |
 
 可选的构建期变量：`YESCHOY_GITHUB_REPO`（默认 `DaydreamZXG/yeschoy`）。
 
 ## 仓库变量（可选，只做一次）
 
-1. 远程模型目录：在 GitHub 仓库 Settings → Secrets and variables → Actions → **Variables** 里新建 `YESCHOY_MODEL_CATALOG_URL`，官方仓库填 `https://ergou.qzz.io/apps/model-catalog.json`。`release.yml` 的 windows、macos、linux 打包步骤只在官方仓库（`DaydreamZXG/yeschoy`）读取它；fork 或变量为空时不编入地址，客户端只用内置目录。**其他站点不要填 ergou 的地址**，要用远程目录请换成自己的 https 地址并自己发布。本地 `build-local.mjs` 同样读这个环境变量（必须 https://，空值不编入）。
-   - 客户端行为：启动时拉取 `<地址>` 和 `<地址>.sha256`，sha256 不符、schema 不合法、`verifiedAt` 不比当前新、网络失败时都保留当前目录（缓存或内置），不会变空。构建时还编入了下面的签名公钥，就再拉 `<地址>.minisig` 验签，缺签名或验不过同样保留当前目录。
+1. 远程模型目录：官方仓库的 `release.yml` 默认使用 Gitee Raw → GitHub Raw → ergou；可用仓库变量 `YESCHOY_MODEL_CATALOG_URLS` 覆盖整个列表（逗号分隔的 HTTPS URL），旧变量 `YESCHOY_MODEL_CATALOG_URL` 可覆盖最后一个地址。fork 的发布工作流不注入官方地址。本地 `build-local.mjs` 接受同样的环境变量：优先用 URL 列表，否则用旧变量；都为空时只用内置目录。**其他站点不要填官方地址**，请发布自己的 HTTPS 目录。
+   - 客户端行为：启动时按顺序从每个地址取得 JSON 及其 `.sha256`（若构建期编入了签名公钥则同时验 `.minisig`）；下载失败、校验不符、schema 不合法或 `verifiedAt` 不比当前新时尝试下一个地址。网络查询总时限 18 秒；全失败保留当前目录（缓存或内置）。
    - 发布：`node scripts/ops/publish-model-catalog.mjs --to /srv/yeschoy-download/public/apps`（在下载服务器上执行），发布前把 `catalog.json` 的 `verifiedAt` 改成新日期。不带签名参数时只写目录和 `.sha256`，并在 stderr 提醒「未签名」。
    - 目录签名（可选，官方仓库建议开）：`.sha256` 和目录放在同一台主机上，只能挡截断，挡不住有人换掉整台主机上的文件；签名的私钥不放在那台主机上，才能挡住。
      1. 生成密钥对：`minisign -G -p model-catalog.pub -s model-catalog.key`。客户端只认 Ed25519 密钥（公钥以 `RW` 开头）：minisign 0.11 默认就是，更新的版本默认生成别的算法，要加 `-E`。私钥离线保管，不要放进仓库或下载主机。
@@ -28,6 +28,12 @@
 2. 安装包镜像：要用的话，把 `YESCHOY_APP_MIRROR_HOST`、`YESCHOY_APP_MIRROR_ADDR` 作为 env 加到 `release.yml` 的打包步骤里（值从仓库变量读取）。不加也能用，只是没有镜像。
 
 旧流程用过的仓库变量 `DEPLOY_HOST` 已经没有任何 workflow 读取。
+
+## 发布模型目录
+
+- `contracts/model-catalog.json` 合入 `main` 后会触发 **Publish YesChoy model catalog**。工作流验证目录并将 JSON 和 SHA-256 一起提交到专用 `model-catalog` 分支；变更内容时必须提高 `verifiedAt`。也可在 `main` 上手动运行，内容不变时复用已发布提交。
+- [GitHub Raw 正式源](https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json)与 [Gitee Raw 国内镜像](https://gitee.com/zeng-xiangguo/yeschoy/raw/model-catalog/model-catalog.json)均在原地址加 `.sha256` 读取校验文件。镜像使用 `yeschoy-release` 下的 `GITEE_TOKEN`，只更新 Gitee 的 `model-catalog` 分支；失败会告警，可手动重跑，不影响 GitHub 发布。
+- 旧客户端仍访问 ergou；过渡期在下载服务器按上面的手动步骤同步同一版目录。该工作流不改安装包或应用内更新源。
 
 ## 站点接入
 

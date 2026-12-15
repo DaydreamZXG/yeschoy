@@ -279,6 +279,25 @@ fn ensure_desktop_conversation_detail_mode(
     Ok(())
 }
 
+const OPENAI_FALLBACK_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn uses_openai_effort_fallback(model: &str) -> bool {
+    let bare = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if bare.split('-').any(|part| part == "pro") {
+        return false;
+    }
+    matches!(bare.as_bytes(), [b'o', b'0'..=b'9', ..])
+        || bare
+            .strip_prefix("gpt-")
+            .and_then(|version| version.split(['.', '-']).next())
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 5)
+}
+
 fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, AdapterFailure> {
     let template = match transport {
         CodexTransport::DirectResponses => {
@@ -302,11 +321,19 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
     object.insert("description".into(), serde_json::json!(model));
     object.insert("priority".into(), serde_json::json!(0));
     let profile = crate::tool_model_profile::profile_any_case(model);
-    let levels: Vec<_> = profile
-        .into_iter()
-        .flat_map(|p| &p.reasoning_levels)
-        .map(|effort| json!({"effort":effort,"description":effort}))
-        .collect();
+    let effort_entry = |effort: &str| json!({"effort":effort,"description":effort});
+    let levels: Vec<_> = match profile {
+        Some(profile) => profile
+            .reasoning_levels
+            .iter()
+            .map(|effort| effort_entry(effort))
+            .collect(),
+        None if uses_openai_effort_fallback(model) => OPENAI_FALLBACK_EFFORTS
+            .into_iter()
+            .map(effort_entry)
+            .collect(),
+        None => Vec::new(),
+    };
     object.insert("supported_reasoning_levels".into(), json!(levels));
     object.insert(
         "default_reasoning_level".into(),
@@ -314,7 +341,7 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
     );
     object.insert(
         "supports_reasoning_summaries".into(),
-        json!(!levels.is_empty()),
+        json!(profile.is_some() && !levels.is_empty()),
     );
     object.insert(
         "context_window".into(),
@@ -1207,6 +1234,39 @@ mod tests {
         let model = &catalog["models"][0];
         assert_eq!(model["slug"], "DeepSeek-V4.1-Flash-1017");
         assert_ne!(model["supported_reasoning_levels"], json!([]));
+    }
+
+    #[test]
+    fn only_unknown_openai_reasoning_models_get_the_five_level_fallback() {
+        for (model, expected) in [
+            (
+                "gpt-99.1-future",
+                &["low", "medium", "high", "xhigh", "max"][..],
+            ),
+            (
+                "openai/GPT-99-future",
+                &["low", "medium", "high", "xhigh", "max"],
+            ),
+            ("o99-future", &["low", "medium", "high", "xhigh", "max"]),
+            ("gpt-99-preview", &["low", "medium", "high", "xhigh", "max"]),
+            ("gpt-5-pro", &[]),
+            ("openai/GPT-5-PRO-2025-10-06", &[]),
+            ("o3-pro", &[]),
+            ("gpt-5.4-mini", &["low", "medium", "high", "xhigh"]),
+            ("gpt-image-future", &[]),
+            ("gpt-4-future", &[]),
+            ("anthropic/claude-future", &[]),
+        ] {
+            let catalog = bridge_catalog_models(&[model.into()]).unwrap();
+            let entry = &catalog["models"][0];
+            let actual: Vec<_> = entry["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|level| level["effort"].as_str().unwrap())
+                .collect();
+            assert_eq!(actual, expected, "{model}");
+        }
     }
 
     #[test]

@@ -35,18 +35,21 @@
 //! skipped, so a build can only be as strict as the pipeline that made it.
 use crate::tool_model_profile::{self, Catalog};
 use minisign_verify::{PublicKey, Signature};
-use reqwest::{redirect::Policy, Client};
-use serde::Serialize;
+use reqwest::{redirect::Policy, Client, Url};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::time::Duration;
 use yeschoy_net::{SendWithFallback, StationRoute};
 
 // 远程模型目录：官方包在构建期注入地址；公开构建默认只用内置目录。
 const CATALOG_URL: Option<&str> = option_env!("YESCHOY_MODEL_CATALOG_URL");
+const CATALOG_URLS: Option<&str> = option_env!("YESCHOY_MODEL_CATALOG_URLS");
 // minisign 公钥（base64，即 .pub 文件第二行）。发布流水线给了才强制验签，见文件头。
 const CATALOG_PUBKEY: Option<&str> = option_env!("YESCHOY_MODEL_CATALOG_PUBKEY");
-const FETCH_TIMEOUT_SECS: u64 = 10;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(6);
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(18);
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SHA_BYTES: usize = 256;
 // .minisig 四行文本，正常不到 400 字节。
@@ -176,7 +179,9 @@ fn accept(text: &str, current_verified_at: &str) -> Option<Catalog> {
     if !is_newer(verified_at, current_verified_at) {
         return None;
     }
-    serde_json::from_value(value).ok()
+    let mut catalog = Catalog::deserialize(&value).ok()?;
+    catalog.verified_payload = Some(value);
+    Some(catalog)
 }
 
 /// A cached revision that still verifies and still beats the bundled one.
@@ -215,16 +220,35 @@ pub struct CatalogProjection {
     catalog: Option<Value>,
 }
 
-fn bundled_projection(request_id: String, reason_code: &'static str) -> CatalogProjection {
+fn current_projection(
+    request_id: String,
+    reason_code: &'static str,
+    active: &Catalog,
+) -> CatalogProjection {
     CatalogProjection {
         request_id,
         schema_version: 1,
-        status: "bundled",
+        status: if active.verified_payload.is_some() {
+            "cached"
+        } else {
+            "bundled"
+        },
         reason_code,
-        verified_at: tool_model_profile::bundled().verified_at.clone(),
-        model_count: tool_model_profile::bundled().models.len(),
-        catalog: None,
+        verified_at: active.verified_at.clone(),
+        model_count: active.models.len(),
+        catalog: active.verified_payload.clone(),
     }
+}
+
+fn catalog_urls(multiple: Option<&str>, legacy: Option<&str>) -> Vec<Url> {
+    multiple
+        .filter(|value| !value.trim().is_empty())
+        .or(legacy)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|value| Url::parse(value.trim()).ok())
+        .filter(|url| url.scheme() == "https")
+        .collect()
 }
 
 async fn text(client: &Client, url: &str, limit: usize, expected_host: &str) -> Option<String> {
@@ -232,7 +256,7 @@ async fn text(client: &Client, url: &str, limit: usize, expected_host: &str) -> 
         .get(url)
         .header("accept", "application/json, text/plain")
         .header("accept-encoding", "identity")
-        .timeout(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS))
+        .timeout(FETCH_TIMEOUT)
         .send_with_fallback()
         .await
         .ok()?;
@@ -316,6 +340,50 @@ async fn fetch_verified(
     Ok(body)
 }
 
+async fn fetch_catalog(
+    client: &Client,
+    url: &Url,
+    current: &str,
+    public_key: Option<&str>,
+) -> Result<(String, Catalog), &'static str> {
+    let expected_host = url.host_str().ok_or("fetch_failed")?;
+    let body = fetch_verified(client, url.as_str(), expected_host, public_key).await?;
+    let Some(catalog) = accept(&body, current) else {
+        let readable = serde_json::from_str::<Value>(&body)
+            .ok()
+            .is_some_and(|value| {
+                validate(&value, tool_model_profile::bundled().schema_version).is_some()
+            });
+        return Err(if readable {
+            "not_newer"
+        } else {
+            "invalid_payload"
+        });
+    };
+    Ok((body, catalog))
+}
+
+async fn fetch_first_catalog(
+    client: &Client,
+    urls: &[Url],
+    current: &str,
+    public_key: Option<&str>,
+    timeout: Duration,
+) -> Result<(String, Catalog), &'static str> {
+    tokio::time::timeout(timeout, async {
+        let mut reason = "fetch_failed";
+        for url in urls {
+            match fetch_catalog(client, url, current, public_key).await {
+                Ok(revision) => return Ok(revision),
+                Err(error) => reason = error,
+            }
+        }
+        Err(reason)
+    })
+    .await
+    .unwrap_or(Err("fetch_failed"))
+}
+
 impl CatalogProjection {
     /// 这次拉到了更新的一版，并且已经换上。
     pub fn installed(&self) -> bool {
@@ -334,53 +402,42 @@ pub async fn refresh(request_id: String) -> Result<CatalogProjection, String> {
     {
         return Err("invalid_request".into());
     }
+    let no_update = |request_id, reason| {
+        Ok(current_projection(
+            request_id,
+            reason,
+            tool_model_profile::active_catalog(),
+        ))
+    };
     let Ok(client) = Client::builder()
-        .station_route(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS))
+        .station_route(FETCH_TIMEOUT)
         .https_only(true)
         .redirect(Policy::none())
         .referer(false)
         .build()
     else {
-        return Ok(bundled_projection(request_id, "fetch_failed"));
+        return no_update(request_id, "fetch_failed");
     };
-    let Some(catalog_url) = CATALOG_URL.filter(|url| url.starts_with("https://")) else {
-        return Ok(bundled_projection(request_id, "fetch_failed"));
-    };
-    let Some(expected_host) = reqwest::Url::parse(catalog_url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_owned))
-    else {
-        return Ok(bundled_projection(request_id, "fetch_failed"));
-    };
-    let body = match fetch_verified(
+    let urls = catalog_urls(CATALOG_URLS, CATALOG_URL);
+    let current = &tool_model_profile::active_catalog().verified_at;
+    let (body, catalog) = match fetch_first_catalog(
         &client,
-        catalog_url,
-        &expected_host,
+        &urls,
+        current,
         configured_key(CATALOG_PUBKEY),
+        REFRESH_TIMEOUT,
     )
     .await
     {
-        Ok(body) => body,
-        Err(reason) => return Ok(bundled_projection(request_id, reason)),
+        Ok(revision) => revision,
+        Err(reason) => return no_update(request_id, reason),
     };
-    // Compare against what is active, not against the bundled copy: a cached
-    // revision may already be ahead of the binary.
-    let current = tool_model_profile::profile_catalog_verified_at();
-    let Some(catalog) = accept(&body, &current) else {
-        // Distinguish "we understood it and it was not newer" from "we could
-        // not understand it" — they need different next steps from an operator.
-        let readable = serde_json::from_str::<Value>(&body).ok().filter(|value| {
-            validate(value, tool_model_profile::bundled().schema_version).is_some()
-        });
-        return Ok(bundled_projection(
-            request_id,
-            if readable.is_some() {
-                "not_newer"
-            } else {
-                "invalid_payload"
-            },
-        ));
-    };
+    if !is_newer(
+        &catalog.verified_at,
+        &tool_model_profile::active_catalog().verified_at,
+    ) {
+        return no_update(request_id, "not_newer");
+    }
     let verified_at = catalog.verified_at.clone();
     let model_count = catalog.models.len();
     // Cache before installing: a write failure must not leave this run using a
@@ -394,7 +451,7 @@ pub async fn refresh(request_id: String) -> Result<CatalogProjection, String> {
             let _ = std::fs::rename(&temporary, &path);
         }
     }
-    let payload = serde_json::from_str::<Value>(&body).ok();
+    let payload = catalog.verified_payload.clone();
     tool_model_profile::install(catalog);
     Ok(CatalogProjection {
         request_id,
@@ -572,7 +629,9 @@ mod tests {
             "not_newer",
             "invalid_payload",
         ] {
-            assert!(!bundled_projection("r".into(), reason).installed());
+            assert!(
+                !current_projection("r".into(), reason, tool_model_profile::bundled()).installed()
+            );
         }
         let updated = CatalogProjection {
             request_id: "r".into(),
@@ -838,5 +897,148 @@ mod tests {
         .await
         .is_none());
         server.await.unwrap();
+    }
+
+    #[test]
+    fn catalog_url_list_preserves_order_and_supports_legacy_builds() {
+        let legacy_url = "https://legacy.example/catalog.json";
+        let legacy = Some(legacy_url);
+        let urls = catalog_urls(
+            Some(
+                " https://gitee.example/catalog.json, http://invalid.example ,https://github.example/catalog.json",
+            ),
+            legacy,
+        );
+        assert_eq!(
+            urls.iter().map(Url::as_str).collect::<Vec<_>>(),
+            [
+                "https://gitee.example/catalog.json",
+                "https://github.example/catalog.json"
+            ]
+        );
+        assert_eq!(catalog_urls(None, legacy)[0].as_str(), legacy_url);
+        assert_eq!(catalog_urls(Some(" "), legacy), catalog_urls(None, legacy));
+        assert!(catalog_urls(None, None).is_empty());
+    }
+
+    #[test]
+    fn no_update_returns_the_active_cached_payload() {
+        let body = revision("2099-01-01");
+        let bundled = tool_model_profile::bundled();
+        let cached = accept(&body.to_string(), &bundled.verified_at).unwrap();
+        let projection = current_projection("test".into(), "not_newer", &cached);
+        assert_eq!(projection.status, "cached");
+        assert_eq!(projection.reason_code, "not_newer");
+        assert_eq!(projection.verified_at, "2099-01-01");
+        assert_eq!(projection.model_count, 1);
+        assert_eq!(projection.catalog, Some(body));
+
+        let projection = current_projection("test".into(), "fetch_failed", bundled);
+        assert_eq!(projection.status, "bundled");
+        assert!(projection.catalog.is_none());
+    }
+
+    async fn multi_source_server() -> (Url, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut connection, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let Ok(n) = connection.read(&mut request).await else {
+                        return;
+                    };
+                    let path = std::str::from_utf8(&request[..n])
+                        .ok()
+                        .and_then(|raw| raw.lines().next())
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if path.starts_with("/slow") {
+                        std::future::pending::<()>().await;
+                    }
+                    let (name, checksum) = path
+                        .strip_suffix(".sha256")
+                        .map_or((path, false), |p| (p, true));
+                    let body = match name {
+                        "/stale.json" => revision("2099-01-01").to_string(),
+                        "/bad-schema.json" => "{}".to_owned(),
+                        "/bad-hash.json" | "/valid.json" => revision("2099-02-01").to_string(),
+                        "/later.json" => revision("2099-03-01").to_string(),
+                        _ => {
+                            let _ = connection
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                            return;
+                        }
+                    };
+                    let response_body = if !checksum {
+                        body
+                    } else {
+                        let digest = if name == "/bad-hash.json" {
+                            "0".repeat(64)
+                        } else {
+                            format!("{:x}", Sha256::digest(body.as_bytes()))
+                        };
+                        format!("{digest}  model-catalog.json\n")
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response_body.len(),
+                        response_body
+                    );
+                    let _ = connection.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (url, handle)
+    }
+
+    #[tokio::test]
+    async fn catalog_fetch_tries_next_source_on_failure_and_stops_at_first_new_revision() {
+        let (base, server) = multi_source_server().await;
+        let urls = [
+            "/missing.json",
+            "/stale.json",
+            "/bad-schema.json",
+            "/bad-hash.json",
+            "/valid.json",
+            "/later.json",
+        ]
+        .map(|path| base.join(path).unwrap());
+        let client = fetch_client();
+        let (_, catalog) = fetch_first_catalog(&client, &urls, "2099-01-01", None, FETCH_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(catalog.verified_at, "2099-02-01");
+        assert!(matches!(
+            fetch_first_catalog(&client, &urls[..4], "2099-01-01", None, FETCH_TIMEOUT).await,
+            Err("hash_mismatch")
+        ));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn catalog_fetch_bounds_the_entire_refresh() {
+        let (base, server) = multi_source_server().await;
+        let urls = [
+            base.join("/slow.json").unwrap(),
+            base.join("/valid.json").unwrap(),
+        ];
+        let client = fetch_client();
+        assert!(matches!(
+            fetch_first_catalog(
+                &client,
+                &urls,
+                "2099-01-01",
+                None,
+                Duration::from_millis(50)
+            )
+            .await,
+            Err("fetch_failed")
+        ));
+        server.abort();
     }
 }
