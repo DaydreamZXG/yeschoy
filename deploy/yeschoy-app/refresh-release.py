@@ -172,6 +172,7 @@ def prefer_gitee_installers(version, installers, cache_path):
                 print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
                 continue
             print(f"refresh-release: Gitee {filename}: {reason}; keeping verified mirror", file=sys.stderr)
+        installer["githubUrl"] = installer["url"]
         installer["url"] = mirror
         verified[platform] = record
     if verified != previous:
@@ -212,6 +213,12 @@ def latest_release(cache_path=VERIFIED_CACHE):
     }
 
 
+def validate_download_url(url, platform):
+    if not SAFE_DOWNLOAD_URL_RE.fullmatch(url) or ".." in url:
+        raise ValueError(f"unsafe installer url for {platform}")
+    return url
+
+
 def snippet(release):
     version = str(release.get("version") or "")
     if not VERSION_RE.fullmatch(version):
@@ -220,10 +227,24 @@ def snippet(release):
     for platform, item in release["installers"].items():
         if platform not in INSTALLER:
             raise ValueError(f"unexpected platform: {platform}")
-        url = str(item.get("url") or "")
-        if not SAFE_DOWNLOAD_URL_RE.fullmatch(url) or ".." in url:
-            raise ValueError(f"unsafe installer url for {platform}")
-        lines.append(f"location = /dl/{platform} {{ return 302 {url}; }}")
+        url = validate_download_url(str(item.get("url") or ""), platform)
+        github_raw = item.get("githubUrl")
+        github_url = validate_download_url(str(github_raw), platform) if github_raw else None
+        if github_url and github_url != url:
+            lines.append(
+                f"location = /dl/{platform} {{ "
+                f"add_header Cache-Control \"no-store\" always; "
+                f"if ($yeschoy_cn) {{ add_header Cache-Control \"no-store\" always; add_header X-Download-Source \"gitee\" always; return 302 {url}?t=$msec; }} "
+                f"add_header X-Download-Source \"github\" always; "
+                f"return 302 {github_url}?t=$msec; }}"
+            )
+        else:
+            lines.append(
+                f"location = /dl/{platform} {{ "
+                f"add_header Cache-Control \"no-store\" always; "
+                f"add_header X-Download-Source \"github\" always; "
+                f"return 302 {url}?t=$msec; }}"
+            )
     return "\n".join(lines) + "\n"
 
 

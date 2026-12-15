@@ -1,1 +1,2 @@
 */10 * * * * root /opt/yeschoy-app/refresh-release.py
+15 4 * * 0 root /opt/yeschoy-app/update-cn-cidrs.py

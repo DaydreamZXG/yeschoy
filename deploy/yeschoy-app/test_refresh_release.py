@@ -53,8 +53,12 @@ class DownloadRoutingTest(unittest.TestCase):
             "attachment_sha256": Mock(return_value="a" * 64),
         }):
             result = latest_release(self.cache)["installers"]
-        self.assertEqual(result["windows"], {"url": mirror, "sha256": "a" * 64})
+        self.assertEqual(
+            result["windows"],
+            {"url": mirror, "githubUrl": f"{GITHUB}/download/v1.2.3/{WINDOWS}", "sha256": "a" * 64},
+        )
         self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
+        self.assertNotIn("githubUrl", result["mac"])
 
     def test_wrong_size_or_unavailable_asset_keeps_github(self):
         windows = f"{GITEE}/download/v1.2.3/{WINDOWS}"
@@ -290,7 +294,37 @@ class DownloadRoutingTest(unittest.TestCase):
             {"url": f"{GITHUB}/download/v1.2.3/{MAC}", "sha256": "b" * 64},
         )
         rendered = snippet(result)
-        self.assertIn(f"location = /dl/mac {{ return 302 {GITHUB}/download/v1.2.3/{MAC}; }}", rendered)
+        self.assertIn(
+            f'location = /dl/mac {{ add_header Cache-Control "no-store" always; '
+            f'add_header X-Download-Source "github" always; '
+            f'return 302 {GITHUB}/download/v1.2.3/{MAC}?t=$msec; }}',
+            rendered,
+        )
+
+    def test_snippet_routes_cn_to_gitee_and_overseas_to_github(self):
+        rendered = snippet({
+            "version": "1.2.3",
+            "installers": {
+                "windows": {
+                    "url": f"{GITEE}/download/v1.2.3/{WINDOWS}",
+                    "githubUrl": f"{GITHUB}/download/v1.2.3/{WINDOWS}",
+                    "sha256": "a" * 64,
+                },
+            },
+        })
+        self.assertIn("if ($yeschoy_cn)", rendered)
+        self.assertIn(f"return 302 {GITEE}/download/v1.2.3/{WINDOWS}?t=$msec;", rendered)
+        self.assertIn(f"return 302 {GITHUB}/download/v1.2.3/{WINDOWS}?t=$msec;", rendered)
+
+    def test_update_cn_cidrs_validates_networks_and_rejects_injection(self):
+        updater = runpy.run_path(str(Path(__file__).with_name("update-cn-cidrs.py")))
+        parse_cidrs = updater["parse_cidrs"]
+        self.assertEqual(parse_cidrs("# comment\n1.0.1.0/24\n\n223.5.5.0/24\n", version=4), ["1.0.1.0/24", "223.5.5.0/24"])
+        self.assertEqual(parse_cidrs("2400:3200::/32\n", version=6), ["2400:3200::/32"])
+        with self.assertRaises(ValueError):
+            parse_cidrs("1.0.1.0/24; } location /evil { return 200; }", version=4)
+        with self.assertRaises(ValueError):
+            parse_cidrs("2400:3200::/32\n", version=4)
 
     def test_snippet_rejects_unsafe_urls_and_platforms(self):
         for bad_release in (
@@ -316,6 +350,15 @@ class DownloadRoutingTest(unittest.TestCase):
                 "version": "1.2.3",
                 "installers": {
                     "bad; }": {"url": f"{GITHUB}/download/v1.2.3/{WINDOWS}"}
+                },
+            },
+            {
+                "version": "1.2.3",
+                "installers": {
+                    "windows": {
+                        "url": f"{GITEE}/download/v1.2.3/{WINDOWS}",
+                        "githubUrl": "https://evil.example/a.exe",
+                    }
                 },
             },
         ):
