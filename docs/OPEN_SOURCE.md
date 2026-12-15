@@ -32,7 +32,7 @@
 ## 发布模型目录
 
 - `contracts/model-catalog.json` 合入 `main` 后会触发 **Publish YesChoy model catalog**。工作流验证目录并将 JSON 和 SHA-256 一起提交到专用 `model-catalog` 分支；变更内容时必须提高 `verifiedAt`。也可在 `main` 上手动运行，内容不变时复用已发布提交。
-- [GitHub Raw 正式源](https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json)与 [Gitee Raw 国内镜像](https://gitee.com/zeng-xiangguo/yeschoy/raw/model-catalog/model-catalog.json)均在原地址加 `.sha256` 读取校验文件。镜像使用 `yeschoy-release` 下的 `GITEE_TOKEN`，只更新 Gitee 的 `model-catalog` 分支；失败会告警，可手动重跑，不影响 GitHub 发布。
+- [GitHub Raw 正式源](https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json)与 [Gitee Raw 国内镜像](https://gitee.com/kevincatcat/yeschoy/raw/model-catalog/model-catalog.json)均在原地址加 `.sha256` 读取校验文件。镜像使用 `yeschoy-release` 下的 `GITEE_TOKEN`，只更新 Gitee 的 `model-catalog` 分支；失败会告警，可手动重跑，不影响 GitHub 发布。
 - 旧客户端仍访问 ergou；过渡期在下载服务器按上面的手动步骤同步同一版目录。该工作流不改安装包或应用内更新源。
 
 ## 站点接入
