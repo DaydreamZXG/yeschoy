@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import brandLogo from "../assets/brand/yecai-logo.png";
 import type { ActivationToolId } from "../domain/configuration/activation";
 import { modelDisplayName } from "../domain/model-profiles/profile";
+import { useLocalization } from "../domain/localization/useLocalization";
 import type { FxHandle } from "./Fx";
 import {
   ROSTER,
@@ -112,7 +113,8 @@ export function Stage({
   onNews,
   onSettings,
 }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const l10n = useLocalization();
   const { cond, current, cast } = state;
   const who = ROSTER[current];
   const name = t(`roster.${current}.name`);
@@ -617,6 +619,12 @@ export function Stage({
               )}
             </footer>
           </section>
+          <StartupL10nBanner
+            apps={apps}
+            cond={cond}
+            isChinese={i18n.language.startsWith("zh")}
+            l10n={l10n}
+          />
           <div className="apps in" style={{ ["--d" as string]: "620ms" }}>
             {apps.map((app) => (
               <button
@@ -668,6 +676,117 @@ function Says({ text }: { text: string }) {
     <p aria-live="polite" data-testid="kaifan-says">
       {typed}
     </p>
+  );
+}
+
+function StartupL10nBanner({
+  apps,
+  cond,
+  isChinese,
+  l10n,
+}: {
+  apps: StageApp[];
+  cond: StageState["cond"];
+  isChinese: boolean;
+  l10n: ReturnType<typeof useLocalization>;
+}) {
+  const { t } = useTranslation();
+  const showBanner =
+    isChinese &&
+    cond !== "checking" &&
+    !l10n.promptDismissed &&
+    (l10n.unlocalizedTools.length > 0 || l10n.busy);
+  if (!showBanner) return null;
+
+  const proj = l10n.projection;
+  const percent =
+    l10n.busy && proj && proj.phase === "downloading" && proj.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round((proj.downloadedBytes / proj.totalBytes) * 100),
+        )
+      : null;
+  const sourceLabel = t(`screens.l10n.source.${proj?.source ?? "none"}`);
+  const names = l10n.unlocalizedTools
+    .map(
+      (item) => apps.find((a) => a.id === item.toolId)?.fullName ?? item.toolId,
+    )
+    .join(t("screens.listSeparator"));
+  const failed = proj?.phase === "failed" && !!l10n.errorCode;
+  const subtitle =
+    l10n.busy && proj
+      ? proj.phase === "downloading" && percent !== null
+        ? t("screens.l10n.phase.downloadingPercent", {
+            source: sourceLabel,
+            percent,
+          })
+        : t(`screens.l10n.phase.${proj.phase}`, { source: sourceLabel })
+      : failed && l10n.errorCode
+        ? t(`screens.l10n.fail.${l10n.errorCode}`, {
+            defaultValue: t("screens.l10n.fail.generic"),
+          })
+        : t("screens.l10n.bannerNote");
+
+  return (
+    <div
+      className="l10n-banner glass in"
+      role="region"
+      aria-label={t("screens.l10n.settingsTitle")}
+      data-testid="kaifan-l10n-banner"
+      style={{ ["--d" as string]: "560ms" }}
+    >
+      <div className="l10n-banner-text">
+        <div className="l10n-banner-head">
+          <strong>{t("screens.l10n.bannerTitle", { apps: names })}</strong>
+          <span className="l10n-badge">{t("screens.l10n.badge")}</span>
+        </div>
+        <p>{subtitle}</p>
+        {l10n.busy && percent !== null && (
+          <div className="l10n-progress" aria-hidden="true">
+            <div
+              className="l10n-progress-fill"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+        )}
+      </div>
+      <div className="l10n-banner-actions">
+        {l10n.busy ? (
+          proj?.canCancel ? (
+            <button
+              type="button"
+              className="sb"
+              onClick={() => void l10n.cancel()}
+            >
+              {t("screens.l10n.cancel")}
+            </button>
+          ) : null
+        ) : (
+          <>
+            <button
+              type="button"
+              className="l10n-apply-btn"
+              data-testid="kaifan-l10n-banner-apply"
+              onClick={() =>
+                void l10n.applyAll(l10n.unlocalizedTools.map((i) => i.toolId))
+              }
+            >
+              {t(failed ? "screens.l10n.retry" : "screens.l10n.bannerAction")}
+            </button>
+            <button
+              type="button"
+              className="l10n-dismiss"
+              data-testid="kaifan-l10n-banner-dismiss"
+              aria-label={t("screens.l10n.bannerDismiss")}
+              title={t("screens.l10n.bannerDismiss")}
+              onClick={l10n.dismissPrompt}
+            >
+              ×
+            </button>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 

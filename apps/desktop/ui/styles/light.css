@@ -600,3 +600,22 @@
 [data-theme="light"] .fb-pop p.bad {
   color: var(--bad-ink);
 }
+/* ===== localization ===== */
+[data-theme="light"] .l10n-banner-head strong {
+  color: var(--ink);
+}
+[data-theme="light"] .l10n-badge {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--acc) 18%, #fff);
+  border-color: color-mix(in srgb, var(--acc) 45%, transparent);
+}
+[data-theme="light"] .l10n-dismiss:hover {
+  color: var(--ink);
+  background: rgba(20, 32, 74, 0.08);
+}
+[data-theme="light"] .l10n-progress {
+  background: rgba(20, 32, 74, 0.12);
+}
+[data-theme="light"] .l10n-error {
+  color: var(--bad-ink);
+}

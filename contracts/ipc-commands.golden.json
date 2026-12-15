@@ -34,6 +34,7 @@
     { "name": "discovery_tools_scan", "status": "exempted", "purpose": "冻结契约 tool-discovery-scan@v1 的查询入口。", "reason": "界面改用 activation_targets_scan。tool_discovery 模块仍被接入和手动位置使用，闲置的只是这条命令入口；删它会连带删 tool_discovery_core 的分类代码和版本探测（含 Windows 专用的 version_command），与上一条同样要等能验证 Windows 的 CI。" },
     { "name": "feedback_open", "status": "active", "purpose": "在浏览器里打开反馈页。" },
     { "name": "install_manage", "status": "active", "purpose": "查询、下载并安装 AI 应用。" },
+    { "name": "localization_manage", "status": "active", "purpose": "检测、从远端拉取并应用或还原 Claude Desktop 与 Codex Desktop 的中文语言包。" },
     { "name": "location_clear", "status": "active", "purpose": "撤销手动指定的安装位置，回到自动检测。" },
     { "name": "location_pick", "status": "active", "purpose": "用原生文件选择器手动指定安装位置。" },
     { "name": "provider_key_page_open", "status": "active", "purpose": "打开一家云厂商的取密钥网页；网址只从内置表取。" },

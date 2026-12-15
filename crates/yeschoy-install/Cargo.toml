@@ -21,12 +21,14 @@ base64.workspace = true
 caseless.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
+log.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 tokio.workspace = true
+toml_edit.workspace = true
 unicode-normalization.workspace = true
 zip.workspace = true
 

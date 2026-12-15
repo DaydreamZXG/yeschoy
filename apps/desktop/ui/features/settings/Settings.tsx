@@ -20,6 +20,7 @@ import { useDesktopUpdate } from "../../domain/update/UpdateProvider";
 import type { CheckReport } from "../../domain/diagnostics/checkup";
 import { Drawer } from "../../shared/Drawer";
 import { FaultNote } from "../../shared/FaultNote";
+import { SettingsL10nSection } from "./SettingsL10nSection";
 import {
   reportFault,
   type ReportedFault,
@@ -559,6 +560,8 @@ export function Settings({
           </span>
         </div>
       </section>
+
+      <SettingsL10nSection appName={appName} />
 
       {joined.length > 0 && (
         <section>

@@ -873,3 +873,20 @@
 .bar footer .mdl:hover {
   color: #fff;
 }
+/* 接入页内的桌面应用按需汉化行 */
+.l10n-inline {
+  display: grid;
+  gap: 6px;
+}
+.l10n-inline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.l10n-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

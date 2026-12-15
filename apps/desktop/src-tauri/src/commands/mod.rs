@@ -14,6 +14,7 @@ mod diagnostics;
 mod discovery;
 mod feedback;
 mod install;
+mod localization;
 mod location;
 mod provider;
 mod station;
@@ -53,6 +54,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         discovery::discovery_tools_scan,
         feedback::feedback_open,
         install::install_manage,
+        localization::localization_manage,
         location::location_clear,
         location::location_pick,
         provider::provider_key_page_open,

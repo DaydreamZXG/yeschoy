@@ -79,7 +79,7 @@ struct Candidate {
 pub struct DesktopActivationCandidate {
     pub path: PathBuf,
     pub(crate) location_hint: &'static str,
-    pub(crate) version: String,
+    pub version: String,
 }
 
 pub(crate) fn activation_candidates_for(spec: &DesktopSpec) -> Vec<DesktopActivationCandidate> {

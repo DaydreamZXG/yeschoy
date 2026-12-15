@@ -20,6 +20,7 @@ import {
   ConnectionProvider,
   useToolConnections,
 } from "../domain/configuration/connections";
+import { LocalizationProvider } from "../domain/localization/useLocalization";
 import {
   isAccountLineId,
   isStationKeyLineId,
@@ -595,189 +596,191 @@ export function App() {
 
   return (
     <ConnectionProvider value={connections}>
-      <div
-        className="stage"
-        ref={stage}
-        data-phase={phase}
-        data-cond={state.cond}
-        data-card={card || panel ? "" : undefined}
-        data-frame={frame}
-        data-testid="kaifan"
-        style={{ ["--acc" as string]: ROSTER[state.current].color }}
-      >
-        <Stage
-          state={state}
-          station={station}
-          apps={apps}
-          quiet={covered}
-          drawer={drawer}
-          line={line}
-          updateReady={updateReady}
-          retrying={retrying}
-          fx={() => fx.current}
-          model={model}
-          onPick={pick}
-          onCard={() => {
-            sound.whoosh();
-            show({ type: "card", open: true });
-          }}
-          onConnect={() => openConnect(false)}
-          onQuickConnect={() => openConnect(true)}
-          onRetry={() => void retry()}
-          onRecharge={() => void recharge()}
-          onSetup={setup}
-          unread={notices.unread.size}
-          panel={panel}
-          onHome={home}
-          onLedger={() => {
-            sound.whoosh();
-            show({ type: "panel", panel: "ledger" });
-            // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
-            if (!signedIn) return;
-            const run = ++ledgerRead.current;
-            setLedgerReading(true);
-            void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
-              .catch(() => undefined)
-              .finally(() => {
-                if (ledgerRead.current === run) setLedgerReading(false);
-              });
-          }}
-          onNews={() => {
-            sound.whoosh();
-            show({ type: "panel", panel: "news" });
-          }}
-          onSettings={() => {
-            sound.whoosh();
-            show({ type: "panel", panel: "settings" });
-          }}
-        />
-        <Connect
-          open={connectOpen}
-          dismissible
-          quickStart={connectQuick}
-          linkEvent={linkEvent}
-          onNotice={notice}
-          onLineChange={applyLine}
-          onConnected={onConnected}
-          onClose={closeConnect}
-        />
-        <Join
-          open={!!join}
-          lineId={lineId}
-          models={projection?.models ?? []}
-          current={state.current}
-          connections={connections.connections}
-          picks={picks}
-          preset={presetOfLine(lineId, presets)}
-          initialApp={join?.app}
-          onClose={() => show({ type: "joinClosed" })}
-          onJoined={onJoined}
-          onReconnect={() => openConnect(false)}
-          onUndo={connections.restore}
-          onOpen={connections.open}
-          onSettled={() => void connections.refresh()}
-        />
-        <Card
-          open={card}
-          who={state.current}
-          ids={mine}
-          models={usable}
-          picks={picks}
-          fx={projection?.comparisonFx}
-          connections={hereConnections}
-          onModel={(modelId) =>
-            change({
-              ...picks,
-              model: { ...picks.model, [state.current]: modelId },
-            })
-          }
-          onPlan={(modelId, planId) =>
-            change({ ...picks, plan: { ...picks.plan, [modelId]: planId } })
-          }
-          onJoin={setup}
-          onClose={() => show({ type: "card", open: false })}
-        />
-        <Ledger
-          open={panel === "ledger"}
-          who={state.current}
-          reach={reach}
-          reading={ledgerReading}
-          money={signedIn ? projection?.money : undefined}
-          log={signedIn ? projection?.usageLog : undefined}
-          appName={appName}
-          onRecharge={() => void recharge()}
-          onConnect={() => openConnect(false)}
-          onClose={home}
-        />
-        <News
-          open={panel === "news"}
-          who={state.current}
-          reach={reach}
-          notices={notices}
-          onConnect={() => openConnect(false)}
-          onClose={home}
-        />
-        <Settings
-          open={panel === "settings"}
-          who={state.current}
-          reach={reach}
-          host={stationLabel(lineId, presets, t)}
-          viaKey={isStationKeyLineId(lineId)}
-          connections={connections.connections}
-          restoring={connections.restoring}
-          appName={appName}
-          checkup={{
-            running: checking,
-            report,
-            run: () => void runCheckup(),
-          }}
-          onConnect={() => openConnect(false)}
-          onLogout={async () => {
-            const done = (await session.logout())?.status === "signed_out";
-            if (done) {
-              // 体检说的「登录有效」是退出前的事了；还在跑的那一轮也作废。
-              checkRun.current++;
-              setChecking(false);
-              setProbed(null);
-            }
-            return done;
-          }}
-          onRestore={(toolId) => connections.restore(toolId)}
-          onRepair={setup}
-          onJoin={() => setup()}
-          onDiagnose={() =>
-            collectDiagnostics({
-              lineId,
-              preset: presetOfLine(lineId, presets),
-              language: i18n.language,
-              update: update.projection,
-              account: projection ?? null,
-              connections: connections.connections,
-              connectionsFailed: !!connections.error,
-            })
-          }
-          onClose={home}
-        />
-        <Reveal
-          joined={joined}
-          opening={connections.opening === joined?.toolId}
-          openFailed={openFailed}
-          onOpen={() => void openJoined()}
-          onHome={() => show({ type: "revealLeft" })}
-        />
-        <TrustAsk origin={link.trustOrigin} onAnswer={answerTrust} />
-        {phase === "boot" ? (
-          <Boot
-            station={stationLabel(lineId, presets, t)}
-            castCount={castCount}
-            onDone={() => setPhase("home")}
+      <LocalizationProvider enabled={phase === "home"}>
+        <div
+          className="stage"
+          ref={stage}
+          data-phase={phase}
+          data-cond={state.cond}
+          data-card={card || panel ? "" : undefined}
+          data-frame={frame}
+          data-testid="kaifan"
+          style={{ ["--acc" as string]: ROSTER[state.current].color }}
+        >
+          <Stage
+            state={state}
+            station={station}
+            apps={apps}
+            quiet={covered}
+            drawer={drawer}
+            line={line}
+            updateReady={updateReady}
+            retrying={retrying}
+            fx={() => fx.current}
+            model={model}
+            onPick={pick}
+            onCard={() => {
+              sound.whoosh();
+              show({ type: "card", open: true });
+            }}
+            onConnect={() => openConnect(false)}
+            onQuickConnect={() => openConnect(true)}
+            onRetry={() => void retry()}
+            onRecharge={() => void recharge()}
+            onSetup={setup}
+            unread={notices.unread.size}
+            panel={panel}
+            onHome={home}
+            onLedger={() => {
+              sound.whoosh();
+              show({ type: "panel", panel: "ledger" });
+              // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
+              if (!signedIn) return;
+              const run = ++ledgerRead.current;
+              setLedgerReading(true);
+              void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
+                .catch(() => undefined)
+                .finally(() => {
+                  if (ledgerRead.current === run) setLedgerReading(false);
+                });
+            }}
+            onNews={() => {
+              sound.whoosh();
+              show({ type: "panel", panel: "news" });
+            }}
+            onSettings={() => {
+              sound.whoosh();
+              show({ type: "panel", panel: "settings" });
+            }}
           />
-        ) : null}
-        {flash > 0 && <div className="flash go2" key={flash} />}
-        <Fx ref={fx} stage={() => stage.current} />
-        <ShutdownHost />
-        <WindowBar frame={frame} />
-      </div>
+          <Connect
+            open={connectOpen}
+            dismissible
+            quickStart={connectQuick}
+            linkEvent={linkEvent}
+            onNotice={notice}
+            onLineChange={applyLine}
+            onConnected={onConnected}
+            onClose={closeConnect}
+          />
+          <Join
+            open={!!join}
+            lineId={lineId}
+            models={projection?.models ?? []}
+            current={state.current}
+            connections={connections.connections}
+            picks={picks}
+            preset={presetOfLine(lineId, presets)}
+            initialApp={join?.app}
+            onClose={() => show({ type: "joinClosed" })}
+            onJoined={onJoined}
+            onReconnect={() => openConnect(false)}
+            onUndo={connections.restore}
+            onOpen={connections.open}
+            onSettled={() => void connections.refresh()}
+          />
+          <Card
+            open={card}
+            who={state.current}
+            ids={mine}
+            models={usable}
+            picks={picks}
+            fx={projection?.comparisonFx}
+            connections={hereConnections}
+            onModel={(modelId) =>
+              change({
+                ...picks,
+                model: { ...picks.model, [state.current]: modelId },
+              })
+            }
+            onPlan={(modelId, planId) =>
+              change({ ...picks, plan: { ...picks.plan, [modelId]: planId } })
+            }
+            onJoin={setup}
+            onClose={() => show({ type: "card", open: false })}
+          />
+          <Ledger
+            open={panel === "ledger"}
+            who={state.current}
+            reach={reach}
+            reading={ledgerReading}
+            money={signedIn ? projection?.money : undefined}
+            log={signedIn ? projection?.usageLog : undefined}
+            appName={appName}
+            onRecharge={() => void recharge()}
+            onConnect={() => openConnect(false)}
+            onClose={home}
+          />
+          <News
+            open={panel === "news"}
+            who={state.current}
+            reach={reach}
+            notices={notices}
+            onConnect={() => openConnect(false)}
+            onClose={home}
+          />
+          <Settings
+            open={panel === "settings"}
+            who={state.current}
+            reach={reach}
+            host={stationLabel(lineId, presets, t)}
+            viaKey={isStationKeyLineId(lineId)}
+            connections={connections.connections}
+            restoring={connections.restoring}
+            appName={appName}
+            checkup={{
+              running: checking,
+              report,
+              run: () => void runCheckup(),
+            }}
+            onConnect={() => openConnect(false)}
+            onLogout={async () => {
+              const done = (await session.logout())?.status === "signed_out";
+              if (done) {
+                // 体检说的「登录有效」是退出前的事了；还在跑的那一轮也作废。
+                checkRun.current++;
+                setChecking(false);
+                setProbed(null);
+              }
+              return done;
+            }}
+            onRestore={(toolId) => connections.restore(toolId)}
+            onRepair={setup}
+            onJoin={() => setup()}
+            onDiagnose={() =>
+              collectDiagnostics({
+                lineId,
+                preset: presetOfLine(lineId, presets),
+                language: i18n.language,
+                update: update.projection,
+                account: projection ?? null,
+                connections: connections.connections,
+                connectionsFailed: !!connections.error,
+              })
+            }
+            onClose={home}
+          />
+          <Reveal
+            joined={joined}
+            opening={connections.opening === joined?.toolId}
+            openFailed={openFailed}
+            onOpen={() => void openJoined()}
+            onHome={() => show({ type: "revealLeft" })}
+          />
+          <TrustAsk origin={link.trustOrigin} onAnswer={answerTrust} />
+          {phase === "boot" ? (
+            <Boot
+              station={stationLabel(lineId, presets, t)}
+              castCount={castCount}
+              onDone={() => setPhase("home")}
+            />
+          ) : null}
+          {flash > 0 && <div className="flash go2" key={flash} />}
+          <Fx ref={fx} stage={() => stage.current} />
+          <ShutdownHost />
+          <WindowBar frame={frame} />
+        </div>
+      </LocalizationProvider>
     </ConnectionProvider>
   );
 }

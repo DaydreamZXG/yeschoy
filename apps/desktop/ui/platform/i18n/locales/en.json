@@ -920,6 +920,60 @@
         }
       },
       "quitAction": "Quit"
+    },
+    "l10n": {
+      "badge": "Gitee Mirror · Fast CN",
+      "bannerTitle": "{{apps}} can be localized to Chinese",
+      "bannerNote": "Language packs download on demand from Gitee without bloating the client, and can be restored anytime.",
+      "bannerAction": "One-Click Localize",
+      "bannerDismiss": "Dismiss",
+      "inlinePrompt": "Download the Chinese pack for {{app}} on demand (Gitee mirror), reversible anytime.",
+      "inlineReapply": "{{app}} updated and overwrote the previous patch. Reapply in one click.",
+      "inlineDoneFull": "{{app}} localized ({{version}})",
+      "inlineDoneLocale": "{{app}} Chinese locale active ({{version}})",
+      "apply": "Localize to Chinese",
+      "reapply": "Reapply",
+      "updatePack": "Update pack ({{version}})",
+      "restore": "Restore English",
+      "cancel": "Cancel",
+      "retry": "Retry",
+      "check": "Check packs",
+      "checking": "Checking…",
+      "settingsTitle": "Desktop App Localization",
+      "settingsNote": "Downloads Chinese packs on demand for installed Claude Desktop and Codex apps (Gitee mirror first with GitHub fallback). Zero bundled dictionaries, one-click restore.",
+      "state": {
+        "not_installed": "Not installed",
+        "unsupported": "Not supported on this OS",
+        "not_localized": "Not localized",
+        "localized_full": "Localized (Full · {{version}})",
+        "localized_locale_only": "Localized (Safe locale mode · {{version}})",
+        "needs_reapply": "App updated — reapply recommended"
+      },
+      "phase": {
+        "checking": "Fetching pack manifest…",
+        "downloading": "Downloading pack from {{source}}…",
+        "downloadingPercent": "Downloading pack from {{source}} ({{percent}}%)…",
+        "verifying": "Verifying pack SHA-256…",
+        "patching": "Backing up originals and applying patch…",
+        "restoring": "Restoring original files and config…"
+      },
+      "source": {
+        "gitee": "Gitee mirror",
+        "github": "GitHub",
+        "cache": "local cache",
+        "none": "remote"
+      },
+      "fail": {
+        "network_unavailable": "Could not reach Gitee or GitHub right now. Try again later.",
+        "source_unavailable": "Language pack release is not published yet. Try again later.",
+        "pack_not_found": "No Chinese pack found for this app in the manifest.",
+        "sha256_mismatch": "Downloaded pack failed SHA-256 verification and was discarded. Try again.",
+        "permission_denied": "No write permission to the app bundle. Check folder permissions and try again.",
+        "unsupported_app_layout": "This desktop app version has an unsupported bundle layout.",
+        "codesign_failed": "macOS ad-hoc re-signing failed. Your original backup is intact and can be restored.",
+        "backup_missing": "Original backup is missing. Reinstalling the official app will restore it.",
+        "generic": "Localization did not finish. Try again later."
+      }
     }
   }
 }
