@@ -516,8 +516,13 @@ describe("接入：选应用、选人、点一下", () => {
   it("挑方案时每个方案后面写着省多少", async () => {
     setup({
       initialApp: "codex_desktop",
+      current: "gpt",
       models: [
-        rated("claude-sonnet-4-5-20250929", [
+        rated("gpt-6.3-astra", [
+          ["default", 1],
+          ["gpt企业级号池", 0.3],
+        ]),
+        rated("deepseek-v4", [
           ["default", 1],
           ["promo", 0.35],
         ]),
@@ -526,10 +531,19 @@ describe("接入：选应用、选人、点一下", () => {
     await ready();
     const select = screen.getByTestId("kaifan-join-plan-select");
     expect(
-      within(select).getByRole("option", { name: "promo · 省 65%" }),
+      within(select).getByRole("option", { name: "gpt企业级号池 · 省 96%" }),
     ).toBeTruthy();
     expect(
-      within(select).getByRole("option", { name: /· 原价$/ }),
+      within(select).getByRole("option", { name: /· 省 85%$/ }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /小鲸/ }));
+    const domestic = screen.getByTestId("kaifan-join-plan-select");
+    expect(
+      within(domestic).getByRole("option", { name: "promo · 省 65%" }),
+    ).toBeTruthy();
+    expect(
+      within(domestic).getByRole("option", { name: /· 原价$/ }),
     ).toBeTruthy();
   });
 
@@ -541,7 +555,7 @@ describe("接入：选应用、选人、点一下", () => {
     await ready();
     expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
     expect(screen.getByTestId("kaifan-join-saving")).toHaveTextContent(
-      "promo · 省 65%",
+      "promo · 省 95%",
     );
   });
 
@@ -2348,5 +2362,19 @@ describe("接入 Cursor++", () => {
     setup({ initialApp: "cursorpp" });
     await screen.findByTestId("kaifan-join-cursorpp-consent");
     expect(screen.queryByTestId("kaifan-join-cursorpp-guide")).toBeNull();
+  });
+
+  it("所有同学都不可选时提示用户授权登录，点按钮直达授权连接", async () => {
+    found([target("claude_desktop")]);
+    const { onReconnect } = setup({ models: [] });
+    const prompt = await screen.findByTestId("kaifan-join-auth-prompt");
+    expect(prompt).toHaveTextContent("请先授权登录");
+    expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+      "请先授权登录",
+    );
+    fireEvent.click(within(prompt).getByRole("button", { name: /去授权登录/ }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("kaifan-join-auth-go"));
+    expect(onReconnect).toHaveBeenCalledTimes(2);
   });
 });

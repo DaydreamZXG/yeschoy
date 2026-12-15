@@ -55,20 +55,22 @@ describe("billing display follows the selected NewAPI group", () => {
   it.each(["1", "7", ""])(
     "uses 6.75 official FX and 1:1 site pricing, independent of %s",
     (fx) => {
-      const model = fixture();
-      model.id = "gpt-6-astra";
-      model.billing!.expression =
-        'len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1) : tier("long_context", p * 20 + c * 75 + cr * 2)';
-      const estimate = hundredMillionTokenEstimate(
-        model,
-        { id: "special", ratio: 0.4, description: "" },
-        fx,
-      )!;
-      expect(estimate.official.minimum).toBeCloseTo(772.84293411);
-      expect(estimate.official.maximum).toBeCloseTo(1517.29796933);
-      expect(estimate.yeschoy.minimum).toBeCloseTo(45.7980998);
-      expect(estimate.yeschoy.maximum).toBeCloseTo(89.91395374);
-      expect(estimate.savingPercent).toBeCloseTo(94.074074);
+      for (const id of ["gpt-6-astra", "grok-4.6"]) {
+        const model = fixture();
+        model.id = id;
+        model.billing!.expression =
+          'len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1) : tier("long_context", p * 20 + c * 75 + cr * 2)';
+        const estimate = hundredMillionTokenEstimate(
+          model,
+          { id: "special", ratio: 0.4, description: "" },
+          fx,
+        )!;
+        expect(estimate.official.minimum).toBeCloseTo(772.84293411);
+        expect(estimate.official.maximum).toBeCloseTo(1517.29796933);
+        expect(estimate.yeschoy.minimum).toBeCloseTo(45.7980998);
+        expect(estimate.yeschoy.maximum).toBeCloseTo(89.91395374);
+        expect(estimate.savingPercent).toBeCloseTo(94.074074);
+      }
     },
   );
 

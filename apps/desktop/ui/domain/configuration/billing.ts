@@ -1,4 +1,5 @@
 import type { AccountModel, BillingGroup } from "../account/session";
+import { characterOfModel, type RosterId } from "../roster/roster";
 
 type Node =
   | { kind: "number"; value: number }
@@ -278,13 +279,24 @@ export interface HundredMillionTokenEstimate {
   savingPercent: number | null;
 }
 
+export const FOREIGN_MODEL_USD_CNY_RATE = 6.75;
+
+const FOREIGN_MODEL_ROSTER_IDS: ReadonlySet<RosterId> = new Set([
+  "cla",
+  "gpt",
+  "gem",
+  "grk",
+]);
+
+export function isForeignModel(modelId: string): boolean {
+  return FOREIGN_MODEL_ROSTER_IDS.has(characterOfModel(modelId));
+}
+
 // Product's fixed comparison policy, not a live exchange-rate service.
 // Domestic models keep their existing CNY pricing basis.
 export function billingConversion(model: AccountModel, fx: string) {
-  const id = model.id.toLowerCase().split("/").at(-1) ?? "";
-  const foreign = /^(?:gpt-|chatgpt-|o[134](?:-|$)|claude-|gemini-)/.test(id);
-  return foreign
-    ? { reference: 6.75, site: 1 }
+  return isForeignModel(model.id)
+    ? { reference: FOREIGN_MODEL_USD_CNY_RATE, site: 1 }
     : { reference: Number(fx), site: Number(fx) };
 }
 

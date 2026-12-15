@@ -121,12 +121,16 @@ export function Card({
     planLabelOf(models, id) ??
     (id === DEFAULT_BILLING_GROUP ? t("configuration.defaultGroupLabel") : id);
   // 省多少按站点报的倍率算：倍率本身就是相对这个型号的基础价打的折。
-  const saving = (ratio: number | null | undefined) =>
-    savingLabel(t, savingOf(ratio));
+  const saving = (ratio: number | null | undefined, hasPlanPricing = false) =>
+    savingLabel(t, savingOf(ratio, modelId, hasPlanPricing));
 
-  const now = saving(plan?.ratio);
+  const now = saving(plan?.ratio, !!plan?.pricing);
   const best = (id: string) =>
-    bestSavingLabel(t, models.find((item) => item.id === id)?.billing?.groups);
+    bestSavingLabel(
+      t,
+      models.find((item) => item.id === id)?.billing?.groups,
+      id,
+    );
   const says =
     who === "new"
       ? t("screens.card.say.new")
@@ -237,7 +241,10 @@ export function Card({
                 <b>{planName(item.id)}</b>
                 {item.subscription && <i>{t("screens.card.subscription")}</i>}
                 {item.appOnly && <i>{t("screens.card.appOnly")}</i>}
-                <small>{saving(item.ratio) || t("screens.card.noRatio")}</small>
+                <small>
+                  {saving(item.ratio, !!item.pricing) ||
+                    t("screens.card.noRatio")}
+                </small>
               </button>
             ))}
           </div>

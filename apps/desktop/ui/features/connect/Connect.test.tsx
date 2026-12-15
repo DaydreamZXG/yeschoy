@@ -125,9 +125,12 @@ function setup(linkEvent: Parameters<typeof Connect>[0]["linkEvent"] = null) {
 }
 const step = () => screen.getByTestId("kaifan-connect").dataset.step;
 const says = () => screen.getByTestId("kaifan-connect-says").textContent;
-const typeUrl = async (value: string) => {
-  fireEvent.change(screen.getByLabelText("站点网址"), { target: { value } });
-  fireEvent.click(screen.getByRole("button", { name: /下一步/ }));
+const clickYeschoy = () =>
+  fireEvent.click(screen.getByTestId("kaifan-connect-yeschoy"));
+const openYeschoyKey = async () => {
+  openPage.mockResolvedValueOnce({ ok: false, reason: "browser_open_failed" });
+  clickYeschoy();
+  await waitFor(() => expect(step()).toBe("key"));
 };
 const typeKey = (value: string) => {
   fireEvent.change(screen.getByLabelText("密钥"), { target: { value } });
@@ -139,66 +142,31 @@ describe("连接站点", () => {
     look.mockReset();
     connect.mockReset();
     openPage.mockReset();
-    // 默认读不到厂商表：填网址那条路要照旧能用。
+    // 默认读不到厂商表：野菜 API 一键授权照旧能用。
     ipc.mockReset();
     ipc.mockRejectedValue(new Error("unavailable"));
     resetProviderPresetsForTest();
   });
 
-  it("网址空着或看不懂：说清楚，不去探测", async () => {
+  it("不展示其他站点网址输入框", () => {
     setup();
-    await typeUrl("");
-    expect(says()).toContain("网址还是空的");
-    await typeUrl("http://example.com");
-    expect(says()).toContain("没认出来");
-    expect(look).not.toHaveBeenCalled();
-    expect(step()).toBe("url");
+    expect(screen.queryByLabelText("站点网址")).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^其他站点/ })).toBeNull();
   });
 
-  it("带路径贴进来也行；站点不支持一键登录就直接换到密钥，不让用户选", async () => {
-    look.mockResolvedValue(station());
-    setup();
-    await typeUrl("my.example.com/console/token");
-    await waitFor(() => expect(step()).toBe("key"));
-    expect(look).toHaveBeenCalledWith("https://my.example.com");
-    expect(says()).toContain("不支持一键登录");
-    expect(openPage).not.toHaveBeenCalled();
-  });
-
-  it("连不上：回到填网址，说人话", async () => {
-    look.mockResolvedValue({ ok: false, reason: "unreachable" });
-    setup();
-    await typeUrl("down.example.com");
-    await waitFor(() => expect(says()).toContain("敲了两次门都没回应"));
-    expect(step()).toBe("url");
-    // 话下面给错误码，记进日志时只说是哪一种站，不带网址。
-    expect(screen.getByTestId("kaifan-fault")).toHaveTextContent("unreachable");
-    expect(ipc).toHaveBeenCalledWith("diagnostics_fault_record", {
-      fault: {
-        area: "connect",
-        code: "unreachable",
-        status: "probe",
-        line: "login:custom",
-      },
-    });
-  });
-
-  it("密钥连上：切到这个站的线路，回首页，输入框里不留密钥", async () => {
-    look
-      .mockResolvedValueOnce(station())
-      .mockResolvedValueOnce(station({ tokenStatus: "valid" }));
+  it("密钥连上：切到野菜密钥线路，回首页，输入框里不留密钥", async () => {
+    look.mockResolvedValueOnce(station({ tokenStatus: "valid" }));
     connect.mockResolvedValue({ status: "signed_in" } as never);
     const { onLineChange, onConnected, container } = setup();
-    await typeUrl("my.example.com");
-    await waitFor(() => expect(step()).toBe("key"));
+    await openYeschoyKey();
     typeKey(`  ${KEY} `);
     await waitFor(() => expect(onConnected).toHaveBeenCalled());
-    expect(connect).toHaveBeenCalledWith("https://my.example.com", KEY);
+    expect(connect).toHaveBeenCalledWith("https://yeschoy.com", KEY);
     expect(onLineChange).toHaveBeenCalledWith(
-      "station_key:https://my.example.com",
+      "station_key:https://yeschoy.com",
     );
     expect(onConnected).toHaveBeenCalledWith({
-      host: "my.example.com",
+      host: "yeschoy.com",
       viaKey: true,
     });
     expect(screen.getByLabelText("密钥")).toHaveValue("");
@@ -209,9 +177,7 @@ describe("连接站点", () => {
   });
 
   it("密钥正在存的时候关了面板：存成了照样切到这个站", async () => {
-    look
-      .mockResolvedValueOnce(station())
-      .mockResolvedValueOnce(station({ tokenStatus: "valid" }));
+    look.mockResolvedValueOnce(station({ tokenStatus: "valid" }));
     let done: (value: unknown) => void = () => undefined;
     connect.mockReturnValue(
       new Promise((resolve) => (done = resolve)) as never,
@@ -223,8 +189,7 @@ describe("连接站点", () => {
       onClose: vi.fn(),
     };
     render(<Connect open dismissible linkEvent={null} {...props} />);
-    await typeUrl("my.example.com");
-    await waitFor(() => expect(step()).toBe("key"));
+    await openYeschoyKey();
     typeKey(KEY);
     await waitFor(() => expect(connect).toHaveBeenCalled());
     fireEvent.keyDown(screen.getByTestId("kaifan-connect"), { key: "Escape" });
@@ -232,11 +197,11 @@ describe("连接站点", () => {
     done({ status: "signed_in" });
     await waitFor(() =>
       expect(props.onLineChange).toHaveBeenCalledWith(
-        "station_key:https://my.example.com",
+        "station_key:https://yeschoy.com",
       ),
     );
     expect(props.onConnected).toHaveBeenCalledWith({
-      host: "my.example.com",
+      host: "yeschoy.com",
       viaKey: true,
     });
   });
@@ -245,12 +210,9 @@ describe("连接站点", () => {
     ["invalid", "这把密钥不对"],
     ["no_quota", "额度用光啦"],
   ])("密钥 %s：不保存，告诉用户怎么办", async (tokenStatus, words) => {
-    look
-      .mockResolvedValueOnce(station())
-      .mockResolvedValueOnce(station({ tokenStatus }));
+    look.mockResolvedValueOnce(station({ tokenStatus }));
     const { onConnected } = setup();
-    await typeUrl("my.example.com");
-    await waitFor(() => expect(step()).toBe("key"));
+    await openYeschoyKey();
     typeKey(KEY);
     await waitFor(() => expect(says()).toContain(words));
     expect(connect).not.toHaveBeenCalled();
@@ -259,41 +221,26 @@ describe("连接站点", () => {
   });
 
   it("系统密码库用不了：照实说没连", async () => {
-    look
-      .mockResolvedValueOnce(station())
-      .mockResolvedValueOnce(station({ tokenStatus: "valid" }));
+    look.mockResolvedValueOnce(station({ tokenStatus: "valid" }));
     connect.mockResolvedValue({
       status: "secure_storage_unavailable",
     } as never);
     const { onConnected } = setup();
-    await typeUrl("my.example.com");
-    await waitFor(() => expect(step()).toBe("key"));
+    await openYeschoyKey();
     typeKey(KEY);
     await waitFor(() => expect(says()).toContain("系统密码库"));
     expect(onConnected).not.toHaveBeenCalled();
   });
 
-  it("支持一键登录：先问是不是自己的站，焦点停在「上一步」，不自己开浏览器", async () => {
-    look.mockResolvedValue(station({ desktopConnect: true }));
-    setup();
-    await typeUrl("auth.example.com");
-    await waitFor(() => expect(step()).toBe("trust"));
-    expect(openPage).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "上一步" })).toHaveFocus();
-  });
-
-  it("确认后去浏览器；浏览器那边登好了就回首页", async () => {
-    look.mockResolvedValue(station({ desktopConnect: true }));
+  it("野菜一键授权：去浏览器；浏览器那边登好了就回首页", async () => {
     openPage.mockResolvedValue({
       ok: true,
-      origin: "https://auth.example.com",
-      lineId: "station_connect:https://auth.example.com",
+      origin: "https://yeschoy.com",
+      lineId: "station_connect:https://yeschoy.com",
       pageUrl: "",
     });
     const { onLineChange, onConnected, rerender, ...props } = setup();
-    await typeUrl("auth.example.com");
-    await waitFor(() => expect(step()).toBe("trust"));
-    fireEvent.click(screen.getByRole("button", { name: /是我的站/ }));
+    clickYeschoy();
     await waitFor(() => expect(step()).toBe("browser"));
     // 浏览器里还没点「允许」：线路不动，免得界面和本机存的那个站对不上。
     expect(onLineChange).not.toHaveBeenCalled();
@@ -307,7 +254,7 @@ describe("连接站点", () => {
     );
     await waitFor(() =>
       expect(onConnected).toHaveBeenCalledWith({
-        host: "auth.example.com",
+        host: "yeschoy.com",
         viaKey: false,
       }),
     );
@@ -368,15 +315,15 @@ describe("连接站点", () => {
     );
   });
 
-  it("浏览器打不开：不卡住，换到密钥", async () => {
-    look.mockResolvedValue(station({ desktopConnect: true }));
+  it("浏览器打不开：不卡住，换到密钥并记录错误码", async () => {
     openPage.mockResolvedValue({ ok: false, reason: "browser_open_failed" });
     setup();
-    await typeUrl("auth.example.com");
-    await waitFor(() => expect(step()).toBe("trust"));
-    fireEvent.click(screen.getByRole("button", { name: /是我的站/ }));
+    clickYeschoy();
     await waitFor(() => expect(step()).toBe("key"));
     expect(says()).toContain("浏览器没弹出来");
+    expect(screen.getByTestId("kaifan-fault")).toHaveTextContent(
+      "browser_open_failed",
+    );
   });
 
   it("一个站点都没连时关不掉；已经连着时 Esc 能关", () => {
@@ -448,14 +395,14 @@ describe("连接站点", () => {
   });
 
   describe("云厂商", () => {
-    it("读不到厂商表：只少了云厂商那一组，填网址照旧", async () => {
+    it("读不到厂商表：只少了云厂商那一组，野菜一键登录照旧", async () => {
       setup();
       await waitFor(() => expect(ipc).toHaveBeenCalled());
       expect(screen.queryByTestId("kaifan-connect-vendors")).toBeNull();
-      expect(screen.getByLabelText("站点网址")).toBeEnabled();
+      expect(screen.getByTestId("kaifan-connect-yeschoy")).toBeEnabled();
     });
 
-    it("第一屏不说行话：三组叫「野菜 API」「其他站点」和「AI 厂商」", async () => {
+    it("第一屏不说行话：两组叫「野菜 API」和「AI 厂商」，没有「其他站点」", async () => {
       withVendors();
       setup();
       await vendor(/Kimi Code/);
@@ -464,8 +411,8 @@ describe("连接站点", () => {
         within(panel).getByRole("heading", { name: /^野菜 API/ }),
       ).toBeVisible();
       expect(
-        within(panel).getByRole("heading", { name: /^其他站点/ }),
-      ).toBeVisible();
+        within(panel).queryByRole("heading", { name: /^其他站点/ }),
+      ).toBeNull();
       expect(
         within(panel).getByRole("heading", { name: /^AI 厂商/ }),
       ).toBeVisible();

@@ -15,6 +15,7 @@ interface Props {
   appName: string;
   /** 她的名字。 */
   name: string;
+  onReconnect: () => void;
   onOpen?: (toolId: ActivationToolId) => Promise<OpenResult>;
   cursorppAllowed: boolean;
   setCursorppAllowed: Dispatch<SetStateAction<boolean>>;
@@ -27,6 +28,7 @@ export function JoinFooter({
   activate,
   appName,
   name,
+  onReconnect,
   onOpen,
   cursorppAllowed,
   setCursorppAllowed,
@@ -114,7 +116,16 @@ export function JoinFooter({
             )}
           </button>
         )}
-      {absent && selfInstall ? (
+      {!modelId ? (
+        <button
+          type="button"
+          className="go"
+          data-testid="kaifan-join-auth-go"
+          onClick={() => onReconnect()}
+        >
+          {t("screens.join.authGo")}
+        </button>
+      ) : absent && selfInstall ? (
         <button
           type="button"
           className="go"

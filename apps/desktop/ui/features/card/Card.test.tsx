@@ -102,16 +102,16 @@ describe("角色名片", () => {
 
   it("每个价格方案写成省百分之几，最便宜的那个标出来，她说现在走哪个", () => {
     setup();
-    expect(option(/标准分组/)).toHaveTextContent("省 70%");
-    expect(option(/特价/)).toHaveTextContent("省 85%");
+    expect(option(/标准分组/)).toHaveTextContent("省 96%");
+    expect(option(/特价/)).toHaveTextContent("省 98%");
     expect(option(/特价/)).toHaveTextContent("最省");
-    expect(option(/官转/)).toHaveTextContent("省 20%");
+    expect(option(/官转/)).toHaveTextContent("省 88%");
     expect(option(/标准分组/)).toHaveAttribute("aria-pressed", "true");
-    expect(says()).toBe("现在走「标准分组」，省 70%。想换在下面点就行。");
+    expect(says()).toBe("现在走「标准分组」，省 96%。想换在下面点就行。");
     // 挑型号时就能看到最便宜的方案能省多少。
     expect(
       screen.getAllByTestId("kaifan-card-best").map((node) => node.textContent),
-    ).toContain("最多省 85%");
+    ).toContain("最多省 98%");
   });
 
   it("换型号、换方案都交给外面记住；挑过的下次还是它", () => {
@@ -119,7 +119,7 @@ describe("角色名片", () => {
       picks: { model: {}, plan: { [SONNET]: "特价" } },
     });
     expect(option(/特价/)).toHaveAttribute("aria-pressed", "true");
-    expect(says()).toContain("省 85%");
+    expect(says()).toContain("省 98%");
     fireEvent.click(option(/官转/));
     expect(props.onPlan).toHaveBeenCalledWith(SONNET, "官转");
     fireEvent.click(option(/Opus/i));
@@ -141,8 +141,10 @@ describe("角色名片", () => {
     expect(screen.getByText(note)).toBeInTheDocument();
     cleanup();
     setup({
-      models: [model(OPUS, [["default", 1]], ["105", "525"])],
-      picks: { model: { cla: OPUS }, plan: {} },
+      who: "glm",
+      ids: ["glm-5.3"],
+      models: [model("glm-5.3", [["default", 1]], ["4", "16"])],
+      picks: { model: { glm: "glm-5.3" }, plan: {} },
     });
     expect(option(/标准分组/)).toHaveTextContent("原价");
     expect(screen.queryByText(note)).toBeNull();
@@ -150,15 +152,15 @@ describe("角色名片", () => {
 
   it("只有一个方案：不用挑，也点不了", () => {
     setup({ picks: { model: { cla: OPUS }, plan: {} } });
-    expect(says()).toBe("这个站就这一个方案（省 50%），不用挑了。");
+    expect(says()).toBe("这个站就这一个方案（省 93%），不用挑了。");
     expect(option(/标准分组/)).toBeDisabled();
     expect(screen.queryByText("最省")).toBeNull();
   });
 
   it("站点没给官方价：照样按倍率写省多少；单价说没有，不写成 0", () => {
     setup({ models: [model(SONNET, PLANS, null)], ids: [SONNET] });
-    expect(option(/特价/)).toHaveTextContent("省 85%");
-    expect(says()).toContain("省 70%");
+    expect(option(/特价/)).toHaveTextContent("省 98%");
+    expect(says()).toContain("省 96%");
     expect(screen.getByTestId("kaifan-card-prices")).toHaveTextContent(
       "这个站没有提供这个型号的价格。",
     );
@@ -181,8 +183,8 @@ describe("角色名片", () => {
       ids: [SONNET],
       fx: "1",
     });
-    expect(option(/标准分组/)).toHaveTextContent("省 70%");
-    expect(says()).toBe("现在走「标准分组」，省 70%。想换在下面点就行。");
+    expect(option(/标准分组/)).toHaveTextContent("省 96%");
+    expect(says()).toBe("现在走「标准分组」，省 96%。想换在下面点就行。");
     const prices = screen.getByTestId("kaifan-card-prices");
     expect(prices).toHaveTextContent("standard");
     expect(prices).toHaveTextContent("long_context");

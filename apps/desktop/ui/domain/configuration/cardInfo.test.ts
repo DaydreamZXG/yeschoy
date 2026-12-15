@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { AccountModel } from "../account/session";
 import {
   discountOf,
+  effectiveRatioOf,
   lowestRatio,
   savingOf,
   pickedModel,
@@ -92,6 +93,38 @@ describe("savingOf", () => {
     );
     expect(lowestRatio([{ ratio: null }])).toBeNull();
     expect(lowestRatio(undefined)).toBeNull();
+  });
+
+  it("外国模型按 6.75 汇率换算折扣，国内模型和中立站保持原倍率", () => {
+    expect(effectiveRatioOf(0.3, "gpt-6.3-astra")).toBeCloseTo(0.3 / 6.75);
+    for (const id of [
+      "gpt-6.3-astra",
+      "grok-4.6",
+      "claude-sonnet-4-6",
+      "gemini-4-argon",
+      "o3",
+    ]) {
+      expect(savingOf(0.3, id)).toEqual({ kind: "save", percent: 96 });
+      expect(savingOf(1, id)).toEqual({ kind: "save", percent: 85 });
+      expect(savingOf(6.75, id)).toEqual({ kind: "full" });
+      expect(savingOf(10, id)).toEqual({ kind: "over", percent: 48 });
+      expect(savingOf(0, id)).toEqual({ kind: "free" });
+    }
+    for (const id of [
+      "glm-5.3",
+      "deepseek-v4.1-flash",
+      "kimi-k2.5",
+      "minimax-m4",
+      "qwen3.8-max",
+      "doubao-seed-2.1-pro",
+    ]) {
+      expect(savingOf(0.3, id)).toEqual({ kind: "save", percent: 70 });
+      expect(savingOf(1, id)).toEqual({ kind: "full" });
+    }
+    expect(savingOf(0.5, "claude-sonnet-4-6", true)).toEqual({
+      kind: "save",
+      percent: 50,
+    });
   });
 });
 

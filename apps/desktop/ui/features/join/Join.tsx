@@ -185,6 +185,7 @@ export function Join({
             activate={activate}
             appName={appName}
             name={name}
+            onReconnect={onReconnect}
             onOpen={onOpen}
             other={other}
             setOther={setOther}

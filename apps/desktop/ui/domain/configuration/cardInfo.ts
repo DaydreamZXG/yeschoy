@@ -4,7 +4,11 @@ import type {
   BillingGroup,
   PlanPricing,
 } from "../account/session";
-import { billingTiers } from "./billing";
+import {
+  FOREIGN_MODEL_USD_CNY_RATE,
+  billingTiers,
+  isForeignModel,
+} from "./billing";
 import type { ToolConnection } from "./connections";
 import { hasReviewedCapabilities } from "../model-profiles/profile";
 import type { RosterId } from "../roster/roster";
@@ -58,16 +62,33 @@ export type Saving =
   | { kind: "full" }
   | { kind: "over"; percent: number };
 
-export function savingOf(ratio: number | null | undefined): Saving | null {
+export function effectiveRatioOf(
+  ratio: number | null | undefined,
+  modelId?: string,
+  hasPlanPricing = false,
+): number | null {
   if (ratio === null || ratio === undefined) return null;
   if (!Number.isFinite(ratio) || ratio < 0) return null;
-  if (ratio === 0) return { kind: "free" };
-  if (ratio > 1) {
-    const percent = Math.round((ratio - 1) * 100);
+  if (!hasPlanPricing && modelId && isForeignModel(modelId)) {
+    return ratio / FOREIGN_MODEL_USD_CNY_RATE;
+  }
+  return ratio;
+}
+
+export function savingOf(
+  ratio: number | null | undefined,
+  modelId?: string,
+  hasPlanPricing = false,
+): Saving | null {
+  const effective = effectiveRatioOf(ratio, modelId, hasPlanPricing);
+  if (effective === null) return null;
+  if (effective === 0) return { kind: "free" };
+  if (effective > 1) {
+    const percent = Math.round((effective - 1) * 100);
     return percent > 0 ? { kind: "over", percent } : { kind: "full" };
   }
   // 收钱的方案不写成「省 100%」，那会被读成不要钱。
-  const percent = Math.min(99, Math.round((1 - ratio) * 100));
+  const percent = Math.min(99, Math.round((1 - effective) * 100));
   return percent > 0 ? { kind: "save", percent } : { kind: "full" };
 }
 
@@ -96,9 +117,13 @@ export function lowestRatio(
 /** 型号旁边的「最多省 X%」：最便宜的方案真比基础价便宜时才写。 */
 export function bestSavingLabel(
   t: TFunction,
-  groups: readonly Pick<BillingGroup, "ratio">[] | undefined,
+  groups: readonly Pick<BillingGroup, "ratio" | "plan">[] | undefined,
+  modelId?: string,
 ): string {
-  const saving = savingOf(lowestRatio(groups));
+  const known = (groups ?? [])
+    .map((group) => effectiveRatioOf(group.ratio, modelId, !!group.plan))
+    .filter((ratio): ratio is number => ratio !== null);
+  const saving = savingOf(known.length ? Math.min(...known) : null);
   if (saving?.kind === "save")
     return t("screens.card.saveUpTo", { n: saving.percent });
   if (saving?.kind === "free") return t("screens.card.free");
@@ -149,7 +174,9 @@ export function plansOf(model: AccountModel | undefined): Plan[] {
     appOnly: group.plan?.appOnly === true,
     ...(group.plan ? { pricing: group.plan } : {}),
     ratio: group.ratio,
-    discount: discountOf(group.ratio),
+    discount: discountOf(
+      effectiveRatioOf(group.ratio, model?.id, !!group.plan),
+    ),
     cheapest: clear && group.ratio === lowest,
   }));
 }

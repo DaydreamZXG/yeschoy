@@ -9,7 +9,6 @@ import {
 } from "../../domain/account/lineId";
 import { REFERENCE_STATION_ORIGIN } from "../../domain/distribution/identity";
 import { openProviderKeyPage } from "../../platform/ipc/desktop";
-import { BUILTIN_STATION_ORIGINS } from "../../domain/station/stationProbe";
 import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
 import {
   useProviderPresets,
@@ -23,7 +22,6 @@ import {
   hostOf,
   hostOfLine,
   lookAtStation,
-  normalizeStationInput,
 } from "../../domain/station/station";
 import type { LinkEvent } from "../../domain/station/useStationLink";
 import { useTyped } from "../../shared/useTyped";
@@ -35,14 +33,7 @@ import {
   type ReportedFault,
 } from "../../platform/diagnostics/faults";
 
-type Step =
-  | "url"
-  | "checking"
-  | "trust"
-  | "browser"
-  | "key"
-  | "vendor"
-  | "working";
+type Step = "url" | "browser" | "key" | "vendor" | "working";
 
 interface Props {
   open: boolean;
@@ -80,14 +71,11 @@ export function Connect({
   const guide = ROSTER.gpt;
   const [step, setStep] = useState<Step>("url");
   const [origin, setOrigin] = useState("");
-  const [url, setUrl] = useState("");
   const [key, setKey] = useState("");
   const [line, setLine] = useState("");
   const [mood, setMood] = useState<Mood>("idle");
   const [busy, setBusy] = useState(false);
-  const [ticks, setTicks] = useState(0);
   const run = useRef(0);
-  const urlInput = useRef<HTMLInputElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const typed = useTyped(line);
   const families = vendorFamilies(useProviderPresets());
@@ -186,7 +174,6 @@ export function Connect({
 
   useEffect(() => {
     if (!open) return;
-    if (step === "url") urlInput.current?.focus();
     if (step === "key" || step === "vendor") keyInput.current?.focus();
   }, [open, step]);
 
@@ -214,41 +201,6 @@ export function Connect({
         blame({ code: "key_page_open_failed" }),
       );
     }
-  };
-
-  const check = async () => {
-    const target = normalizeStationInput(url);
-    if (!url.trim()) return say(t("screens.connect.urlEmpty"), "panic");
-    if (!target) return say(t("screens.connect.urlBad"), "panic");
-    setOrigin(target);
-    if (BUILTIN_STATION_ORIGINS.includes(target)) {
-      // 内置的参考站点不用探测，但去浏览器之前一样先问一句。
-      setStep("trust");
-      return say(t("screens.connect.trust", { host: hostOf(target) }));
-    }
-    const current = ++run.current;
-    setStep("checking");
-    setTicks(0);
-    say(t("screens.connect.looking", { host: hostOf(target) }));
-    const outcome = await lookAtStation(target);
-    if (current !== run.current) return;
-    if (!outcome.ok) {
-      setStep("url");
-      say(
-        t(`screens.connect.failed.${outcome.reason}`, {
-          defaultValue: t("screens.connect.failed.unreachable"),
-        }),
-        "panic",
-        blame({ status: "probe", code: outcome.reason }),
-      );
-      return;
-    }
-    setTicks(2);
-    sound.ok();
-    if (outcome.probe.desktopConnect) {
-      setStep("trust");
-      say(t("screens.connect.trust", { host: hostOf(target) }));
-    } else toKey(t("screens.connect.askKey"));
   };
 
   const connectKey = async () => {
@@ -372,13 +324,7 @@ export function Connect({
     onClose();
   };
   const back = (
-    <button
-      type="button"
-      className="go alt"
-      // 确认站点这一步，回车默认是「不连」。
-      autoFocus={step === "trust"}
-      onClick={toUrl}
-    >
+    <button type="button" className="go alt" onClick={toUrl}>
       {t("screens.connect.back")}
     </button>
   );
@@ -467,38 +413,6 @@ export function Connect({
                 {t("screens.connect.featuredGo")}
               </button>
             </section>
-            <section className="grp" aria-labelledby="kf-relay">
-              <h3 id="kf-relay">
-                {t("screens.connect.groupRelay")}
-                <small>{t("screens.connect.groupRelayNote")}</small>
-              </h3>
-              <form
-                className="row"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void check();
-                }}
-              >
-                <label htmlFor="kf-url" className="vh">
-                  {t("screens.connect.urlLabel")}
-                </label>
-                <input
-                  id="kf-url"
-                  ref={urlInput}
-                  className="inp"
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                  placeholder={t("screens.connect.urlPlaceholder")}
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={busy}
-                />
-                <button type="submit" className="go alt" disabled={busy}>
-                  {t("screens.connect.next")}
-                </button>
-              </form>
-              <p className="hint">{t("screens.connect.urlHint")}</p>
-            </section>
             {families.length > 0 && (
               <section className="grp" aria-labelledby="kf-cloud">
                 <h3 id="kf-cloud">
@@ -543,45 +457,6 @@ export function Connect({
                 )}
               </section>
             )}
-          </>
-        )}
-
-        {step === "checking" && (
-          <>
-            <ol className="cl">
-              <li className={ticks > 0 ? "ok" : undefined}>
-                {t("screens.connect.stepFind")}
-              </li>
-              <li className={ticks > 1 ? "ok" : undefined}>
-                {t("screens.connect.stepLogin")}
-              </li>
-            </ol>
-            <div className="ft">
-              {back}
-              <i />
-            </div>
-          </>
-        )}
-
-        {step === "trust" && (
-          <>
-            <p className="quote">
-              <b>{hostOf(origin)}</b>
-              <br />
-              {t("screens.connect.trustNote")}
-            </p>
-            <div className="ft">
-              {back}
-              <i />
-              <button
-                type="button"
-                className="go"
-                disabled={busy}
-                onClick={() => void openBrowser(origin)}
-              >
-                {t("screens.connect.trustGo")}
-              </button>
-            </div>
           </>
         )}
 

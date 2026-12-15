@@ -672,8 +672,8 @@ describe("开饭首页自己会做的事", () => {
     render(<App />);
     const sheet = screen.getByTestId("kaifan-connect");
     expect(sheet).toHaveAttribute("aria-hidden", "true");
-    // 点次级按钮「其他站点 / 厂商」打开完整连接页，不自动跳转浏览器。
-    fireEvent.click(screen.getByRole("button", { name: "其他站点 / 厂商" }));
+    // 点次级按钮「AI 厂商」打开完整连接页，不自动跳转浏览器。
+    fireEvent.click(screen.getByRole("button", { name: "AI 厂商" }));
     expect(sheet).toHaveAttribute("aria-hidden", "false");
     expect(sheet).toHaveAttribute("data-step", "url");
     fireEvent.click(within(sheet).getByRole("button", { name: "关闭" }));

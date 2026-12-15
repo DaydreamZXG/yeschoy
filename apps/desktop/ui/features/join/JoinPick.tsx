@@ -29,6 +29,7 @@ interface Props {
   appName: string;
   /** 她的名字。 */
   name: string;
+  onReconnect: () => void;
   onOpen?: (toolId: ActivationToolId) => Promise<OpenResult>;
   other: boolean;
   setOther: (on: boolean) => void;
@@ -49,6 +50,7 @@ export function JoinPick({
   activate,
   appName,
   name,
+  onReconnect,
   onOpen,
   other,
   setOther,
@@ -87,6 +89,7 @@ export function JoinPick({
     pickWho,
   } = pricing;
   const { spotting, spot, pointOut } = activate;
+  const nobodyHere = people.every((id) => !cast[id]);
   return (
     <>
       <h2>
@@ -213,6 +216,22 @@ export function JoinPick({
               </small>
             )}
           </p>
+          {nobodyHere && (
+            <p
+              className="mend"
+              role="note"
+              data-testid="kaifan-join-auth-prompt"
+            >
+              {t("screens.join.authRequired")}
+              <button
+                type="button"
+                className="sm"
+                onClick={() => onReconnect()}
+              >
+                {t("screens.join.authGo")}
+              </button>
+            </p>
+          )}
           <div className="cards">
             {people.map((id, index) => {
               const here = !!cast[id];
@@ -266,6 +285,7 @@ export function JoinPick({
             activate={activate}
             appName={appName}
             name={name}
+            onReconnect={onReconnect}
             onOpen={onOpen}
             cursorppAllowed={cursorppAllowed}
             setCursorppAllowed={setCursorppAllowed}

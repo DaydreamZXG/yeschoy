@@ -250,12 +250,14 @@ export function useJoinPricing({
     planLabelOf(models, id) ??
     (id === DEFAULT_BILLING_GROUP ? t("configuration.defaultGroupLabel") : id);
   // 挑型号、挑方案时把「省多少」写在名字后面：按站点报的倍率算。
-  const ratioOf = (id: string, group: string) =>
+  const groupOf = (id: string, group: string) =>
     usable
       .find((item) => item.id === id)
-      ?.billing?.groups.find((entry) => entry.id === group)?.ratio ?? null;
-  const savingFor = (id: string, group: string) =>
-    savingLabel(t, savingOf(ratioOf(id, group)));
+      ?.billing?.groups.find((entry) => entry.id === group);
+  const savingFor = (id: string, group: string) => {
+    const entry = groupOf(id, group);
+    return savingLabel(t, savingOf(entry?.ratio, id, !!entry?.plan));
+  };
   const withSaving = (label: string, id: string, group: string) => {
     const saving = savingFor(id, group);
     return saving ? `${label} · ${saving}` : label;
