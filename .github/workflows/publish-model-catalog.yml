@@ -55,13 +55,13 @@ jobs:
             echo "::warning::GITEE_TOKEN is not configured; the GitHub catalog was published without a Gitee mirror."
             exit 0
           fi
-          credentials="$(printf 'zeng-xiangguo:%s' "$GITEE_TOKEN" | base64 -w 0)"
+          credentials="$(printf 'kevincatcat:%s' "$GITEE_TOKEN" | base64 -w 0)"
           echo "::add-mask::$credentials"
           unset GITEE_TOKEN
           if ! GIT_CONFIG_COUNT=1 \
                GIT_CONFIG_KEY_0=http.https://gitee.com/.extraHeader \
                GIT_CONFIG_VALUE_0="Authorization: Basic $credentials" \
                GIT_TERMINAL_PROMPT=0 \
-               git push https://gitee.com/zeng-xiangguo/yeschoy.git HEAD:refs/heads/model-catalog; then
+               git push https://gitee.com/kevincatcat/yeschoy.git HEAD:refs/heads/model-catalog; then
             echo "::warning::Gitee catalog mirror failed; GitHub publication is unaffected."
           fi

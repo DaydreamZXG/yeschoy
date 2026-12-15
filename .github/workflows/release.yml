@@ -34,7 +34,7 @@ env:
   OUT: release/internal/ci-${{ inputs.version }}-${{ github.run_id }}
   YESCHOY_MODEL_CATALOG_URLS: ${{ github.repository == 'DaydreamZXG/yeschoy' &&
     (vars.YESCHOY_MODEL_CATALOG_URLS ||
-    format('https://gitee.com/zeng-xiangguo/yeschoy/raw/model-catalog/model-catalog.json,https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json,{0}',
+    format('https://gitee.com/kevincatcat/yeschoy/raw/model-catalog/model-catalog.json,https://raw.githubusercontent.com/DaydreamZXG/yeschoy/model-catalog/model-catalog.json,{0}',
     vars.YESCHOY_MODEL_CATALOG_URL || 'https://ergou.qzz.io/apps/model-catalog.json')) || '' }}
 
 jobs:
