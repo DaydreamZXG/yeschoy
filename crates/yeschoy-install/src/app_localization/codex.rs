@@ -32,6 +32,7 @@ use super::{
 };
 
 pub(super) struct CodexLayout {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub app_root: PathBuf,
     pub app_asar: Option<PathBuf>,
     pub info_plist: Option<PathBuf>,

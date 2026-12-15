@@ -31,6 +31,7 @@ const DEFAULT_LOCALE_MARKER: &str = "<!--yeschoy-l10n-default-locale-->";
 const DISPLAY_NAMES_MARKER: &str = "/*yeschoy-l10n-display-name*/";
 
 pub(super) struct ClaudeLayout {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub app_root: PathBuf,
     pub resources_dir: PathBuf,
     pub ion_dist_asar: Option<PathBuf>,
