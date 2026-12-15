@@ -29,7 +29,7 @@ API 输出旁，版本、文件名、URL、大小和校验值都与缓存一致�
 保留上一次的结果；尚无跳转时回到 GitHub Releases 页。发新版后不用改页面。
 
 GitHub 正式发布成功后，发布工作流用 `GITEE_TOKEN` 镜像到
-[`zeng-xiangguo/yeschoy`](https://gitee.com/zeng-xiangguo/yeschoy/releases)。
+[`vanderliang/yeschoy`](https://gitee.com/vanderliang/yeschoy/releases)。
 令牌需能推送代码并管理发行版；未配置令牌、镜像失败或附件超过 100 MB 时不会阻止 GitHub 发布。
 Gitee 普通仓库的发行版附件计入 1 GB 的总附件配额。
 补传已有版本时，在 GitHub Actions 手动运行 **Mirror YesChoy release to Gitee**，

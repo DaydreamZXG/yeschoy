@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-REPO = "zeng-xiangguo/yeschoy"
+REPO = "vanderliang/yeschoy"
 API = f"https://gitee.com/api/v5/repos/{REPO}/releases"
 MAX_ATTACHMENT_BYTES = 100_000_000
 
@@ -24,7 +24,7 @@ def request(path, *, args=(), data=None, timeout=30):
 
 
 def push_refs(tag, token):
-    credentials = base64.b64encode(b"zeng-xiangguo:" + token).decode()
+    credentials = base64.b64encode(b"vanderliang:" + token).decode()
     ref = f"refs/tags/{tag}"
     subprocess.run(
         ["git", "push", f"https://gitee.com/{REPO}.git",

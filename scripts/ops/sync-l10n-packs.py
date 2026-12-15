@@ -3,7 +3,7 @@
 
 Builds clean, deterministic, data-only `.zip` packs (JSON & `.strings` dictionaries only,
 zero executable scripts) plus `manifest.json` and `SHA256SUMS.txt`, and optionally uploads
-them to the Gitee mirror (`zeng-xiangguo/yeschoy`, tag `l10n-packs`) and GitHub release
+them to the Gitee mirror (`vanderliang/yeschoy`, tag `l10n-packs`) and GitHub release
 (`DaydreamZXG/yeschoy`, tag `l10n-packs`).
 
 Examples:
@@ -41,7 +41,7 @@ from typing import Any
 
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 DEFAULT_RELEASE_TAG = "l10n-packs"
-DEFAULT_GITEE_REPO = "zeng-xiangguo/yeschoy"
+DEFAULT_GITEE_REPO = "vanderliang/yeschoy"
 DEFAULT_GITHUB_REPO = "DaydreamZXG/yeschoy"
 
 CLAUDE_UPSTREAM = "javaht/claude-desktop-zh-cn"
@@ -49,14 +49,37 @@ CODEX_UPSTREAM = "xqnode/codex-zh-CN"
 
 # Allowed data file mappings from upstream repo paths -> pack internal filenames.
 CLAUDE_FILE_MAP: dict[str, tuple[str, ...]] = {
-    "frontend-zh-CN.json": ("translations/zh-CN.json", "zh-CN.json"),
-    "frontend-js-zh-CN.json": ("translations/js-zh-CN.json",),
-    "desktop-zh-CN.json": ("translations/desktop-zh-CN.json",),
-    "desktop-extra-zh-CN.json": ("translations/desktop-extra-zh-CN.json",),
-    "dynamic-zh-CN.json": ("translations/dynamic-zh-CN.json",),
-    "statsig-zh-CN.json": ("translations/statsig-zh-CN.json",),
-    "frame-shell-zh-CN.json": ("translations/frame-shell-zh-CN.json",),
+    "frontend-zh-CN.json": (
+        "resources/frontend-zh-CN.json",
+        "translations/zh-CN.json",
+        "zh-CN.json",
+    ),
+    "frontend-js-zh-CN.json": (
+        "resources/frontend-js-zh-CN.json",
+        "translations/js-zh-CN.json",
+    ),
+    "desktop-zh-CN.json": (
+        "resources/desktop-zh-CN.json",
+        "translations/desktop-zh-CN.json",
+    ),
+    "desktop-extra-zh-CN.json": (
+        "resources/desktop-extra-zh-CN.json",
+        "translations/desktop-extra-zh-CN.json",
+    ),
+    "dynamic-zh-CN.json": (
+        "resources/dynamic-zh-CN.json",
+        "translations/dynamic-zh-CN.json",
+    ),
+    "statsig-zh-CN.json": (
+        "resources/statsig-zh-CN.json",
+        "translations/statsig-zh-CN.json",
+    ),
+    "frame-shell-zh-CN.json": (
+        "resources/frame-shell-zh-CN.json",
+        "translations/frame-shell-zh-CN.json",
+    ),
     "Localizable-zh-CN.strings": (
+        "resources/Localizable.strings",
         "translations/Localizable-zh-CN.strings",
         "translations/zh-CN.lproj/Localizable.strings",
     ),
@@ -64,13 +87,25 @@ CLAUDE_FILE_MAP: dict[str, tuple[str, ...]] = {
 
 CODEX_FILE_MAP: dict[str, tuple[str, ...]] = {
     "native-menu-zh-CN.json": (
+        "resources/native-menu-zh-CN.json",
         "translations/native-menu-zh-CN.json",
         "locales/native-menu-zh-CN.json",
         "zh-CN.json",
     ),
-    "main-bundle-zh-CN.json": ("translations/main-bundle-zh-CN.json",),
-    "webview-zh-CN.json": ("translations/webview-zh-CN.json",),
-    "plugins-zh-CN.json": ("translations/plugins-zh-CN.json",),
+    "main-bundle-zh-CN.json": (
+        "resources/menu-hardcoded-zh-CN.json",
+        "resources/main-bundle-zh-CN.json",
+        "translations/main-bundle-zh-CN.json",
+    ),
+    "webview-zh-CN.json": (
+        "resources/webview-zh-CN.json",
+        "translations/webview-zh-CN.json",
+    ),
+    "plugins-zh-CN.json": (
+        "resources/bundled-plugins-zh-CN.json",
+        "resources/plugins-zh-CN.json",
+        "translations/plugins-zh-CN.json",
+    ),
 }
 
 
@@ -85,6 +120,8 @@ def validate_data_entry(name: str, data: bytes) -> None:
         raise ValueError(f"Unsafe path in localization pack: {name}")
     if name.endswith(".json"):
         json.loads(data.decode("utf-8"))
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        data.decode("utf-16")
     else:
         data.decode("utf-8")
 
@@ -231,13 +268,21 @@ def upload_to_gitee(
             raise
 
     if release_id is None:
+        repo_meta = _gitee_request(
+            f"https://gitee.com/api/v5/repos/{owner}/{name}?{q_token}"
+        )
+        default_branch = (
+            repo_meta.get("default_branch")
+            if isinstance(repo_meta, dict) and repo_meta.get("default_branch")
+            else "main"
+        )
         form = urllib.parse.urlencode(
             {
                 "access_token": token,
                 "tag_name": tag,
                 "name": "Desktop Localization Packs (zh-CN)",
                 "body": "Verified Chinese localization dictionaries for Claude Desktop and Codex Desktop.",
-                "target_commitish": "main",
+                "target_commitish": default_branch,
             }
         ).encode("utf-8")
         created = _gitee_request(

@@ -18,12 +18,12 @@ class SyncL10nPacksTests(unittest.TestCase):
             {
                 "pack.json": b'{"schemaVersion":1}',
                 "frontend-zh-CN.json": '{"hello":"你好"}'.encode("utf-8"),
-                "Localizable-zh-CN.strings": '"Quit" = "退出";'.encode("utf-8"),
+                "Localizable-zh-CN.strings": '"Quit" = "退出";'.encode("utf-16"),
             }
         )
         good_again = sync_l10n.build_deterministic_zip(
             {
-                "Localizable-zh-CN.strings": '"Quit" = "退出";'.encode("utf-8"),
+                "Localizable-zh-CN.strings": '"Quit" = "退出";'.encode("utf-16"),
                 "frontend-zh-CN.json": '{"hello":"你好"}'.encode("utf-8"),
                 "pack.json": b'{"schemaVersion":1}',
             }
