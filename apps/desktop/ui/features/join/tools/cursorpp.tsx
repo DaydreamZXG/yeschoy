@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { copyText } from "../../../platform/clipboard";
 import type { JoinToolConsentProps, JoinToolExtras } from "./index";
 
 function CursorppConsent({ checked, onChange }: JoinToolConsentProps) {
@@ -27,12 +28,7 @@ function CursorppGuide() {
   const { t } = useTranslation();
   const [copied, setCopied] = useState<"ok" | "failed" | null>(null);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(CURSORPP_INSTALL);
-      setCopied("ok");
-    } catch {
-      setCopied("failed");
-    }
+    setCopied((await copyText(CURSORPP_INSTALL)) ? "ok" : "failed");
   };
 
   return (

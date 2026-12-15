@@ -8,6 +8,7 @@ import {
   vendorName,
   type ProviderPreset,
 } from "../../domain/station/providers";
+import { copyText } from "../../platform/clipboard";
 
 interface Props {
   lineId: AccountLineId;
@@ -34,12 +35,7 @@ export function OtherApps({ lineId, preset, modelId, viaKey, byHand }: Props) {
     null,
   );
   const copy = async (what: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied({ what, ok: true });
-    } catch {
-      setCopied({ what, ok: false });
-    }
+    setCopied({ what, ok: await copyText(value) });
   };
   const rows = [
     { what: "openai", value: address?.openai ?? "" },
