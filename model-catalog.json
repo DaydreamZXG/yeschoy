@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-12-13",
+  "verifiedAt": "2026-12-16",
   "models": [
     {
       "id": "gpt-6-astra",
@@ -273,6 +273,36 @@
       "contextWindow": 200000,
       "maxOutputTokens": 100000,
       "sources": ["https://models.dev/openai/o4-mini"],
+      "toolUse": true
+    },
+    {
+      "id": "deepseek-flash",
+      "displayName": "DeepSeek Flash",
+      "reasoningLevels": ["none", "low", "high", "max"],
+      "defaultReasoning": "high",
+      "reasoningMode": "deepseek",
+      "input": ["text", "image"],
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/agent_integrations/codex/",
+        "https://api-docs.deepseek.com/guides/thinking_mode/"
+      ],
+      "toolUse": true
+    },
+    {
+      "id": "deepseek-pro",
+      "displayName": "DeepSeek Pro",
+      "reasoningLevels": ["none", "low", "high", "max"],
+      "defaultReasoning": "high",
+      "reasoningMode": "deepseek",
+      "input": ["text"],
+      "contextWindow": 1048576,
+      "maxOutputTokens": 384000,
+      "sources": [
+        "https://api-docs.deepseek.com/quick_start/agent_integrations/codex/",
+        "https://api-docs.deepseek.com/guides/thinking_mode/"
+      ],
       "toolUse": true
     },
     {
