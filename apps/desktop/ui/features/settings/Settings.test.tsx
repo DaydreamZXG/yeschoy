@@ -321,6 +321,23 @@ describe("Settings", () => {
     expect(screen.queryByTestId("kaifan-settings-app-opencode")).toBeNull();
   });
 
+  it("接好的应用装了多个模型时，列表里写清默认模型与总个数", () => {
+    show({
+      connections: [
+        app("codex_desktop", {
+          modelId: "claude-sonnet-4-5-20250929",
+          models: [
+            { modelId: "claude-sonnet-4-5-20250929", billingGroup: "default" },
+            { modelId: "deepseek-v4", billingGroup: "default" },
+            { modelId: "gpt-5", billingGroup: "default" },
+          ],
+        }),
+      ],
+    });
+    const row = screen.getByTestId("kaifan-settings-app-codex_desktop");
+    expect(row).toHaveTextContent("Claude Sonnet 4.5 等 3 个模型");
+  });
+
   it("体检：点一下开始，查的时候按钮不能再点", () => {
     const run = vi.fn();
     const view = show({ checkup: { running: false, report: null, run } });

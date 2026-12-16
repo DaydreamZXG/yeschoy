@@ -80,6 +80,8 @@ export function JoinPick({
     gone,
     billingGroup,
     worker,
+    room,
+    broughtCountOf,
     modelOption,
     planName,
     withSaving,
@@ -171,7 +173,13 @@ export function JoinPick({
             </p>
           )}
           <p className="lbl pickat">
-            <b>{t("screens.join.whichOne")}</b>
+            <b>
+              {t(
+                room === "one"
+                  ? "screens.join.whichOne"
+                  : "screens.join.whichDefault",
+              )}
+            </b>
             {ids && ids.length > 1 && modelId && (
               <select
                 className="inp"
@@ -236,6 +244,7 @@ export function JoinPick({
             {people.map((id, index) => {
               const here = !!cast[id];
               const on = id === who;
+              const extraCount = broughtCountOf(id);
               return (
                 <button
                   key={id}
@@ -243,6 +252,7 @@ export function JoinPick({
                   className="cd"
                   style={{ ["--c" as string]: ROSTER[id].color }}
                   aria-pressed={on}
+                  data-brought={extraCount > 0 ? "" : undefined}
                   disabled={!here}
                   onClick={() => {
                     pickWho(id);
@@ -250,6 +260,14 @@ export function JoinPick({
                   }}
                 >
                   <img src={chibiOf(id, on ? "happy" : "idle")} alt="" />
+                  {extraCount > 0 && (
+                    <mark
+                      className="card-extra"
+                      data-testid={`kaifan-join-card-extra-${id}`}
+                    >
+                      {t("screens.join.cardBrought", { count: extraCount })}
+                    </mark>
+                  )}
                   {id === worker && <em>{t("screens.join.onDuty")}</em>}
                   <b>
                     {t(`roster.${id}.name`)}

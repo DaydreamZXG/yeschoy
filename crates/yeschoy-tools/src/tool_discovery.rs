@@ -106,6 +106,32 @@ async fn scan_tool(spec: ToolSpec) -> DiscoveryResult {
     classify(spec, observation)
 }
 
+pub fn discover_executable_paths(executable_name: &str) -> Vec<PathBuf> {
+    discover_candidates(executable_name)
+        .into_iter()
+        .map(|candidate| candidate.path)
+        .collect()
+}
+
+pub fn runtime_path_for(executables: &[&Path]) -> Option<std::ffi::OsString> {
+    let mut directories = Vec::new();
+    for executable in executables {
+        for directory in common::cli_runtime_directories(executable) {
+            if !directories.contains(&directory) {
+                directories.push(directory);
+            }
+        }
+    }
+    for directory in crate::shell_environment::search_directories() {
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    (!directories.is_empty())
+        .then(|| env::join_paths(directories).ok())
+        .flatten()
+}
+
 pub(crate) fn discover_candidates(executable_name: &str) -> Vec<Candidate> {
     let mut canonical_candidates: HashMap<PathBuf, Candidate> = HashMap::new();
 

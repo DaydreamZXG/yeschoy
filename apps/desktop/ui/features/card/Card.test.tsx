@@ -250,6 +250,31 @@ describe("角色名片", () => {
     expect(screen.queryByText(/再去接入一次/)).toBeNull();
   });
 
+  it("多模型接入时，主用名片显示另带几个模型，被附带同学的名片也能看到「附带」", () => {
+    setup({
+      connections: [
+        saved({
+          models: [
+            { modelId: SONNET, billingGroup: "default" },
+            { modelId: "deepseek-v4", billingGroup: "promo" },
+          ],
+        }),
+        saved({
+          toolId: "codex_desktop",
+          modelId: "gpt-5",
+          models: [
+            { modelId: "gpt-5", billingGroup: "default" },
+            { modelId: SONNET, billingGroup: "promo" },
+          ],
+        }),
+      ],
+    });
+    const jobs = screen.getByText("她在哪些应用里干活").parentElement!;
+    expect(jobs).toHaveTextContent("另带 1 个模型");
+    expect(jobs).toHaveTextContent("Codex");
+    expect(jobs).toHaveTextContent("附带");
+  });
+
   it("名片上换了方案，接好的应用不会被悄悄改：说清楚要再接入一次", () => {
     setup({
       connections: [saved()],

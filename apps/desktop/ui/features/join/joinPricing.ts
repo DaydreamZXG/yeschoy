@@ -16,6 +16,7 @@ import {
   modelDisplayName,
 } from "../../domain/model-profiles/profile";
 import {
+  bestSavingLabel,
   joinModel,
   modelRoom,
   pickedPlan,
@@ -47,6 +48,9 @@ interface Input {
   /** 在名片上挑过的型号和方案。 */
   picks: CardPicks;
 }
+
+/** 后端每次接入最多接受 200 个型号：1 个默认主用 + 最多 199 个附带。 */
+const MAX_EXTRA_MODELS = 199;
 
 /**
  * 谁来干、用哪个型号、走哪个价格方案、还一起带上哪些型号。
@@ -204,6 +208,25 @@ export function useJoinPricing({
     );
   };
   const brought = companions.filter(along);
+  // 每位其他可用同学各挑 1 个推荐型号：小白点一下就能配齐各家常用主力。
+  const recommendedCompanions = people
+    .filter((person) => person !== who)
+    .map((person) => joinModel(person, cast[person], undefined, picks))
+    .filter(
+      (id, index, all) =>
+        !!id && all.indexOf(id) === index && companions.includes(id),
+    )
+    .slice(0, MAX_EXTRA_MODELS);
+  const recommendedOn =
+    recommendedCompanions.length > 0 &&
+    recommendedCompanions.every(along) &&
+    brought.every((id) => frozen(id) || recommendedCompanions.includes(id));
+  const allSelectableCompanions = companions.slice(0, MAX_EXTRA_MODELS);
+  const allOn =
+    allSelectableCompanions.length > 0 && allSelectableCompanions.every(along);
+  const canClearBrought = brought.some((id) => !frozen(id));
+  const broughtCountOf = (person: RosterId) =>
+    brought.filter((id) => characterOfModel(id) === person).length;
   // 原来名单里的型号，存过的方案站点不提供了：换成了哪个要让用户看得见。
   const moved = (id: string) => {
     const was = remembered.find((item) => item.modelId === id)?.billingGroup;
@@ -215,6 +238,7 @@ export function useJoinPricing({
     { modelId, billingGroup: group },
     ...companionsFor(group)
       .filter(along)
+      .slice(0, MAX_EXTRA_MODELS)
       .map((id) => ({
         modelId: id,
         billingGroup: extraPlan(id, group),
@@ -262,6 +286,15 @@ export function useJoinPricing({
     const saving = savingFor(id, group);
     return saving ? `${label} · ${saving}` : label;
   };
+  const bestSavingFor = (id: string) =>
+    bestSavingLabel(
+      t,
+      plansForApp(
+        app,
+        usable.find((item) => item.id === id),
+      ),
+      id,
+    );
   const modelOption = (id: string) => modelDisplayName(id);
   const onlySaving =
     modelId && offered.length === 1 && !gone
@@ -316,10 +349,58 @@ export function useJoinPricing({
   const refuse = (group: string) =>
     setRefused((list) => [...list, `${modelId}\n${group}`]);
   const toggleAlong = () => setShowAlong(!listed);
-  const bring = (id: string, on: boolean) =>
+  const bring = (id: string, on: boolean) => {
+    if (on && !along(id) && brought.length >= MAX_EXTRA_MODELS) return;
     setExtras((map) => ({ ...map, [id]: { ...map[id], on } }));
+  };
   const replan = (id: string, group: string) =>
     setExtras((map) => ({ ...map, [id]: { on: true, plan: group } }));
+  const bringRecommended = () =>
+    setExtras((map) => {
+      const next = { ...map };
+      for (const id of companions) {
+        const keep = recommendedCompanions.includes(id) || frozen(id);
+        next[id] = { ...next[id], on: keep };
+      }
+      return next;
+    });
+  const bringAll = () =>
+    setExtras((map) => {
+      const next = { ...map };
+      for (const id of allSelectableCompanions) {
+        next[id] = { ...next[id], on: true };
+      }
+      return next;
+    });
+  const clearBrought = () =>
+    setExtras((map) => {
+      const next = { ...map };
+      for (const id of companions) {
+        if (!frozen(id)) next[id] = { ...next[id], on: false };
+      }
+      return next;
+    });
+  /** 把一个已带上的型号升成默认主用，原来的默认留在附带名单里，不丢模型。 */
+  const makePrimary = (id: string) => {
+    if (!id || id === modelId || !usable.some((item) => item.id === id)) return;
+    const prevModel = modelId;
+    const prevPlan = billingGroup;
+    const nextPlan = extraPlan(id, billingGroup);
+    setExtras((map) => {
+      const next = { ...map };
+      delete next[id];
+      if (prevModel) {
+        next[prevModel] = {
+          on: true,
+          ...(room === "many" ? { plan: prevPlan } : {}),
+        };
+      }
+      return next;
+    });
+    setWho(characterOfModel(id));
+    setChosenModel(id);
+    setChosenPlan(room === "many" ? nextPlan : billingGroup);
+  };
 
   return {
     usable,
@@ -338,6 +419,12 @@ export function useJoinPricing({
     plansOf,
     companions,
     brought,
+    recommendedCompanions,
+    recommendedOn,
+    allSelectableCompanions,
+    allOn,
+    canClearBrought,
+    broughtCountOf,
     listed,
     frozen,
     along,
@@ -348,6 +435,7 @@ export function useJoinPricing({
     change,
     planName,
     withSaving,
+    bestSavingFor,
     modelOption,
     onlySaving,
     plan,
@@ -361,6 +449,10 @@ export function useJoinPricing({
     toggleAlong,
     bring,
     replan,
+    bringRecommended,
+    bringAll,
+    clearBrought,
+    makePrimary,
   };
 }
 

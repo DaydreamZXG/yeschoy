@@ -627,6 +627,16 @@ async fn probe_transports(
             ))
             .await?
         }
+        ToolId::Cursorpp => {
+            ctx.bounded(pasted_key::apply_cursorpp_probes(
+                origin,
+                &ctx.request.tool_id,
+                bindings,
+                leases,
+                transports,
+            ))
+            .await?
+        }
         _ => return Ok(()),
     }
     crate::probe_marks::record(

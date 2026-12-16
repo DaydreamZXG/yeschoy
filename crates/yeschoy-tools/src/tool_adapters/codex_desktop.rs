@@ -279,25 +279,6 @@ fn ensure_desktop_conversation_detail_mode(
     Ok(())
 }
 
-const OPENAI_FALLBACK_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
-fn uses_openai_effort_fallback(model: &str) -> bool {
-    let bare = model
-        .rsplit('/')
-        .next()
-        .unwrap_or(model)
-        .to_ascii_lowercase();
-    if bare.split('-').any(|part| part == "pro") {
-        return false;
-    }
-    matches!(bare.as_bytes(), [b'o', b'0'..=b'9', ..])
-        || bare
-            .strip_prefix("gpt-")
-            .and_then(|version| version.split(['.', '-']).next())
-            .and_then(|major| major.parse::<u32>().ok())
-            .is_some_and(|major| major >= 5)
-}
-
 fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, AdapterFailure> {
     let template = match transport {
         CodexTransport::DirectResponses => {
@@ -312,33 +293,49 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
         .ok_or(AdapterFailure::ConfigurationFailed(
             "configuration_parse_failed",
         ))?;
+    let profile = crate::tool_model_profile::resolve_profile_with_aliases(model);
     object.insert("slug".into(), serde_json::json!(model));
     object.insert(
         "display_name".into(),
-        serde_json::json!(crate::tool_model_profile::profile_any_case(model)
-            .map_or(model, |p| p.display_name.as_str())),
+        serde_json::json!(profile.map_or(model, |p| p.display_name.as_str())),
     );
     object.insert("description".into(), serde_json::json!(model));
     object.insert("priority".into(), serde_json::json!(0));
-    let profile = crate::tool_model_profile::profile_any_case(model);
     let effort_entry = |effort: &str| json!({"effort":effort,"description":effort});
-    let levels: Vec<_> = match profile {
-        Some(profile) => profile
-            .reasoning_levels
-            .iter()
-            .map(|effort| effort_entry(effort))
-            .collect(),
-        None if uses_openai_effort_fallback(model) => OPENAI_FALLBACK_EFFORTS
-            .into_iter()
-            .map(effort_entry)
-            .collect(),
-        None => Vec::new(),
+    let (levels, fallback_default): (Vec<_>, Option<&str>) = match profile {
+        Some(profile) => (
+            profile
+                .reasoning_levels
+                .iter()
+                .map(|effort| effort_entry(effort))
+                .collect(),
+            None,
+        ),
+        None => {
+            let (efforts, default_effort) =
+                crate::tool_model_profile::fallback_reasoning_levels(model);
+            (
+                efforts.iter().map(|effort| effort_entry(effort)).collect(),
+                default_effort,
+            )
+        }
     };
+    let default_level = profile
+        .and_then(|p| p.default_reasoning.as_deref())
+        .or(fallback_default)
+        .or_else(|| {
+            if levels.is_empty() {
+                None
+            } else if levels.iter().any(|level| level["effort"] == "medium") {
+                Some("medium")
+            } else if levels.iter().any(|level| level["effort"] == "high") {
+                Some("high")
+            } else {
+                levels.first().and_then(|level| level["effort"].as_str())
+            }
+        });
     object.insert("supported_reasoning_levels".into(), json!(levels));
-    object.insert(
-        "default_reasoning_level".into(),
-        json!(profile.and_then(|p| p.default_reasoning.as_deref())),
-    );
+    object.insert("default_reasoning_level".into(), json!(default_level));
     object.insert(
         "supports_reasoning_summaries".into(),
         json!(profile.is_some() && !levels.is_empty()),
@@ -1256,6 +1253,27 @@ mod tests {
             ("gpt-image-future", &[]),
             ("gpt-4-future", &[]),
             ("anthropic/claude-future", &[]),
+            (
+                "anthropic/claude-sonnet-5-preview",
+                &["low", "medium", "high", "max"],
+            ),
+            ("google/gemini-3.9-pro", &["none", "low", "medium", "high"]),
+            ("xai/grok-4.9", &["low", "medium", "high", "xhigh"]),
+            ("qwen3.9-max", &["none", "low", "medium", "high"]),
+            ("glm-5.9", &["none", "low", "medium", "high"]),
+            ("kimi-k3.5", &["none", "low", "medium", "high"]),
+            ("deepseek-flash", &["none", "low", "high", "max"]),
+            (
+                "deepseek/deepseek-flash-20260501",
+                &["none", "low", "high", "max"],
+            ),
+            ("deepseek-pro", &["none", "low", "high", "max"]),
+            (
+                "deepseek/DeepSeek-V4.9-Flash",
+                &["none", "low", "high", "max"],
+            ),
+            ("deepseek-v2-lite", &[]),
+            ("gemini-3-image-preview", &[]),
         ] {
             let catalog = bridge_catalog_models(&[model.into()]).unwrap();
             let entry = &catalog["models"][0];
@@ -1266,7 +1284,18 @@ mod tests {
                 .map(|level| level["effort"].as_str().unwrap())
                 .collect();
             assert_eq!(actual, expected, "{model}");
+            if expected.is_empty() {
+                assert!(entry["default_reasoning_level"].is_null(), "{model}");
+            } else {
+                assert!(entry["default_reasoning_level"].is_string(), "{model}");
+            }
         }
+        let astra = bridge_catalog_models(&["gpt-6.3-astra".into()]).unwrap();
+        assert_eq!(astra["models"][0]["default_reasoning_level"], "medium");
+        let flash = bridge_catalog_models(&["deepseek-flash".into()]).unwrap();
+        assert_eq!(flash["models"][0]["display_name"], "DeepSeek Flash");
+        assert_eq!(flash["models"][0]["default_reasoning_level"], "high");
+        assert_eq!(flash["models"][0]["supports_reasoning_summaries"], true);
     }
 
     #[test]

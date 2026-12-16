@@ -301,6 +301,198 @@ pub fn profile_any_case(id: &str) -> Option<&'static ModelProfile> {
     find_profile(id, true)
 }
 
+/// 常见中转站/聚合网关会在真实模型 ID 前加上厂商命名空间。
+const KNOWN_VENDOR_PREFIXES: [&str; 13] = [
+    "openai/",
+    "anthropic/",
+    "deepseek/",
+    "google/",
+    "xai/",
+    "x-ai/",
+    "qwen/",
+    "alibaba/",
+    "zhipu/",
+    "zai/",
+    "moonshot/",
+    "volcengine/",
+    "bytedance/",
+];
+
+const OPENAI_FALLBACK_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const DEEPSEEK_FALLBACK_EFFORTS: [&str; 4] = ["none", "low", "high", "max"];
+const CLAUDE_FALLBACK_EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
+const GROK_FALLBACK_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const STANDARD_FALLBACK_EFFORTS: [&str; 4] = ["none", "low", "medium", "high"];
+
+fn strip_known_vendor_prefix(id: &str) -> &str {
+    for prefix in KNOWN_VENDOR_PREFIXES {
+        if id
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            return &id[prefix.len()..];
+        }
+    }
+    id
+}
+
+/// 剥掉末尾常见日期戳（`-YYYY-MM-DD`、`-YYYYMMDD`、`-MMDD`），仅在精确查表未命中时尝试。
+fn strip_trailing_date_stamp(id: &str) -> Option<&str> {
+    let bytes = id.as_bytes();
+    if bytes.len() > 11
+        && bytes[bytes.len() - 11] == b'-'
+        && bytes[bytes.len() - 6] == b'-'
+        && bytes[bytes.len() - 3] == b'-'
+        && bytes[bytes.len() - 10..bytes.len() - 6]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 5..bytes.len() - 3]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 2..].iter().all(u8::is_ascii_digit)
+    {
+        return Some(&id[..bytes.len() - 11]);
+    }
+    if bytes.len() > 9
+        && bytes[bytes.len() - 9] == b'-'
+        && &bytes[bytes.len() - 8..bytes.len() - 6] == b"20"
+        && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit)
+    {
+        return Some(&id[..bytes.len() - 9]);
+    }
+    if bytes.len() > 5
+        && bytes[bytes.len() - 5] == b'-'
+        && bytes[bytes.len() - 4..].iter().all(u8::is_ascii_digit)
+    {
+        let month = (bytes[bytes.len() - 4] - b'0') * 10 + (bytes[bytes.len() - 3] - b'0');
+        let day = (bytes[bytes.len() - 2] - b'0') * 10 + (bytes[bytes.len() - 1] - b'0');
+        if (1..=12).contains(&month) && (1..=31).contains(&day) {
+            return Some(&id[..bytes.len() - 5]);
+        }
+    }
+    None
+}
+
+/// 先精确/大小写无关查目录；未命中时再尝试去掉已知厂商前缀和末尾日期戳。
+/// 适用于 Codex / OpenCode / OpenClaw 写模型目录与转发桥参数翻译，不改变
+/// `capability_profile` 的共享查找向量语义。
+pub fn resolve_profile_with_aliases(id: &str) -> Option<&'static ModelProfile> {
+    if let Some(found) = profile_any_case(id) {
+        return Some(found);
+    }
+    let bare = strip_known_vendor_prefix(id);
+    if bare != id {
+        if let Some(found) = profile_any_case(bare) {
+            return Some(found);
+        }
+    }
+    if let Some(trimmed) = strip_trailing_date_stamp(id) {
+        if let Some(found) = profile_any_case(trimmed) {
+            return Some(found);
+        }
+    }
+    if bare != id {
+        if let Some(trimmed) = strip_trailing_date_stamp(bare) {
+            if let Some(found) = profile_any_case(trimmed) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn leading_major_version(text: &str) -> Option<u32> {
+    text.split(['.', '-', '_']).next()?.parse::<u32>().ok()
+}
+
+fn is_non_chat_variant(bare: &str) -> bool {
+    bare.split(['-', '_', '.'])
+        .any(|part| matches!(part, "image" | "imagine" | "embedding" | "tts" | "whisper"))
+}
+
+fn is_deepseek_reasoning_alias(id: &str) -> bool {
+    let bare = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    let Some(rest) = bare.strip_prefix("deepseek-") else {
+        return false;
+    };
+    rest.starts_with("flash")
+        || rest.starts_with("pro")
+        || rest.starts_with("v4")
+        || rest.starts_with("reasoner")
+        || matches!(rest.as_bytes(), [b'r', b'0'..=b'9', ..])
+}
+
+/// 目录里尚未收录的新版本/中转站别名：对明确支持推理的主流家族给出安全默认档位
+/// 及推荐默认值；完全未知或非推理模型返回空，避免乱发 `reasoning_effort` 触发上游 400。
+pub fn fallback_reasoning_levels(id: &str) -> (&'static [&'static str], Option<&'static str>) {
+    let bare = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    if is_non_chat_variant(&bare) {
+        return (&[], None);
+    }
+    // OpenAI GPT-5+ / o1..o9（排除 -pro，因为 pro 档位规则不同）
+    if !bare.split('-').any(|part| part == "pro")
+        && (matches!(bare.as_bytes(), [b'o', b'1'..=b'9', ..])
+            || bare
+                .strip_prefix("gpt-")
+                .and_then(leading_major_version)
+                .is_some_and(|major| major >= 5))
+    {
+        return (&OPENAI_FALLBACK_EFFORTS, Some("medium"));
+    }
+    // DeepSeek V4 / Flash / Pro / Reasoner / R1+
+    if is_deepseek_reasoning_alias(&bare) {
+        return (&DEEPSEEK_FALLBACK_EFFORTS, Some("high"));
+    }
+    // Claude 4+ / 5+（要求明确主版本号，避免给模糊的 claude-future / 老版 claude-3 瞎猜）
+    if let Some(rest) = bare.strip_prefix("claude-") {
+        let version_tail = ["sonnet-", "opus-", "haiku-", "fable-", "mythos-"]
+            .iter()
+            .find_map(|role| rest.strip_prefix(role))
+            .unwrap_or(rest);
+        if leading_major_version(version_tail).is_some_and(|major| major >= 4) {
+            return (&CLAUDE_FALLBACK_EFFORTS, Some("high"));
+        }
+    }
+    // Gemini 2.5+ / 3+
+    if let Some(rest) = bare.strip_prefix("gemini-") {
+        if rest.starts_with("2.5") || leading_major_version(rest).is_some_and(|major| major >= 3) {
+            return (&STANDARD_FALLBACK_EFFORTS, Some("high"));
+        }
+    }
+    // Grok 4+
+    if let Some(rest) = bare.strip_prefix("grok-") {
+        if leading_major_version(rest).is_some_and(|major| major >= 4) {
+            return (&GROK_FALLBACK_EFFORTS, Some("high"));
+        }
+    }
+    // Qwen 3+ / QwQ
+    if bare.starts_with("qwq")
+        || bare
+            .strip_prefix("qwen-")
+            .or_else(|| bare.strip_prefix("qwen"))
+            .and_then(leading_major_version)
+            .is_some_and(|major| major >= 3)
+    {
+        return (&STANDARD_FALLBACK_EFFORTS, Some("high"));
+    }
+    // GLM 5+
+    if bare
+        .strip_prefix("glm-")
+        .or_else(|| bare.strip_prefix("glm"))
+        .and_then(leading_major_version)
+        .is_some_and(|major| major >= 5)
+    {
+        return (&STANDARD_FALLBACK_EFFORTS, Some("high"));
+    }
+    // Kimi K2.5+ / K3+
+    if let Some(rest) = bare.strip_prefix("kimi-k") {
+        if rest.starts_with("2.5") || leading_major_version(rest).is_some_and(|major| major >= 3) {
+            return (&STANDARD_FALLBACK_EFFORTS, Some("high"));
+        }
+    }
+    (&[], None)
+}
+
 fn find_profile(id: &str, any_case: bool) -> Option<&'static ModelProfile> {
     // Copy the &'static out before releasing the guard so the search itself
     // holds no lock.
@@ -394,7 +586,9 @@ pub fn supports_one_m_context(id: &str) -> bool {
 }
 
 pub fn is_deepseek(id: &str) -> bool {
-    profile(id).is_some_and(|p| p.reasoning_mode.as_deref() == Some("deepseek"))
+    resolve_profile_with_aliases(id)
+        .is_some_and(|p| p.reasoning_mode.as_deref() == Some("deepseek"))
+        || is_deepseek_reasoning_alias(id)
 }
 
 #[allow(dead_code)] // 供 vendored 转换器使用；桌面直连路径不再需要。
@@ -1279,6 +1473,75 @@ mod tests {
                 native_chat_catalog(Some(&merged), &["gpt-6-astra".into()], consumer),
                 merged
             );
+        }
+    }
+
+    #[test]
+    fn alias_normalization_and_family_reasoning_fallback_stay_conservative() {
+        // 前缀 + 日期戳归一后能命中真实目录条目
+        assert_eq!(
+            resolve_profile_with_aliases("deepseek/deepseek-flash-20260501").map(|p| p.id.as_str()),
+            Some("deepseek-flash")
+        );
+        assert_eq!(
+            resolve_profile_with_aliases("anthropic/claude-sonnet-4-6-20260501")
+                .map(|p| p.id.as_str()),
+            Some("claude-sonnet-4-6")
+        );
+        // 未知命名空间不会被瞎剥离
+        assert!(resolve_profile_with_aliases("org/deepseek-flash").is_none());
+
+        // 已知推理家族的未来版本拿到安全默认档位
+        assert_eq!(
+            fallback_reasoning_levels("claude-sonnet-5-preview"),
+            (&["low", "medium", "high", "max"][..], Some("high"))
+        );
+        assert_eq!(
+            fallback_reasoning_levels("google/gemini-3.9-pro"),
+            (&["none", "low", "medium", "high"][..], Some("high"))
+        );
+        assert_eq!(
+            fallback_reasoning_levels("xai/grok-4.9"),
+            (&["low", "medium", "high", "xhigh"][..], Some("high"))
+        );
+        assert_eq!(
+            fallback_reasoning_levels("qwen3.9-max"),
+            (&["none", "low", "medium", "high"][..], Some("high"))
+        );
+        assert_eq!(
+            fallback_reasoning_levels("glm-5.9"),
+            (&["none", "low", "medium", "high"][..], Some("high"))
+        );
+        assert_eq!(
+            fallback_reasoning_levels("kimi-k3.5"),
+            (&["none", "low", "medium", "high"][..], Some("high"))
+        );
+        assert_eq!(
+            fallback_reasoning_levels("deepseek-v4.9-flash"),
+            (&["none", "low", "high", "max"][..], Some("high"))
+        );
+
+        // 未知 DeepSeek 推理别名在转发桥里也按 DeepSeek thinking 规则翻译
+        let mut off = json!({"model": "deepseek-v4.9-flash"});
+        apply_chat_effort(&mut off, "deepseek-v4.9-flash", "none");
+        assert_eq!(off["thinking"]["type"], "disabled");
+        assert!(off.get("reasoning_effort").is_none());
+
+        // 老旧/非推理/生图/完全未知模型保持空，不触发上游 400
+        for model in [
+            "unknown/model",
+            "gpt-4-future",
+            "gpt-5-pro",
+            "gpt-image-future",
+            "gemini-3-image-preview",
+            "grok-4-imagine",
+            "deepseek-v2-lite",
+            "claude-3-haiku",
+            "anthropic/claude-future",
+            "glm-4-air",
+            "qwen2.5-72b",
+        ] {
+            assert_eq!(fallback_reasoning_levels(model), (&[][..], None), "{model}");
         }
     }
 }

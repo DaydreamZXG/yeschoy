@@ -363,11 +363,9 @@ describe("接入：选应用、选人、点一下", () => {
   ];
 
   const alongBox = () => screen.getByTestId("kaifan-join-along");
-  const openAlong = () =>
-    fireEvent.click(within(alongBox()).getByRole("button"));
 
   it("一次带上好几个型号，每个型号用自己挑的方案", async () => {
-    setup({
+    const props = setup({
       initialApp: "codex_desktop",
       models: [
         priced("claude-sonnet-4-5-20250929", ["default", "promo"]),
@@ -376,10 +374,9 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    expect(within(alongBox()).getByRole("button")).toHaveTextContent(
-      "还能一起带上别的型号",
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 1 个",
     );
-    openAlong();
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes).toHaveLength(2);
     fireEvent.click(boxes[0]);
@@ -391,6 +388,7 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByTestId("kaifan-join-along-count")).toHaveTextContent(
       "另带 2 个型号",
     );
+    expect(go()).toHaveTextContent("一键接入 3 个模型");
     answer("ready", "configuration_ready");
     fireEvent.click(go());
     await waitFor(() => expect(activate).toHaveBeenCalled());
@@ -403,6 +401,113 @@ describe("接入：选应用、选人、点一下", () => {
         { modelId: "deepseek-v4-flash", billingGroup: "default" },
       ],
     });
+    await waitFor(() => expect(props.onJoined).toHaveBeenCalled());
+    expect(props.onJoined).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelId: "claude-sonnet-4-5-20250929",
+        models: [
+          "claude-sonnet-4-5-20250929",
+          "deepseek-v4",
+          "deepseek-v4-flash",
+        ],
+      }),
+    );
+  });
+
+  it("一键带齐各家热门 / 全部带上 / 只留默认，同学卡片同步显示附带数量角标", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        priced("claude-sonnet-4-5-20250929", ["default"]),
+        priced("gpt-5", ["default"]),
+        priced("deepseek-v4", ["default"]),
+        priced("deepseek-v4-flash", ["default"]),
+      ],
+    });
+    await ready();
+    // 首次接入默认只选 1 个
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 1 个",
+    );
+    // 点一下「一键带齐各家热门」：每位其他同学各挑 1 个推荐型号
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 3 个",
+    );
+    expect(screen.getByTestId("kaifan-join-card-extra-gpt")).toHaveTextContent(
+      "+1",
+    );
+    expect(screen.getByTestId("kaifan-join-card-extra-ds")).toHaveTextContent(
+      "+1",
+    );
+    // 点「全部带上」：把剩下的型号也全勾选上
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 4 个",
+    );
+    expect(screen.getByTestId("kaifan-join-card-extra-ds")).toHaveTextContent(
+      "+2",
+    );
+    // 点「只留默认」：退回 1 个
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-clear"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 1 个",
+    );
+    expect(screen.queryByTestId("kaifan-join-card-extra-ds")).toBeNull();
+  });
+
+  it("已选标签条可以一键把附带模型设为默认主用，不丢原主用，也能直接点 × 移除", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        priced("claude-sonnet-4-5-20250929", ["default", "promo"]),
+        priced("deepseek-v4", ["default", "promo"]),
+      ],
+    });
+    await ready();
+    fireEvent.click(within(alongBox()).getByRole("checkbox"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 2 个",
+    );
+    // 把 DeepSeek V4 设为默认主用：原主用 Claude Sonnet 4.5 留在附带里
+    fireEvent.click(screen.getByLabelText("把 DeepSeek V4 设为默认主用"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 2 个",
+    );
+    expect(screen.getByTestId("kaifan-join-card-extra-cla")).toHaveTextContent(
+      "+1",
+    );
+    // 从已选条里点 × 取消带上 Claude Sonnet 4.5
+    fireEvent.click(screen.getByLabelText("取消带上 Claude Sonnet 4.5"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 1 个",
+    );
+  });
+
+  it("多模型接入后的登场页说清共接入几个模型和附带名单", () => {
+    render(
+      <Reveal
+        joined={{
+          toolId: "codex_desktop",
+          who: "cla",
+          modelId: "claude-sonnet-4-5-20250929",
+          models: ["claude-sonnet-4-5-20250929", "deepseek-v4", "gpt-5"],
+          opened: true,
+          terminal: false,
+          skipped: [],
+        }}
+        opening={false}
+        openFailed={false}
+        onOpen={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("kaifan-reveal-models")).toHaveTextContent(
+      /共装进 3 个模型.*DeepSeek V4.*GPT-5/,
+    );
+    expect(screen.getByTestId("kaifan-reveal")).toHaveTextContent(
+      "本次共接入 3 个模型",
+    );
   });
 
   it("原来名单里的型号默认带着；去掉勾就不再写进去", async () => {
@@ -419,10 +524,9 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    expect(within(alongBox()).getByRole("button")).toHaveTextContent(
-      "一起带上 1 个型号",
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 2 个",
     );
-    openAlong();
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes[0]).toBeChecked();
     expect(boxes[1]).not.toBeChecked();
@@ -452,7 +556,6 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    openAlong();
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes[0]).toBeChecked();
     expect(boxes[0]).toBeDisabled();
@@ -559,11 +662,14 @@ describe("接入：选应用、选人、点一下", () => {
     );
   });
 
-  it("Cline 一次只认一个型号：不给一起带上", async () => {
+  it("Cline 一次只认一个型号：不给多选，给出单模型提示", async () => {
     found([target("cline")]);
     setup({ initialApp: "cline" });
     await ready();
     expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-single-only")).toHaveTextContent(
+      /Cline 每次只支持 1 个模型/,
+    );
   });
 
   it("Pi 只有一把密钥：带上的型号跟她同一个方案，不给另选", async () => {
@@ -580,7 +686,6 @@ describe("接入：选应用、选人、点一下", () => {
     fireEvent.change(screen.getByTestId("kaifan-join-plan-select"), {
       target: { value: "promo" },
     });
-    openAlong();
     // 没有 promo 的型号带不上。
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes).toHaveLength(1);
@@ -2328,16 +2433,33 @@ describe("接入 Cursor++", () => {
     expect(activate.mock.calls[0][0].toolId).toBe("cursorpp");
   });
 
-  it("没装就照实说，不替他装，给出自己装的步骤和风险", async () => {
+  it("没装时保留风险说明和手动命令，勾上同意后可一键通过本机 npx 安装并接入", async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     found([target("cursorpp", { status: "not_found", installations: [] })]);
+    installer.mockImplementation(async (toolId, action) => {
+      if (action === "start") {
+        return installing({
+          toolId,
+          phase: "installed",
+          disposition: "created",
+          canCancel: false,
+          installationId: "cursorpp-home",
+        });
+      }
+      return installing({
+        toolId,
+        jobId: "",
+        phase: "idle",
+        mode: "automatic",
+        canCancel: false,
+      });
+    });
     setup({ initialApp: "cursorpp" });
     const note = await screen.findByTestId("kaifan-join-absent");
-    expect(note.textContent).toContain("不替你安装");
+    expect(note.textContent).toContain("npx");
     expect(note.querySelector("button")).toBeNull();
     expect(screen.queryByTestId("kaifan-join-go")).toBeNull();
-    expect(screen.queryByTestId("kaifan-join-cursorpp-consent")).toBeNull();
 
     const guide = screen.getByTestId("kaifan-join-cursorpp-guide");
     expect(guide).toHaveTextContent("Node.js 18");
@@ -2354,7 +2476,61 @@ describe("接入 Cursor++", () => {
     expect(
       await within(guide).findByRole("button", { name: "已复制" }),
     ).toBeTruthy();
-    expect(activate).not.toHaveBeenCalled();
+
+    const installBtn = await screen.findByTestId("kaifan-join-install-go");
+    const consent = screen.getByTestId("kaifan-join-cursorpp-consent");
+    expect(consent.textContent).toContain("npx");
+    const box = consent.querySelector("input") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(installBtn).toBeDisabled();
+
+    fireEvent.click(box);
+    expect(installBtn).not.toBeDisabled();
+
+    answer("connected", "connected");
+    fireEvent.click(installBtn);
+    await waitFor(() =>
+      expect(installer).toHaveBeenCalledWith(
+        "cursorpp",
+        "start",
+        "",
+        expect.objectContaining({ lineId: expect.any(String) }),
+      ),
+    );
+    await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      toolId: "cursorpp",
+      installationId: "cursorpp-home",
+      installationJobId: "job-1",
+    });
+  });
+
+  it("安装 Cursor++ 的常见前置报错会翻成对应提示", () => {
+    const map = (reasonCode: string) =>
+      installOutcome(
+        installing({
+          toolId: "cursorpp",
+          phase: "failed",
+          canCancel: false,
+          reasonCode,
+        }),
+      );
+    expect(map("node_required")).toMatchObject({
+      kind: "installNodeRequired",
+      action: "install",
+    });
+    expect(map("node_too_old")).toMatchObject({
+      kind: "installNodeTooOld",
+      action: "install",
+    });
+    expect(map("cursor_not_found")).toMatchObject({
+      kind: "installCursorMissing",
+      action: "install",
+    });
+    expect(map("cursor_install_access_denied")).toMatchObject({
+      kind: "installAccessDenied",
+      action: "install",
+    });
   });
 
   it("装好了 Cursor++ 就不再出安装步骤", async () => {

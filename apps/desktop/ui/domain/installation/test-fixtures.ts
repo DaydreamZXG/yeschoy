@@ -27,7 +27,9 @@ export function installationInspectionFixture(
     toolId: request.toolId as ActivationToolId,
     jobId: "",
     phase: "idle",
-    mode: ["claude_desktop", "codex_desktop"].includes(String(request.toolId))
+    mode: ["claude_desktop", "codex_desktop", "cursorpp"].includes(
+      String(request.toolId),
+    )
       ? "automatic"
       : "guided",
     downloadedBytes: 0,

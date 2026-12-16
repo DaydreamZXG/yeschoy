@@ -85,8 +85,12 @@ export function JoinFooter({
           </em>
         )}
       </p>
-      {Consent && !missing && (
-        <Consent checked={cursorppAllowed} onChange={setCursorppAllowed} />
+      {Consent && (!missing || (absent && selfInstall)) && (
+        <Consent
+          checked={cursorppAllowed}
+          onChange={setCursorppAllowed}
+          installing={absent && selfInstall}
+        />
       )}
       <i />
       {retired && onOpen && kept && !broken && (
@@ -129,7 +133,14 @@ export function JoinFooter({
         <button
           type="button"
           className="go"
-          disabled={!modelId || barred || retired || unpriced}
+          data-testid="kaifan-join-install-go"
+          disabled={
+            !modelId ||
+            barred ||
+            retired ||
+            unpriced ||
+            (!!extras.requiresConsent && !cursorppAllowed)
+          }
           onClick={() => void fetchAndJoin()}
         >
           {t("screens.join.installGo", { app: appName })}
@@ -162,9 +173,12 @@ export function JoinFooter({
               ? `screens.join.mendGo.${broken}`
               : change
                 ? `screens.join.alreadyGo.${change}`
-                : "screens.join.go",
+                : brought.length > 0
+                  ? "screens.join.goMany"
+                  : "screens.join.go",
             {
               name,
+              count: 1 + brought.length,
             },
           )}
         </button>

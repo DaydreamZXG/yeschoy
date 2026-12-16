@@ -90,16 +90,23 @@ const PROFILE_FIELDS: [&str; 6] = [
 /// 得写明（不写它就不让发图），上下文长度不写它就不知道什么时候该压缩。
 fn model_entry(id: &str) -> Value {
     let mut entry = serde_json::json!({ "name": id });
-    let Some(profile) = crate::tool_model_profile::profile_any_case(id) else {
-        return entry;
-    };
-    if !profile.reasoning_levels.is_empty() {
-        let variants: Map<String, Value> = profile
+    let profile = crate::tool_model_profile::resolve_profile_with_aliases(id);
+    let levels: Vec<&str> = match profile {
+        Some(profile) => profile
             .reasoning_levels
+            .iter()
+            .map(String::as_str)
+            .collect(),
+        None => crate::tool_model_profile::fallback_reasoning_levels(id)
+            .0
+            .to_vec(),
+    };
+    if !levels.is_empty() {
+        let variants: Map<String, Value> = levels
             .iter()
             .map(|level| {
                 (
-                    level.clone(),
+                    (*level).to_owned(),
                     serde_json::json!({ "reasoningEffort": level }),
                 )
             })
@@ -107,6 +114,9 @@ fn model_entry(id: &str) -> Value {
         entry["reasoning"] = true.into();
         entry["variants"] = Value::Object(variants);
     }
+    let Some(profile) = profile else {
+        return entry;
+    };
     if let Some(input) = &profile.input {
         let input: Vec<&str> = input
             .iter()

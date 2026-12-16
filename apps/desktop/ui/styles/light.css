@@ -354,6 +354,68 @@
   border-color: var(--c);
   box-shadow: 0 10px 28px -12px var(--c);
 }
+[data-theme="light"] .cd[data-brought]:not([aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--c) 10%, #fff);
+  border-color: color-mix(in srgb, var(--c) 55%, rgba(20, 32, 74, 0.16));
+}
+[data-theme="light"] .cd .card-extra {
+  background: color-mix(in srgb, var(--c) 24%, #fff);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--c) 55%, rgba(20, 32, 74, 0.18));
+}
+[data-theme="light"] .along-single {
+  background: rgba(20, 32, 74, 0.03);
+  border-color: rgba(20, 32, 74, 0.16);
+}
+[data-theme="light"] .along {
+  background: rgba(255, 255, 255, 0.74);
+  border-color: rgba(20, 32, 74, 0.12);
+}
+[data-theme="light"] .along-title b,
+[data-theme="light"] .along-group-head b,
+[data-theme="light"] .model-chip label,
+[data-theme="light"] .selected-pill {
+  color: var(--ink);
+}
+[data-theme="light"] .along-badge,
+[data-theme="light"] .model-chip-save {
+  color: var(--ok-ink);
+}
+[data-theme="light"] .along-badge {
+  background: rgba(17, 136, 90, 0.12);
+  border-color: rgba(17, 136, 90, 0.28);
+}
+[data-theme="light"] .join-presets .sm[aria-pressed="true"],
+[data-theme="light"] .along-tab[aria-selected="true"] {
+  color: #fff;
+  background: var(--solid);
+  border-color: var(--solid);
+}
+[data-theme="light"] .selected-pill {
+  background: color-mix(in srgb, var(--c) 14%, #fff);
+  border-color: color-mix(in srgb, var(--c) 45%, rgba(20, 32, 74, 0.16));
+}
+[data-theme="light"] .selected-pill.is-primary {
+  background: color-mix(in srgb, var(--c) 22%, #fff);
+  border-color: var(--c);
+}
+[data-theme="light"] .pill-star:hover,
+[data-theme="light"] .pill-remove:hover {
+  color: var(--ink);
+  background: rgba(20, 32, 74, 0.1);
+}
+[data-theme="light"] .along-tab,
+[data-theme="light"] .model-chip {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(20, 32, 74, 0.12);
+}
+[data-theme="light"] .model-chip[data-checked] {
+  background: color-mix(in srgb, var(--c) 16%, #fff);
+  border-color: var(--c);
+}
+[data-theme="light"] .along-group-head small {
+  color: color-mix(in srgb, var(--c) 58%, #14204a);
+}
 [data-theme="light"] .work {
   background: rgba(246, 248, 252, 0.97);
 }

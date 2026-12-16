@@ -161,7 +161,7 @@ fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
                     .iter()
                     .any(|t| record.codex_transport.as_deref() == Some(t.credential_value()))))
         && (record.claude_transport.is_none()
-            || (matches!(tool_id, "claude_code" | "claude_desktop")
+            || (matches!(tool_id, "claude_code" | "claude_desktop" | "cursorpp")
                 && matches!(
                     record.claude_transport.as_deref(),
                     Some("direct_anthropic" | "chat_bridge")
@@ -172,7 +172,9 @@ fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
                     .chars()
                     .any(|value| value.is_control() || value.is_whitespace())))
         && (tool_id != "claude_desktop" || !local.is_empty())
-        && (record.claude_transport.as_deref() != Some("chat_bridge") || !local.is_empty())
+        && (tool_id == "cursorpp"
+            || record.claude_transport.as_deref() != Some("chat_bridge")
+            || !local.is_empty())
         && (record.models.is_empty() || model_set_is_valid(tool_id, record))
 }
 
@@ -1023,11 +1025,14 @@ mod tests {
             models: vec![],
         };
         assert!(record_is_valid("claude_code", &record));
+        assert!(record_is_valid("cursorpp", &record));
         record.claude_transport = Some("chat_bridge".into());
         assert!(!record_is_valid("claude_code", &record));
+        assert!(record_is_valid("cursorpp", &record));
         record.local_gateway_token = Some(format!("ycg-{}", "a".repeat(64)));
         assert!(record_is_valid("claude_code", &record));
         assert!(record_is_valid("claude_desktop", &record));
+        assert!(record_is_valid("cursorpp", &record));
         assert!(!record_is_valid("pi", &record));
     }
 }

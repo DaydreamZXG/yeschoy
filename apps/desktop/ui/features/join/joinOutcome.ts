@@ -37,6 +37,10 @@ export type JoinKind =
   | "installOffline"
   | "installBad"
   | "installFull"
+  | "installNodeRequired"
+  | "installNodeTooOld"
+  | "installCursorMissing"
+  | "installAccessDenied"
   | "installFailed"
   | "installUnseen"
   | "installFound";
@@ -267,6 +271,13 @@ export function installOutcome(
   if (OFFLINE.has(reason)) return outcome("installOffline", "install");
   if (NOT_GENUINE.has(reason)) return outcome("installBad", "install");
   if (reason === "disk_full") return outcome("installFull", "install");
+  if (reason === "node_required")
+    return outcome("installNodeRequired", "install");
+  if (reason === "node_too_old") return outcome("installNodeTooOld", "install");
+  if (reason === "cursor_not_found")
+    return outcome("installCursorMissing", "install");
+  if (reason === "cursor_install_access_denied")
+    return outcome("installAccessDenied", "install");
   return outcome("installFailed", "install");
 }
 

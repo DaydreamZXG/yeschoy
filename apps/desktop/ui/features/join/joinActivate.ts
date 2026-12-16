@@ -193,16 +193,21 @@ export function useJoinActivate({
         ? { kind: "retry", mood: "panic", action: "retry" }
         : joinOutcome(result);
     if (next.kind === "done" || next.kind === "written") {
+      const skipped = [
+        ...new Set((result.skipped ?? []).map((item) => item.modelId)),
+      ];
+      const activeModels = bindings(group)
+        .map((item) => item.modelId)
+        .filter((id) => !skipped.includes(id));
       onJoined({
         toolId: app,
         who,
         modelId,
+        ...(activeModels.length > 1 ? { models: activeModels } : {}),
         opened: next.kind === "done",
         terminal: inTerminal(app, at),
         why: next.why,
-        skipped: [
-          ...new Set((result.skipped ?? []).map((item) => item.modelId)),
-        ],
+        skipped,
       });
       return;
     }

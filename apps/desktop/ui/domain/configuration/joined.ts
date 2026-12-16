@@ -5,6 +5,8 @@ export interface Joined {
   toolId: ActivationToolId;
   who: RosterId;
   modelId: string;
+  /** 本次实际接入的全部型号（首项是默认主用）。单模型或旧调用方可以不传。 */
+  models?: string[];
   /** 应用有没有替用户打开。没打开时照实说，不说成「已经在用了」。 */
   opened: boolean;
   /** 打开的是终端窗口，不是应用窗口。 */

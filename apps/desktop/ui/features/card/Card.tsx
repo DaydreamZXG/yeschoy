@@ -29,9 +29,17 @@ import {
   type CardPicks,
 } from "../../domain/configuration/cardInfo";
 import { Drawer } from "../../shared/Drawer";
-import { drawerSpeaker, type RosterId } from "../../domain/roster/roster";
+import {
+  characterOfModel,
+  drawerSpeaker,
+  type RosterId,
+} from "../../domain/roster/roster";
 import { sound } from "../../platform/sound/sound";
-import { workerOf } from "../../domain/configuration/connectionState";
+import {
+  connectionModels,
+  isConnected,
+  workerOf,
+} from "../../domain/configuration/connectionState";
 
 interface Props {
   open: boolean;
@@ -72,16 +80,36 @@ export function Card({
 }: Props) {
   const { t } = useTranslation();
   const name = t(`roster.${who}.name`);
-  // 她在哪些应用里干活，各自用的是哪个型号和方案（接入时存下来的那份）。
+  // 她在哪些应用里干活：既包括她是默认主用的，也包括被一起带上当备用模型的。
   const jobs = [...WORKBENCH_APPS, ...RETIRED_APPS].flatMap((app) => {
     const saved = connections?.find((item) => item.toolId === app.id);
-    return saved && workerOf(saved) === who
+    if (!saved || !isConnected(saved.state)) return [];
+    const total = connectionModels(saved).length;
+    if (workerOf(saved) === who) {
+      return [
+        {
+          id: app.id,
+          name: appDisplayName(app.id, app.name, t),
+          modelId: saved.modelId,
+          planId: saved.billingGroup,
+          primary: true,
+          extraCount: Math.max(0, total - 1),
+          saved,
+        },
+      ];
+    }
+    const companion = (saved.models ?? []).find(
+      (item) => item.modelId && characterOfModel(item.modelId) === who,
+    );
+    return companion
       ? [
           {
             id: app.id,
             name: appDisplayName(app.id, app.name, t),
-            modelId: saved.modelId,
-            planId: saved.billingGroup,
+            modelId: companion.modelId,
+            planId: companion.billingGroup,
+            primary: false,
+            extraCount: 0,
             saved,
           },
         ]
@@ -91,7 +119,9 @@ export function Card({
   // 接好的那份，不拿一个默认的出来说「要重新接入」。
   // 她接着好几个应用时说的是头一个，点「去接入」也是带着这一个过去。
   // 退役的应用接不了，「去接入」不往那儿带。
-  const first = jobs.find((job) => !isRetiredApp(job.id));
+  const first =
+    jobs.find((job) => job.primary && !isRetiredApp(job.id)) ??
+    jobs.find((job) => !isRetiredApp(job.id));
   const modelId = joinModel(who, ids, first?.saved, picks);
   const model = models.find((item) => item.id === modelId);
   const plans = useMemo(() => plansOf(model), [model]);
@@ -149,15 +179,17 @@ export function Card({
 
   // 名片上改的是「下次接入用什么」。已经接好的应用不会被悄悄改掉；只有
   // 再接入一次真的会换型号或方案时才提醒。
-  const stale = jobs.some((job) => {
-    const next = joinModel(who, ids, job.saved, picks);
-    if (next !== job.modelId) return true;
-    const wanted = pickedPlan(
-      models.find((item) => item.id === next),
-      picks,
-    );
-    return !!wanted && !!job.planId && wanted !== job.planId;
-  });
+  const stale = jobs
+    .filter((job) => job.primary)
+    .some((job) => {
+      const next = joinModel(who, ids, job.saved, picks);
+      if (next !== job.modelId) return true;
+      const wanted = pickedPlan(
+        models.find((item) => item.id === next),
+        picks,
+      );
+      return !!wanted && !!job.planId && wanted !== job.planId;
+    });
 
   return (
     <Drawer
@@ -325,6 +357,10 @@ export function Card({
                 <span>
                   {modelDisplayName(job.modelId)}
                   {job.planId && ` · ${planName(job.planId)}`}
+                  {!job.primary && ` · ${t("screens.card.broughtJob")}`}
+                  {job.primary &&
+                    job.extraCount > 0 &&
+                    ` · ${t("screens.card.moreModels", { count: job.extraCount })}`}
                 </span>
               </li>
             ))}

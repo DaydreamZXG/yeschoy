@@ -29,9 +29,27 @@ pub fn providers_path(home: &Path) -> PathBuf {
     config_dir(home).join("providers.json")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderKind {
+    OpenAiChat,
+    Anthropic,
+}
+
+impl ProviderKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiChat => "openai-chat",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+
 fn is_owned_provider(provider: &Value) -> bool {
     provider.get("name").and_then(Value::as_str) == Some(VENDOR)
-        && provider.get("type").and_then(Value::as_str) == Some("openai-chat")
+        && matches!(
+            provider.get("type").and_then(Value::as_str),
+            Some("openai-chat" | "anthropic")
+        )
         && provider
             .get("id")
             .and_then(Value::as_str)
@@ -122,24 +140,43 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     changed.then_some(bytes)
 }
 
-/// One provider per scoped key: each billing group has its own key.
-fn owned_providers(base_url: &str, credential: &ToolCredential) -> Result<Vec<Value>, ()> {
-    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+fn provider_endpoint(route: &ToolCredential) -> (ProviderKind, String) {
+    if route.claude_transport.as_deref() == Some("direct_anthropic")
+        && !crate::provider_presets::anthropic_bearer(&route.origin)
+    {
+        if let Some(base_url) = crate::provider_presets::anthropic_base(&route.origin) {
+            return (ProviderKind::Anthropic, base_url);
+        }
+    }
+    (
+        ProviderKind::OpenAiChat,
+        crate::provider_presets::openai_base(&route.origin),
+    )
+}
+
+/// One provider per (scoped key, wire protocol): each billing group has its own key,
+/// and Anthropic vs OpenAI Chat routes need separate Cursor++ providers.
+fn owned_providers(credential: &ToolCredential) -> Result<Vec<Value>, ()> {
+    let mut groups: Vec<(String, ProviderKind, String, Vec<Value>)> = Vec::new();
     for id in credential.model_ids() {
         let route = credential.resolve_model(&id).map_err(|_| ())?;
         let key = route.upstream_key().to_owned();
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, models)) => models.push(model_entry(&id)),
-            None => groups.push((key, vec![model_entry(&id)])),
+        let (kind, base_url) = provider_endpoint(&route);
+        match groups
+            .iter_mut()
+            .find(|(k, p, u, _)| *k == key && *p == kind && *u == base_url)
+        {
+            Some((_, _, _, models)) => models.push(model_entry(&id)),
+            None => groups.push((key, kind, base_url, vec![model_entry(&id)])),
         }
     }
     Ok(groups
         .into_iter()
-        .map(|(key, models)| {
+        .map(|(key, kind, base_url, models)| {
             json!({
                 "id": PROVIDER_PREFIX,
                 "name": VENDOR,
-                "type": "openai-chat",
+                "type": kind.as_str(),
                 "baseUrl": base_url,
                 "auth": {"kind": "apiKey", "value": key},
                 "models": models,
@@ -217,8 +254,7 @@ pub(crate) fn prepare(
     let path = providers_path(home);
     let before = common::snapshot(&path)
         .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_read_failed"))?;
-    let base_url = crate::provider_presets::openai_base(&credential.origin);
-    let mut expected = owned_providers(&base_url, credential)
+    let mut expected = owned_providers(credential)
         .map_err(|_| AdapterFailure::ConfigurationFailed("invalid_request"))?;
     let after = render(before.as_deref(), &mut expected)
         .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_parse_failed"))?;
@@ -309,6 +345,9 @@ impl super::PreparedChange for Prepared {
     }
 }
 
+static INSTALL_GUIDE: super::InstallGuide =
+    super::InstallGuide::hub("https://github.com/CometixSpace/CCursor");
+
 pub(crate) struct Adapter;
 
 impl super::ToolAdapter for Adapter {
@@ -330,6 +369,10 @@ impl super::ToolAdapter for Adapter {
 
     fn handoff(&self) -> super::Handoff {
         super::Handoff::Nothing
+    }
+
+    fn install_guide(&self) -> Option<&'static super::InstallGuide> {
+        Some(&INSTALL_GUIDE)
     }
 }
 
@@ -405,7 +448,7 @@ mod tests {
 
     #[test]
     fn reconnecting_replaces_ours_instead_of_stacking() {
-        let owned = || owned_providers("https://yeschoy.com/v1", &credential()).unwrap();
+        let owned = || owned_providers(&credential()).unwrap();
         let first = render(None, &mut owned()).unwrap();
         let again = render(Some(&first), &mut owned()).unwrap();
         assert_eq!(first, again);
@@ -413,13 +456,13 @@ mod tests {
 
     #[test]
     fn never_takes_an_id_one_of_the_users_providers_has() {
-        for name in ["My relay", VENDOR] {
+        for (name, kind) in [("My relay", "anthropic"), (VENDOR, "openai-responses")] {
             let existing = serde_json::to_vec(&json!({"providers": [
-                {"id": "yeschoy", "name": name, "type": "anthropic", "models": []},
+                {"id": "yeschoy", "name": name, "type": kind, "models": []},
                 {"id": "yeschoy-3", "name": "Other", "type": "gemini", "models": []}
             ]}))
             .unwrap();
-            let mut owned = owned_providers("https://yeschoy.com/v1", &credential()).unwrap();
+            let mut owned = owned_providers(&credential()).unwrap();
             let root: Value =
                 serde_json::from_slice(&render(Some(&existing), &mut owned).unwrap()).unwrap();
             let ids: Vec<&str> = root["providers"]
@@ -443,7 +486,7 @@ mod tests {
             {"id": "yeschoy", "name": "My relay", "type": "anthropic", "models": []}
         ]}))
         .unwrap();
-        let owned = || owned_providers("https://yeschoy.com/v1", &credential()).unwrap();
+        let owned = || owned_providers(&credential()).unwrap();
         let first: Value =
             serde_json::from_slice(&render(Some(&existing), &mut owned()).unwrap()).unwrap();
         let ours = first["providers"][0].clone();
@@ -452,6 +495,95 @@ mod tests {
         let mut again = owned();
         render(Some(&freed), &mut again).unwrap();
         assert_eq!(again[0]["id"], "yeschoy-2");
+    }
+
+    #[test]
+    fn uses_anthropic_provider_for_direct_anthropic_routes_and_splits_mixed_protocols() {
+        let home = common::temporary_working_directory("cursorpp-anthropic").unwrap();
+        std::fs::create_dir_all(config_dir(&home)).unwrap();
+        let routes = vec![
+            ToolModelRoute {
+                model_id: "claude-sonnet-4-6".into(),
+                billing_group: "default".into(),
+                api_key: "synthetic-cursorpp-key-a".into(),
+                origin: "https://relay.example.com".into(),
+                claude_transport: Some("direct_anthropic".into()),
+                codex_transport: None,
+            },
+            ToolModelRoute {
+                model_id: "gpt-5".into(),
+                billing_group: "default".into(),
+                api_key: "synthetic-cursorpp-key-a".into(),
+                origin: "https://relay.example.com".into(),
+                claude_transport: Some("chat_bridge".into()),
+                codex_transport: None,
+            },
+        ];
+        let cred = ToolCredential {
+            pasted_key: false,
+            api_key: routes[0].api_key.clone(),
+            origin: routes[0].origin.clone(),
+            model_id: routes[0].model_id.clone(),
+            local_gateway_token: None,
+            claude_transport: routes[0].claude_transport.clone(),
+            codex_transport: None,
+            models: routes,
+        };
+        let mut prepared = prepare(&home, &cred).unwrap();
+        prepared.commit().unwrap();
+        let root: Value =
+            serde_json::from_slice(&std::fs::read(providers_path(&home)).unwrap()).unwrap();
+        let providers = root["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0]["id"], "yeschoy");
+        assert_eq!(providers[0]["type"], "anthropic");
+        assert_eq!(providers[0]["baseUrl"], "https://relay.example.com");
+        assert_eq!(providers[0]["models"][0]["id"], "claude-sonnet-4-6");
+        assert_eq!(providers[1]["id"], "yeschoy-2");
+        assert_eq!(providers[1]["type"], "openai-chat");
+        assert_eq!(providers[1]["baseUrl"], "https://relay.example.com/v1");
+        assert_eq!(providers[1]["models"][0]["id"], "gpt-5");
+        assert!(is_owned_provider(&providers[0]));
+        assert!(is_owned_provider(&providers[1]));
+
+        let mut cleaned = root.clone();
+        crate::tool_adapters::recovery::ToolRecovery::legacy_clean(
+            &Recovery,
+            &Legacy {
+                tool: crate::tool_registry::ToolId::Cursorpp,
+                path: &providers_path(&home),
+                credential: &cred,
+                origin_v1: format!("{}/v1", cred.origin),
+                owns_mode: false,
+            },
+            &mut cleaned,
+        )
+        .unwrap();
+        assert_eq!(cleaned["providers"].as_array().unwrap().len(), 0);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn falls_back_to_openai_chat_when_vendor_lacks_x_api_key_anthropic_endpoint() {
+        for (origin, expected_base) in [
+            ("https://api.openai.com", "https://api.openai.com/v1"),
+            ("https://ollama.com", "https://ollama.com/v1"),
+        ] {
+            let cred = ToolCredential {
+                pasted_key: true,
+                api_key: "synthetic-cursorpp-key-a".into(),
+                origin: origin.into(),
+                model_id: "claude-sonnet-4-6".into(),
+                local_gateway_token: None,
+                claude_transport: Some("direct_anthropic".into()),
+                codex_transport: None,
+                models: vec![],
+            };
+            let providers = owned_providers(&cred).unwrap();
+            assert_eq!(providers.len(), 1, "{origin}");
+            assert_eq!(providers[0]["type"], "openai-chat", "{origin}");
+            assert_eq!(providers[0]["baseUrl"], expected_base, "{origin}");
+        }
     }
 
     #[test]

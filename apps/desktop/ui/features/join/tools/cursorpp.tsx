@@ -3,7 +3,11 @@ import { useTranslation } from "react-i18next";
 import { copyText } from "../../../platform/clipboard";
 import type { JoinToolConsentProps, JoinToolExtras } from "./index";
 
-function CursorppConsent({ checked, onChange }: JoinToolConsentProps) {
+function CursorppConsent({
+  checked,
+  onChange,
+  installing,
+}: JoinToolConsentProps) {
   const { t } = useTranslation();
   return (
     <label className="cl-note" data-testid="kaifan-join-cursorpp-consent">
@@ -12,7 +16,11 @@ function CursorppConsent({ checked, onChange }: JoinToolConsentProps) {
         checked={checked}
         onChange={(event) => onChange(event.target.checked)}
       />{" "}
-      {t("screens.join.cursorppConsent")}
+      {t(
+        installing
+          ? "screens.join.cursorppInstallConsent"
+          : "screens.join.cursorppConsent",
+      )}
     </label>
   );
 }

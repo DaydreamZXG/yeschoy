@@ -275,7 +275,7 @@ const missing = (toolId: string) =>
 function installation(args: Args) {
   if (!installs) return installationInspectionFixture(args);
   const request = (args.request ?? {}) as Record<string, unknown>;
-  const cli = ["claude_code", "opencode", "pi"].includes(
+  const cli = ["claude_code", "opencode", "pi", "cursorpp"].includes(
     String(request.toolId),
   );
   if (request.action === "start") installStarted = Date.now();

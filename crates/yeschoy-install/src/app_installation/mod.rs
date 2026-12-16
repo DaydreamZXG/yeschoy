@@ -1,6 +1,7 @@
 mod cache;
 mod catalog;
 mod cli;
+mod cursorpp;
 mod download;
 mod origins;
 mod platform;
@@ -258,6 +259,9 @@ impl Worker {
                         Work::Start(folder) if cli::owns(source.tool) => {
                             self.execute_cli(source, folder).await
                         }
+                        Work::Start(_) if cursorpp::owns(source.tool) => {
+                            self.execute_cursorpp(source).await
+                        }
                         Work::Start(folder) => self.execute(source, folder).await,
                         Work::Confirm(file, hash) => {
                             self.phase("checking_install", false);
@@ -441,6 +445,32 @@ impl Worker {
         let _ = cache::write(&folder.join("download.json"), b"{}");
         self.associate(source.tool, &program, "created").await
     }
+    /// Cursor++：检查本机 Node.js (>= 18) 与 npx → 调用官方 npx 命令安装补丁 → 确认 `~/.ccursor`。
+    async fn execute_cursorpp(&self, source: catalog::Source) -> Result<()> {
+        self.check_cancelled()?;
+        let installed = tool_adapters::scan_targets()
+            .await
+            .iter()
+            .any(|target| target.tool_id == source.tool && !target.installations.is_empty());
+        if installed {
+            return Err("already_installed");
+        }
+        self.update(|job| job.progress.source = "official");
+        let runtime = self
+            .cancellable_download(cursorpp::resolve_runtime())
+            .await?;
+        self.check_cancelled()?;
+        self.phase("downloading", true);
+        self.cancellable_download(cursorpp::run_install(&runtime))
+            .await?;
+        self.check_cancelled()?;
+        self.phase("installing", false);
+        let home = crate::platform::user_home().ok_or("installation_failed")?;
+        let config_dir = tokio::task::spawn_blocking(move || cursorpp::ensure_config_dir(&home))
+            .await
+            .map_err(|_| "installation_failed")??;
+        self.associate(source.tool, &config_dir, "created").await
+    }
     fn finish(&self, result: Result<()>) {
         self.update(|job| {
             job.operating = false;
@@ -532,6 +562,7 @@ async fn control(
     let plan = InstallProjection::idle(&request);
     let Some(source) = catalog::source(&request.tool_id, plan.platform, plan.architecture)
         .or_else(|| catalog::cli_source(&request.tool_id, plan.platform, plan.architecture))
+        .or_else(|| catalog::cursorpp_source(&request.tool_id, plan.platform, plan.architecture))
     else {
         return Ok(plan);
     };

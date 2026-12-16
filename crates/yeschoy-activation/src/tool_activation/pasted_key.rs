@@ -31,8 +31,27 @@ pub(super) fn leases(bindings: &[ModelBinding], key: &str) -> Vec<(String, Token
     leases
 }
 
+pub(super) fn is_claude_model(id: &str) -> bool {
+    let name = id
+        .rsplit_once('/')
+        .map_or(id, |(_, tail)| tail)
+        .to_ascii_lowercase();
+    name == "claude"
+        || name.starts_with("claude-")
+        || name.starts_with("claude_")
+        || name.starts_with("claude.")
+}
+
+pub(super) fn cursorpp_starting_transport(model_id: &str) -> ClaudeTransport {
+    if is_claude_model(model_id) {
+        ClaudeTransport::DirectAnthropic
+    } else {
+        ClaudeTransport::ChatBridge
+    }
+}
+
 /// 起点和账户路径一样保守：Codex、Claude 都先按直连，探测之后才可能改。
-fn starting_transport(tool_id: &str) -> Option<ModelTransport> {
+fn starting_transport(tool_id: &str, model_id: &str) -> Option<ModelTransport> {
     match tool_id {
         "codex_desktop" => Some(ModelTransport::Codex(
             tool_credentials::CodexTransport::DirectResponses,
@@ -40,6 +59,9 @@ fn starting_transport(tool_id: &str) -> Option<ModelTransport> {
         "claude_code" | "claude_desktop" => {
             Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
         }
+        "cursorpp" => Some(ModelTransport::Claude(cursorpp_starting_transport(
+            model_id,
+        ))),
         _ => None,
     }
 }
@@ -67,7 +89,7 @@ fn transports_from_catalogue(
     }
     Ok(bindings
         .iter()
-        .map(|_| starting_transport(tool_id))
+        .map(|binding| starting_transport(tool_id, &binding.model_id))
         .collect())
 }
 
@@ -86,15 +108,21 @@ pub(super) async fn validate_models(
     .await
     .map_err(|_| ActivationFailure::ServerUnavailable)?;
     let mut transports = transports_from_catalogue(status, &catalogue, bindings, tool_id)?;
-    if let Some(known) = preset_transport(origin, tool_id) {
-        transports.fill(Some(known));
+    for (binding, slot) in bindings.iter().zip(&mut transports) {
+        if let Some(known) = preset_transport(origin, tool_id, &binding.model_id) {
+            *slot = Some(known);
+        }
     }
     Ok(transports)
 }
 
 /// 云厂商说哪种格式是表里写好的，不用发一段对话去问。套餐的额度是按请求算的，
 /// 条款也只许编程工具用它：客户端自己不该拿这把密钥发任何对话。
-pub(super) fn preset_transport(origin: &str, tool_id: &str) -> Option<ModelTransport> {
+pub(super) fn preset_transport(
+    origin: &str,
+    tool_id: &str,
+    model_id: &str,
+) -> Option<ModelTransport> {
     let preset = crate::provider_presets::for_origin(origin)?;
     match tool_id {
         "codex_desktop" => Some(ModelTransport::Codex(if preset.responses {
@@ -104,6 +132,16 @@ pub(super) fn preset_transport(origin: &str, tool_id: &str) -> Option<ModelTrans
         })),
         "claude_code" | "claude_desktop" => Some(ModelTransport::Claude(
             if crate::provider_presets::anthropic_base(origin).is_some() {
+                ClaudeTransport::DirectAnthropic
+            } else {
+                ClaudeTransport::ChatBridge
+            },
+        )),
+        "cursorpp" => Some(ModelTransport::Claude(
+            if is_claude_model(model_id)
+                && crate::provider_presets::anthropic_base(origin).is_some()
+                && !crate::provider_presets::anthropic_bearer(origin)
+            {
                 ClaudeTransport::DirectAnthropic
             } else {
                 ClaudeTransport::ChatBridge
@@ -126,6 +164,17 @@ fn claude_transport_from_probes(
         ClaudeTransport::ChatBridge
     } else {
         ClaudeTransport::DirectAnthropic
+    }
+}
+
+fn chat_first_transport_from_probes(
+    chat: ProbeOutcome,
+    messages: Option<ProbeOutcome>,
+) -> ClaudeTransport {
+    if chat == ProbeOutcome::Rejected && messages == Some(ProbeOutcome::Accepted) {
+        ClaudeTransport::DirectAnthropic
+    } else {
+        ClaudeTransport::ChatBridge
     }
 }
 
@@ -169,13 +218,13 @@ async fn probe_messages_once(
     }
 }
 
-async fn probe_claude_transport(
+async fn probe_messages(
     client: &reqwest::Client,
     origin: &str,
     key: &str,
     model: &str,
     tool_id: &str,
-) -> ClaudeTransport {
+) -> ProbeOutcome {
     let mut messages = ProbeOutcome::Inconclusive;
     for attempt in 1..=PROBE_ATTEMPTS {
         messages = probe_messages_once(client, origin, key, model, tool_id).await;
@@ -186,6 +235,17 @@ async fn probe_claude_transport(
             tokio::time::sleep(PROBE_RETRY_DELAY).await;
         }
     }
+    messages
+}
+
+async fn probe_claude_transport(
+    client: &reqwest::Client,
+    origin: &str,
+    key: &str,
+    model: &str,
+    tool_id: &str,
+) -> ClaudeTransport {
+    let messages = probe_messages(client, origin, key, model, tool_id).await;
     let chat = if messages == ProbeOutcome::Rejected {
         Some(
             probe_until_conclusive(client, origin, key, model, false)
@@ -198,6 +258,29 @@ async fn probe_claude_transport(
     let transport = claude_transport_from_probes(messages, chat);
     log::info!(
         "claude_probe model={model} messages={messages:?} chat={chat:?} transport={}",
+        transport.credential_value()
+    );
+    transport
+}
+
+async fn probe_chat_first_transport(
+    client: &reqwest::Client,
+    origin: &str,
+    key: &str,
+    model: &str,
+    tool_id: &str,
+) -> ClaudeTransport {
+    let chat = probe_until_conclusive(client, origin, key, model, false)
+        .await
+        .0;
+    let messages = if chat == ProbeOutcome::Rejected {
+        Some(probe_messages(client, origin, key, model, tool_id).await)
+    } else {
+        None
+    };
+    let transport = chat_first_transport_from_probes(chat, messages);
+    log::info!(
+        "cursorpp_probe model={model} chat={chat:?} messages={messages:?} transport={}",
         transport.credential_value()
     );
     transport
@@ -261,6 +344,63 @@ async fn apply_claude_probes_with(
     }
 }
 
+pub(super) async fn apply_cursorpp_probes(
+    origin: &str,
+    tool_id: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) {
+    let Ok(client) = crate::account_v2::shared_http_client() else {
+        return;
+    };
+    apply_cursorpp_probes_with(client, origin, tool_id, bindings, leases, transports).await
+}
+
+async fn apply_cursorpp_probes_with(
+    client: &reqwest::Client,
+    origin: &str,
+    tool_id: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) {
+    let probes = bindings
+        .iter()
+        .enumerate()
+        .filter_map(|(index, binding)| {
+            let initial = match transports.get(index) {
+                Some(Some(ModelTransport::Claude(t))) => *t,
+                _ => return None,
+            };
+            let key = &leases
+                .iter()
+                .find(|(group, _)| group == &binding.billing_group)?
+                .1
+                .key;
+            Some(async move {
+                let probed = match initial {
+                    ClaudeTransport::DirectAnthropic => {
+                        probe_claude_transport(client, origin, key, &binding.model_id, tool_id)
+                            .await
+                    }
+                    ClaudeTransport::ChatBridge => {
+                        probe_chat_first_transport(client, origin, key, &binding.model_id, tool_id)
+                            .await
+                    }
+                };
+                (index, probed)
+            })
+        })
+        .collect::<Vec<_>>();
+    let probed = probed_within(probes, PROBE_BATCH_BUDGET).await;
+    for (index, probed) in probed {
+        if let Some(slot) = transports.get_mut(index) {
+            *slot = Some(ModelTransport::Claude(probed));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,32 +408,75 @@ mod tests {
     #[test]
     fn a_vendor_is_wired_from_the_table_and_never_probed_with_a_conversation() {
         use tool_credentials::CodexTransport;
-        for (origin, tool, expected) in [
+        for (origin, tool, model, expected) in [
             (
                 "https://open.bigmodel.cn",
                 "codex_desktop",
+                "glm-5",
                 Some(ModelTransport::Codex(CodexTransport::ChatBridge)),
             ),
             (
                 "https://openrouter.ai",
                 "codex_desktop",
+                "gpt-5",
                 Some(ModelTransport::Codex(CodexTransport::DirectResponses)),
             ),
             (
                 "https://open.bigmodel.cn",
                 "claude_code",
+                "glm-5",
                 Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
             ),
             (
                 "https://api.openai.com",
                 "claude_desktop",
+                "gpt-5",
                 Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
             ),
-            ("https://open.bigmodel.cn", "pi", None),
-            ("https://relay.example.com", "codex_desktop", None),
-            ("https://relay.example.com", "claude_code", None),
+            (
+                "https://openrouter.ai",
+                "cursorpp",
+                "anthropic/claude-sonnet-4.5",
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+            ),
+            (
+                "https://openrouter.ai",
+                "cursorpp",
+                "openai/gpt-5",
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+            ),
+            (
+                "https://api.openai.com",
+                "cursorpp",
+                "claude-sonnet-4.5",
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+            ),
+            (
+                "https://ollama.com",
+                "cursorpp",
+                "claude-sonnet-4.5",
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+            ),
+            ("https://open.bigmodel.cn", "pi", "glm-5", None),
+            ("https://relay.example.com", "codex_desktop", "gpt-5", None),
+            (
+                "https://relay.example.com",
+                "claude_code",
+                "claude-sonnet",
+                None,
+            ),
+            (
+                "https://relay.example.com",
+                "cursorpp",
+                "claude-sonnet",
+                None,
+            ),
         ] {
-            assert_eq!(preset_transport(origin, tool), expected, "{origin} {tool}");
+            assert_eq!(
+                preset_transport(origin, tool, model),
+                expected,
+                "{origin} {tool} {model}"
+            );
         }
     }
 
@@ -512,6 +695,96 @@ mod tests {
                 Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
                 Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
                 Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+            ]
+        );
+    }
+
+    #[test]
+    fn cursorpp_starts_claude_on_anthropic_and_other_models_on_openai_chat() {
+        let catalogue = json!({"data": [
+            {"id": "claude-sonnet-4-6"},
+            {"id": "anthropic/claude-3-5-sonnet"},
+            {"id": "gpt-5"},
+            {"id": "deepseek-v4"}
+        ]});
+        let wanted = [
+            binding("claude-sonnet-4-6", "default"),
+            binding("anthropic/claude-3-5-sonnet", "default"),
+            binding("gpt-5", "default"),
+            binding("deepseek-v4", "default"),
+        ];
+        assert_eq!(
+            transports_from_catalogue(200, &catalogue, &wanted, "cursorpp").unwrap(),
+            vec![
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cursorpp_probes_both_directions_for_anthropic_only_and_openai_only_relays() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/messages",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("claude-openai-only") {
+                        axum::http::StatusCode::NOT_FOUND
+                    } else {
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("anthropic-only-alias")
+                        || body.contains("claude-anthropic-only")
+                    {
+                        axum::http::StatusCode::NOT_FOUND
+                    } else {
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let bindings = [
+            binding("claude-anthropic-only", "default"),
+            binding("claude-openai-only", "default"),
+            binding("anthropic-only-alias", "default"),
+            binding("gpt-5", "default"),
+        ];
+        let mut transports: Vec<Option<ModelTransport>> = bindings
+            .iter()
+            .map(|b| starting_transport("cursorpp", &b.model_id))
+            .collect();
+        apply_cursorpp_probes_with(
+            &client,
+            &origin,
+            "cursorpp",
+            &bindings,
+            &leases(&bindings, "sk-user-key"),
+            &mut transports,
+        )
+        .await;
+
+        assert_eq!(
+            transports,
+            vec![
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
             ]
         );
     }

@@ -6,6 +6,7 @@ import { WORKBUDDY_EXTRAS } from "./workbuddy";
 export interface JoinToolConsentProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
+  installing?: boolean;
 }
 
 /** 少数应用在接入界面里的专属规则；其余应用一律走默认行为。 */

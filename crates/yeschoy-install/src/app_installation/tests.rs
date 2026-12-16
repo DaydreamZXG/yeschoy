@@ -86,13 +86,17 @@ fn installer_catalog_is_closed_and_architecture_specific() {
     }
     assert!(catalog::source("codex_desktop", "macos", "x64").is_none());
     // 命令行工具由客户端自己下载官方文件装好；其余只能带去官方页面。
-    for tool in ["claude_code", "opencode", "pi"] {
+    for tool in ["claude_code", "opencode", "pi", "cursorpp"] {
         for os in ["macos", "windows", "linux"] {
             assert_eq!(catalog::mode(tool, os, "x64"), "automatic");
             assert!(catalog::source(tool, os, "x64").is_none());
         }
         assert_eq!(catalog::mode(tool, "macos", "unknown"), "guided");
     }
+    assert_eq!(
+        catalog::guide_for("cursorpp", "macos", "arm64"),
+        Some("https://github.com/CometixSpace/CCursor")
+    );
     for tool in ["dsh_web", "dsh_desktop", "workbuddy"] {
         assert_eq!(catalog::mode(tool, "macos", "x64"), "guided");
     }

@@ -58,6 +58,20 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
   const name = t(`roster.${who}.name`);
   const art = portraitOf(who);
   const terminal = joined.terminal;
+  const activeModels = (
+    joined.models?.length ? joined.models : [joined.modelId]
+  ).filter((id, index, all) => !!id && all.indexOf(id) === index);
+  const extraModels = activeModels.filter((id) => id !== joined.modelId);
+  const extraList =
+    extraModels.length <= 4
+      ? extraModels.map(modelDisplayName).join(t("screens.listSeparator"))
+      : t("screens.reveal.modelsMore", {
+          models: extraModels
+            .slice(0, 3)
+            .map(modelDisplayName)
+            .join(t("screens.listSeparator")),
+          count: extraModels.length,
+        });
 
   // 后端说得出为什么没打开，就说那一句；说不出才用笼统的。
   const note =
@@ -104,6 +118,15 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
           <p>
             <b>{t("screens.reveal.done")}</b>
             <span>{t(note, { app: appName })}</span>
+            {extraModels.length > 0 && (
+              <em data-testid="kaifan-reveal-models">
+                {t("screens.reveal.multiReady", {
+                  app: appName,
+                  count: activeModels.length,
+                  models: extraList,
+                })}
+              </em>
+            )}
             {joined.skipped.length > 0 && (
               <em>
                 {t("screens.reveal.skipped", {
@@ -136,10 +159,16 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
               </em>
             )}
             <small>
-              {t("screens.reveal.via", {
-                name,
-                model: modelDisplayName(joined.modelId),
-              })}
+              {t(
+                extraModels.length > 0
+                  ? "screens.reveal.viaMany"
+                  : "screens.reveal.via",
+                {
+                  name,
+                  model: modelDisplayName(joined.modelId),
+                  count: activeModels.length,
+                },
+              )}
             </small>
           </p>
           <div>

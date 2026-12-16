@@ -147,8 +147,31 @@ pub(super) fn cli_source(tool: &str, os: &str, arch: &str) -> Option<Source> {
     })
 }
 
+/// Cursor++（`@cometix/ccursor`）：通过用户本机 `npx` 安装补丁并创建 `~/.ccursor`。
+pub(super) fn cursorpp_source(tool: &str, os: &str, arch: &str) -> Option<Source> {
+    if tool != "cursorpp" {
+        return None;
+    }
+    if !matches!(os, "macos" | "windows" | "linux") {
+        return None;
+    }
+    let architecture = match arch {
+        "arm64" => "arm64",
+        "x64" => "x64",
+        _ => return None,
+    };
+    Some(Source {
+        tool: "cursorpp",
+        url: "",
+        extension: "npx",
+        identity: "",
+        publisher: "",
+        architecture,
+    })
+}
+
 pub(super) fn mode(tool: &str, os: &str, arch: &str) -> &'static str {
-    if cli_source(tool, os, arch).is_some() {
+    if cli_source(tool, os, arch).is_some() || cursorpp_source(tool, os, arch).is_some() {
         return "automatic";
     }
     if source(tool, os, arch).is_some() {

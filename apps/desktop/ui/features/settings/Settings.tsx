@@ -39,6 +39,8 @@ import {
   currentTheme,
 } from "../../platform/theme/theme";
 import { undoKey } from "../../domain/configuration/undo";
+import { connectionModels } from "../../domain/configuration/connectionState";
+import { modelDisplayName } from "../../domain/model-profiles/profile";
 
 type ToolId = ToolConnection["toolId"];
 
@@ -570,13 +572,29 @@ export function Settings({
           {joined.map((connection) => {
             const original = connection.restoreMode === "original";
             const busy = restoring === connection.toolId;
+            const activeModels = connectionModels(connection);
+            const modelSummary =
+              activeModels.length > 1
+                ? t("screens.settings.appModelsMany", {
+                    model: modelDisplayName(activeModels[0]),
+                    count: activeModels.length,
+                  })
+                : activeModels.length === 1
+                  ? modelDisplayName(activeModels[0])
+                  : "";
+            const fullList = activeModels
+              .map(modelDisplayName)
+              .join(t("screens.listSeparator"));
             return (
               <div
                 className="set"
                 key={connection.toolId}
                 data-testid={`kaifan-settings-app-${connection.toolId}`}
               >
-                <span>{appName(connection.toolId)}</span>
+                <span title={activeModels.length > 1 ? fullList : undefined}>
+                  {appName(connection.toolId)}
+                  {modelSummary && <small>{modelSummary}</small>}
+                </span>
                 {asking === connection.toolId ? (
                   <span className="ask">
                     <button

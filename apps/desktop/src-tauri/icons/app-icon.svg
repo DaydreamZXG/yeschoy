@@ -10,20 +10,50 @@
       <stop offset="55%" stop-color="#38b6ff" stop-opacity="0.12"/>
       <stop offset="100%" stop-color="#050c22" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="leafLeft" x1="220" y1="170" x2="512" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#a8ff9e"/>
-      <stop offset="48%" stop-color="#3de388"/>
-      <stop offset="100%" stop-color="#18a86b"/>
+    <linearGradient id="leafLeft" x1="250" y1="220" x2="500" y2="415" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c2ff96"/>
+      <stop offset="38%" stop-color="#53e384"/>
+      <stop offset="82%" stop-color="#1cb06b"/>
+      <stop offset="100%" stop-color="#118653"/>
     </linearGradient>
-    <linearGradient id="leafRight" x1="804" y1="170" x2="512" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#a8ff9e"/>
-      <stop offset="48%" stop-color="#3de388"/>
-      <stop offset="100%" stop-color="#18a86b"/>
+    <linearGradient id="leafRight" x1="774" y1="228" x2="524" y2="415" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c2ff96"/>
+      <stop offset="38%" stop-color="#53e384"/>
+      <stop offset="82%" stop-color="#1cb06b"/>
+      <stop offset="100%" stop-color="#118653"/>
     </linearGradient>
-    <linearGradient id="budMid" x1="512" y1="228" x2="512" y2="420" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#eeff88"/>
-      <stop offset="100%" stop-color="#5ee682"/>
+    <linearGradient id="budMid" x1="538" y1="192" x2="508" y2="408" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f4ffa3"/>
+      <stop offset="48%" stop-color="#8cf288"/>
+      <stop offset="100%" stop-color="#22ad6a"/>
     </linearGradient>
+    <linearGradient id="leafUnderLeft" x1="260" y1="260" x2="495" y2="415" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0e7d4e" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#095a39" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="leafUnderRight" x1="764" y1="268" x2="528" y2="415" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0e7d4e" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#095a39" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="veinLeft" x1="496" y1="406" x2="296" y2="262" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ebffd6" stop-opacity="0.82"/>
+      <stop offset="70%" stop-color="#d8ffbe" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#d8ffbe" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="veinRight" x1="528" y1="406" x2="728" y2="270" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ebffd6" stop-opacity="0.82"/>
+      <stop offset="70%" stop-color="#d8ffbe" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#d8ffbe" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="veinMid" x1="512" y1="402" x2="534" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f7ffde" stop-opacity="0.78"/>
+      <stop offset="75%" stop-color="#eeffc8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#eeffc8" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="crownShadow" cx="50%" cy="0%" r="75%">
+      <stop offset="0%" stop-color="#16925c" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#16925c" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="bodyBulb" x1="512" y1="398" x2="512" y2="858" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff"/>
       <stop offset="58%" stop-color="#f7fffa"/>
@@ -44,18 +74,34 @@
   <rect x="8" y="8" width="1008" height="1008" rx="228" fill="url(#glow)"/>
   <rect x="14" y="14" width="996" height="996" rx="222" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="12"/>
   <ellipse cx="512" cy="864" rx="214" ry="32" fill="#020614" fill-opacity="0.55"/>
-  <path d="M 512 232 C 560 258 578 330 550 412 L 474 412 C 446 330 464 258 512 232 Z" fill="url(#budMid)"/>
-  <ellipse cx="500" cy="296" rx="12" ry="28" transform="rotate(-10 500 296)" fill="#ffffff" fill-opacity="0.5"/>
-  <path d="M 492 484 C 388 468 258 394 222 284 C 194 198 256 146 342 172 C 436 200 498 308 514 440 Z" fill="url(#leafLeft)"/>
-  <path d="M 532 484 C 636 468 766 394 802 284 C 830 198 768 146 682 172 C 588 200 526 308 510 440 Z" fill="url(#leafRight)"/>
-  <ellipse cx="302" cy="220" rx="46" ry="18" transform="rotate(22 302 220)" fill="#ffffff" fill-opacity="0.38"/>
-  <ellipse cx="722" cy="220" rx="46" ry="18" transform="rotate(-22 722 220)" fill="#ffffff" fill-opacity="0.38"/>
-  <path d="M 476 446 Q 382 346 294 252" fill="none" stroke="#e2ffc4" stroke-width="18" stroke-linecap="round" stroke-opacity="0.78"/>
-  <path d="M 384 344 Q 340 356 308 342" fill="none" stroke="#e2ffc4" stroke-width="12" stroke-linecap="round" stroke-opacity="0.58"/>
-  <path d="M 548 446 Q 642 346 730 252" fill="none" stroke="#e2ffc4" stroke-width="18" stroke-linecap="round" stroke-opacity="0.78"/>
-  <path d="M 640 344 Q 684 356 716 342" fill="none" stroke="#e2ffc4" stroke-width="12" stroke-linecap="round" stroke-opacity="0.58"/>
-  <ellipse cx="512" cy="408" rx="116" ry="20" fill="#117a4e" fill-opacity="0.22"/>
+  <!-- Tender center heart sprout: plump, soft-tipped, playfully tilted -->
+  <path d="M 510 412 C 470 368 466 306 490 250 C 504 218 522 200 534 202 C 550 206 566 244 562 296 C 558 346 538 386 510 412 Z" fill="url(#budMid)"/>
+  <path d="M 510 412 C 538 386 558 346 562 296 C 565 254 553 216 536 204 C 540 264 532 342 510 412 Z" fill="#0d6e47" fill-opacity="0.16"/>
+  <path d="M 512 400 C 514 344 520 288 530 234" fill="none" stroke="url(#veinMid)" stroke-width="7.5" stroke-linecap="round"/>
+  <path d="M 502 254 C 492 282 490 310 496 334" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-opacity="0.44"/>
+
+  <!-- Left arching bok-choy leaf: silky continuous S-curve with softly curled leaf tip -->
+  <path d="M 504 416 C 426 412 332 384 268 326 C 242 302 232 276 238 258 C 244 242 268 228 304 220 C 334 214 366 216 394 228 C 454 252 496 312 510 402 Z" fill="url(#leafLeft)"/>
+  <!-- Lower-half natural fold shading -->
+  <path d="M 504 416 C 426 412 332 384 268 326 C 244 304 234 280 238 262 C 296 274 390 314 500 402 Z" fill="url(#leafUnderLeft)"/>
+  <!-- Soft fading curved midrib -->
+  <path d="M 498 404 C 436 352 366 302 286 266" fill="none" stroke="url(#veinLeft)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M 416 342 C 382 354 348 352 320 340" fill="none" stroke="url(#veinLeft)" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.62"/>
+  <!-- Dewy specular highlight along upper sunlit arch -->
+  <path d="M 294 244 C 338 230 386 234 424 260" fill="none" stroke="#ffffff" stroke-width="11.5" stroke-linecap="round" stroke-opacity="0.40"/>
+
+  <!-- Right arching bok-choy leaf: lively balanced sweep, silky tip -->
+  <path d="M 520 416 C 598 412 690 386 752 332 C 778 308 788 284 780 266 C 774 250 750 236 714 228 C 684 222 652 224 624 236 C 566 260 526 316 514 402 Z" fill="url(#leafRight)"/>
+  <path d="M 520 416 C 598 412 690 386 752 332 C 776 310 786 288 780 270 C 724 282 632 318 524 402 Z" fill="url(#leafUnderRight)"/>
+  <path d="M 526 404 C 588 354 656 308 734 274" fill="none" stroke="url(#veinRight)" stroke-width="9" stroke-linecap="round"/>
+  <path d="M 608 346 C 642 358 676 356 704 344" fill="none" stroke="url(#veinRight)" stroke-width="5.5" stroke-linecap="round" stroke-opacity="0.62"/>
+  <path d="M 728 252 C 686 238 638 242 600 268" fill="none" stroke="#ffffff" stroke-width="11.5" stroke-linecap="round" stroke-opacity="0.40"/>
+
+  <!-- Cute white bok-choy bulb body with soft seamless crown integration -->
   <path d="M 512 396 C 640 396 744 496 744 646 C 744 780 652 856 512 856 C 372 856 280 780 280 646 C 280 496 384 396 512 396 Z" fill="url(#bodyBulb)"/>
+  <ellipse cx="512" cy="406" rx="84" ry="15" fill="url(#crownShadow)"/>
+  <!-- Tiny organic cradle notches where the leaves meet the bulb -->
+  <path d="M 484 398 Q 512 386 540 398 Q 512 403 484 398 Z" fill="#1fa868" fill-opacity="0.85"/>
   <path d="M 340 546 C 354 480 404 436 462 424" fill="none" stroke="#ffffff" stroke-width="22" stroke-linecap="round" stroke-opacity="0.92"/>
   <circle cx="330" cy="586" r="10" fill="#ffffff" fill-opacity="0.9"/>
   <path d="M 416 838 Q 400 778 418 728" fill="none" stroke="#78d8a4" stroke-width="10" stroke-linecap="round" stroke-opacity="0.38"/>

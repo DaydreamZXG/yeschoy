@@ -30,3 +30,15 @@ export function workerOf(
   if (onOtherStation(connection, lineId)) return null;
   return characterOfModel(connection.modelId);
 }
+
+/** 一个应用里已接入的全部型号（首项是默认主用，去重）。 */
+export function connectionModels(
+  connection: Pick<ToolConnection, "modelId" | "models"> | undefined,
+): string[] {
+  if (!connection) return [];
+  const all = [
+    ...(connection.modelId ? [connection.modelId] : []),
+    ...(connection.models ?? []).map((item) => item.modelId),
+  ];
+  return all.filter((id, index) => !!id && all.indexOf(id) === index);
+}

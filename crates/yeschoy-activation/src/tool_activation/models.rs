@@ -89,6 +89,10 @@ pub(super) async fn validate_models(
                     .map(ModelTransport::Claude)
                     .map(Some)
                     .ok_or(ActivationFailure::UnsupportedModel)
+            } else if tool_id == "cursorpp" {
+                Ok(Some(ModelTransport::Claude(
+                    pasted_key::cursorpp_starting_transport(model_id),
+                )))
             } else if model_supports_tool(&pricing, model_id, tool_id) {
                 Ok(None)
             } else {
