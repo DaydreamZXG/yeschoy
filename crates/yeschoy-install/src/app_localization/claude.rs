@@ -912,14 +912,31 @@ fn replace_plist_string(dict_xml: &str, key: &str, new_value: &str) -> Option<St
     Some(out)
 }
 
+#[cfg(target_os = "macos")]
+fn create_signing_temp_dir() -> Result<PathBuf, &'static str> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).map_err(|_| "codesign_failed")?;
+        let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let path = base.join(format!("yeschoy-l10n-sign-{}-{hex}", std::process::id()));
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("codesign_failed"),
+        }
+    }
+    Err("codesign_failed")
+}
+
 /// Ad-hoc re-signs a macOS `.app` bundle after ASAR & Info.plist updates,
 /// stripping restricted provisioning entitlements while keeping non-restricted
 /// capabilities (e.g. `com.apple.security.virtualization`) and adding
 /// `com.apple.security.cs.disable-library-validation`.
 #[cfg(target_os = "macos")]
 pub(super) fn resign_macos_app(app_root: &Path) -> Result<(), &'static str> {
-    let tmp_dir = yeschoy_tools::common::temporary_working_directory("l10n-sign")
-        .map_err(|_| "codesign_failed")?;
+    let tmp_dir = create_signing_temp_dir()?;
     let ent_path = tmp_dir.join("entitlements.plist");
 
     // Extract current entitlements (best-effort; empty plist if none).
