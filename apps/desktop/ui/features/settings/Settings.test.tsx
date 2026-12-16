@@ -158,15 +158,15 @@ describe("Settings", () => {
     show();
     const row = screen.getByTestId("kaifan-settings-theme");
     const pick = (name: string) => within(row).getByRole("button", { name });
-    expect(pick("深色")).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(pick("浅色"));
     expect(pick("浅色")).toHaveAttribute("aria-pressed", "true");
-    expect(pick("深色")).toHaveAttribute("aria-pressed", "false");
-    expect(document.documentElement.dataset.theme).toBe("light");
-    expect(localStorage.getItem("kaifan.theme")).toBe("light");
+    fireEvent.click(pick("深色"));
+    expect(pick("深色")).toHaveAttribute("aria-pressed", "true");
+    expect(pick("浅色")).toHaveAttribute("aria-pressed", "false");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(localStorage.getItem("kaifan.theme")).toBe("dark");
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("app_ui_theme_set", {
-        theme: "light",
+        theme: "dark",
       }),
     );
     // jsdom 里系统外观读出来是深色。
@@ -174,7 +174,7 @@ describe("Settings", () => {
     expect(pick("跟随系统")).toHaveAttribute("aria-pressed", "true");
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(localStorage.getItem("kaifan.theme")).toBe("system");
-    fireEvent.click(pick("深色"));
+    fireEvent.click(pick("浅色"));
   });
 
   it("把应用改回原样：先问，再做，做完说结果", async () => {

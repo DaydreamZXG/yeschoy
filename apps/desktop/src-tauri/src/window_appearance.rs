@@ -42,11 +42,11 @@ impl Palette {
         }
     }
 
-    /// 读落盘的那个文件。认不出来就当深色：深色是一直以来的样子。
+    /// 读落盘的那个文件。认不出来就默认浅色。
     fn parse(text: &str) -> Self {
         match text.trim() {
-            "light" => Self::Light,
-            _ => Self::Dark,
+            "dark" => Self::Dark,
+            _ => Self::Light,
         }
     }
 }
@@ -70,7 +70,7 @@ fn remembered() -> Palette {
         _ => {
             let palette = palette_file()
                 .and_then(|path| std::fs::read_to_string(path).ok())
-                .map_or(Palette::Dark, |text| Palette::parse(&text));
+                .map_or(Palette::Light, |text| Palette::parse(&text));
             CURRENT.store(palette.code(), Ordering::Relaxed);
             palette
         }
@@ -123,13 +123,13 @@ mod tests {
     }
 
     #[test]
-    fn the_saved_file_reads_back_and_anything_else_is_dark() {
+    fn the_saved_file_reads_back_and_anything_else_is_light() {
         for palette in [Palette::Dark, Palette::Light] {
             assert_eq!(Palette::parse(palette.name()), palette);
             assert_eq!(Palette::parse(&format!("{}\n", palette.name())), palette);
         }
-        assert_eq!(Palette::parse(""), Palette::Dark);
-        assert_eq!(Palette::parse("LIGHT"), Palette::Dark);
-        assert_eq!(Palette::parse("system"), Palette::Dark);
+        assert_eq!(Palette::parse(""), Palette::Light);
+        assert_eq!(Palette::parse("DARK"), Palette::Light);
+        assert_eq!(Palette::parse("system"), Palette::Light);
     }
 }

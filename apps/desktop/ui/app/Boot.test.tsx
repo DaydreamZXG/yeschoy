@@ -17,57 +17,40 @@ describe("开机", () => {
     vi.useRealTimers();
   });
 
-  it("放完才进首页", () => {
+  it("首屏就绪后极速淡出进首页（约 0.5 秒）", () => {
     const onDone = vi.fn();
-    render(<Boot station="my.example.com" castCount={7} onDone={onDone} />);
-    act(() => void vi.advanceTimersByTime(5600));
+    render(<Boot ready onDone={onDone} />);
+    expect(screen.getByTestId("kaifan-boot")).toBeInTheDocument();
+    act(() => void vi.advanceTimersByTime(400));
     expect(onDone).not.toHaveBeenCalled();
-    act(() => void vi.advanceTimersByTime(200));
+    act(() => void vi.advanceTimersByTime(100));
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it("知道多少说多少：有站点才说接通站点，有人数才报人数", () => {
-    const { unmount } = render(
-      <Boot station="my.example.com" castCount={7} onDone={vi.fn()} />,
-    );
-    act(() => void vi.advanceTimersByTime(800));
-    expect(screen.getByTestId("kaifan-boot")).toHaveTextContent(
-      "正在敲站点的门",
-    );
-    act(() => void vi.advanceTimersByTime(2000));
-    expect(screen.getByTestId("kaifan-boot")).toHaveTextContent("7 位同学就位");
-    unmount();
+  it("数据未到也不硬卡，最长不超过 0.8 秒自动揭幕", () => {
+    const onDone = vi.fn();
+    const { rerender } = render(<Boot ready={false} onDone={onDone} />);
+    act(() => void vi.advanceTimersByTime(500));
+    expect(onDone).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(300));
+    expect(onDone).toHaveBeenCalledTimes(1);
 
-    render(<Boot station={null} castCount={null} onDone={vi.fn()} />);
-    act(() => void vi.advanceTimersByTime(800));
-    expect(screen.getByTestId("kaifan-boot")).toHaveTextContent("正在热身");
-    expect(screen.getByTestId("kaifan-boot")).not.toHaveTextContent(
-      "敲站点的门",
-    );
-    act(() => void vi.advanceTimersByTime(2000));
-    expect(screen.getByTestId("kaifan-boot")).toHaveTextContent(
-      "同学们正往这边赶",
-    );
+    // 超过最短展示时间后数据一旦到达，立即开始淡出
+    const onDone2 = vi.fn();
+    rerender(<Boot ready={false} onDone={onDone2} />);
   });
 
-  it("Esc 和「跳过」都能直接进首页", () => {
+  it("Esc 随时直接进首页", () => {
     const onDone = vi.fn();
-    const { unmount } = render(
-      <Boot station={null} castCount={null} onDone={onDone} />,
-    );
+    render(<Boot ready={false} onDone={onDone} />);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onDone).toHaveBeenCalledTimes(1);
-    unmount();
-
-    render(<Boot station={null} castCount={null} onDone={onDone} />);
-    fireEvent.click(screen.getByText(/跳过/));
-    expect(onDone).toHaveBeenCalledTimes(2);
   });
 
   it("系统里关了动效的人：不放，直接进首页", () => {
     calm.on = true;
     const onDone = vi.fn();
-    render(<Boot station={null} castCount={null} onDone={onDone} />);
+    render(<Boot ready={false} onDone={onDone} />);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 });

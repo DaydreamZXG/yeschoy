@@ -74,8 +74,8 @@ export function Join({
   // 不常用的应用默认收着；「别的应用」不接入，只给要填的地址。
   const [moreApps, setMoreApps] = useState(false);
   const [other, setOther] = useState(false);
-  // Cursor++ 是用户自己装的第三方插件：改它的配置前先问一句。
-  const [cursorppAllowed, setCursorppAllowed] = useState(false);
+  // Cursor++ 是用户自己装的第三方插件：默认允许修改它的配置，用户也可手动取消。
+  const [cursorppAllowed, setCursorppAllowed] = useState(true);
 
   const scan = useJoinScan({ connections, lineId, preset });
   const { app } = scan;
@@ -104,7 +104,7 @@ export function Join({
   });
   const name = t(`roster.${pricing.who}.name`);
   const { working, undoing, undone, outcome, waiting } = activate;
-  useEffect(() => setCursorppAllowed(false), [app, open]);
+  useEffect(() => setCursorppAllowed(true), [app, open]);
 
   // 每次打开都重新看一遍电脑上有哪些应用，并回到「选」这一步。
   useEffect(() => {
@@ -145,12 +145,25 @@ export function Join({
     if (open) panel.current?.focus();
   }, [open, stage]);
 
+  // 只有鼠标按下和抬起都落在弹窗外侧遮罩上时才关闭，避免在面板里拖选文字松手到外面时误关。
+  const backdropDown = useRef(false);
+
   return (
     <div
       className={open ? "sheet on" : "sheet"}
       data-testid="kaifan-join"
       data-stage={stage}
       {...(open ? {} : { inert: "" })}
+      onMouseDown={(event) => {
+        backdropDown.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        const fromBackdrop = backdropDown.current;
+        backdropDown.current = false;
+        if (fromBackdrop && event.target === event.currentTarget && !working) {
+          onClose();
+        }
+      }}
     >
       <section
         className="panel glass jn"

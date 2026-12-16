@@ -44,15 +44,6 @@
 [data-frame="mac"] .side {
   padding-top: 46px;
 }
-/* 开场画面四角的角标：窗口按钮占着的那一角不画，旁边的小字往下让一让。 */
-[data-frame="own"] .cn.b,
-[data-frame="mac"] .cn.a {
-  display: none;
-}
-[data-frame="own"] .skip,
-[data-frame="mac"] .bk.tl {
-  top: calc(5vh + 14px);
-}
 
 /* ===== 左下角的反馈 ===== */
 .fb {

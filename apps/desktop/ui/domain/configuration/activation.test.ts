@@ -99,7 +99,7 @@ function targetScan(requestId = "target-scan-test") {
       target("cline", "Cline"),
       target("hermes", "Hermes Agent"),
       target("openclaw", "OpenClaw"),
-      target("cursorpp", "Cursor++"),
+      target("cursorpp", "Cursor"),
       target("zcode", "ZCode"),
     ],
   };

@@ -14,11 +14,10 @@ import { describe, expect, it } from "vitest";
  */
 const STYLES = resolve(process.cwd(), "apps/desktop/ui/styles");
 
-const SHORT_CLASSES =
-  `a alt app ask b b2 bad bar bc big bk bp br bx c cd chk cl cn cnp cta d
+const SHORT_CLASSES = `alt app ask b2 bad bar big br cd chk cl cnp cta
 db df dh dot dr drw fb fl ft go go2 grp hop hot in inp jn kv kv1 lbl lnk
-mdl mid mk n na new now nt nw nws o2 off ok on op oth pa pet pf pg rin
-row rw sb seg set sl sm sp sr sv tag tg tl top txs ui vd vds vh wc web
+mdl mid mk n na new now nt nw nws off ok on op oth pa pet pf pg rin
+row rw sb seg set sl sm sp sr sv tag tg top txs ui vd vds vh wc web
 who x`.split(/\s+/);
 
 const imported = [

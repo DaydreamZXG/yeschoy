@@ -115,7 +115,10 @@ impl Launcher for NativeLauncher {
 }
 
 #[cfg(any(target_os = "macos", all(test, unix)))]
-fn run_open_command(mut command: Command, maximum: Duration) -> Result<(), AdapterFailure> {
+pub(crate) fn run_open_command(
+    mut command: Command,
+    maximum: Duration,
+) -> Result<(), AdapterFailure> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

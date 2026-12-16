@@ -4,6 +4,7 @@ import {
   discountOf,
   effectiveRatioOf,
   lowestRatio,
+  pickPlanByStrategy,
   savingOf,
   pickedModel,
   pickedPlan,
@@ -336,5 +337,26 @@ describe("card picks", () => {
     expect(pickedPlan(m, { model: {}, plan: { [m.id]: "default" } })).toBe(
       "default",
     );
+  });
+
+  it("picks lowest ratio for value strategy and highest ratio for quality strategy", () => {
+    const groups = [
+      { id: "default", ratio: 0.6 },
+      { id: "budget", ratio: 0.25 },
+      { id: "official", ratio: 1.5 },
+    ];
+    expect(pickPlanByStrategy(groups, "value", "deepseek-v4")).toBe("budget");
+    expect(pickPlanByStrategy(groups, "quality", "deepseek-v4")).toBe(
+      "official",
+    );
+    expect(
+      pickPlanByStrategy(
+        [
+          { id: "a", ratio: null },
+          { id: "b", ratio: null },
+        ],
+        "value",
+      ),
+    ).toBeUndefined();
   });
 });

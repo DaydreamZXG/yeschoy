@@ -1203,6 +1203,14 @@ mod tests {
                 Handoff::DshWeb => {
                     assert_eq!(spec.id, ToolId::DshWeb);
                 }
+                Handoff::CursorApp => {
+                    assert_eq!(spec.id, ToolId::Cursorpp);
+                    assert!(
+                        matches!(spec.install, Install::ConfigFolder),
+                        "{}",
+                        spec.slug
+                    );
+                }
                 Handoff::Nothing => {
                     assert!(
                         matches!(spec.install, Install::ConfigFolder),

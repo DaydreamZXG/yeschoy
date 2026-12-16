@@ -67,10 +67,11 @@ describe("tool catalog single source of truth (#9)", () => {
       "claude_desktop",
       "codex_desktop",
       "dsh_desktop",
-      "opencode",
-      "claude_code",
-      "workbuddy",
       "pi",
+      "claude_code",
+      "cursorpp",
+      "workbuddy",
+      "opencode",
     ]);
   });
 
@@ -79,7 +80,7 @@ describe("tool catalog single source of truth (#9)", () => {
       "claude_desktop",
       "codex_desktop",
       "dsh_desktop",
-      "opencode",
+      "pi",
       "claude_code",
     ]);
     expect(

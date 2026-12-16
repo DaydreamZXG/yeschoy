@@ -1,8 +1,8 @@
 /**
- * 界面外观：深色、浅色，或者跟着系统走。
+ * 界面外观：浅色、深色，或者跟着系统走。
  *
  * 和语言偏好（`platform/i18n/language.ts`）一样只记在这台电脑上，存储坏了也不挡界面：
- * 读不到、读到不认识的值，都当深色——深色是一直以来的样子，老用户升级后什么都不变。
+ * 读不到、读到不认识的值，都默认浅色。
  *
  * 算出来的那一种写在 `<html data-theme>` 上，样式表按它换颜色（`styles/light.css`）。
  * 原生侧按同一个答案给窗口涂底色并记下来：拖动窗口边缘、下次启动的第一帧，
@@ -10,7 +10,7 @@
  */
 export const THEME_KEY = "kaifan.theme";
 
-export const THEME_CHOICES = ["dark", "light", "system"] as const;
+export const THEME_CHOICES = ["light", "dark", "system"] as const;
 export type ThemeChoice = (typeof THEME_CHOICES)[number];
 /** 真正画出来的那一种：「跟随系统」最后也得落到其中之一。 */
 export type Palette = Exclude<ThemeChoice, "system">;
@@ -25,7 +25,7 @@ export function readTheme(): ThemeChoice {
   } catch {
     /* 存储是可选的，永远不要因此挡住界面。 */
   }
-  return "dark";
+  return "light";
 }
 
 function storeTheme(choice: ThemeChoice): void {
@@ -50,7 +50,7 @@ export function resolveTheme(choice: ThemeChoice): Palette {
 }
 
 let chosen: ThemeChoice | null = null;
-let painted: Palette = "dark";
+let painted: Palette = "light";
 let announced: Palette | null = null;
 let watching = false;
 

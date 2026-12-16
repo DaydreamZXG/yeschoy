@@ -394,15 +394,77 @@ describe("连接站点", () => {
     expect(openPage).toHaveBeenCalledWith("https://yeschoy.com");
   });
 
+  describe("第三方中转站", () => {
+    it("点第三方中转站卡片，填 URL 和 API Key 后连上并切到密钥线路", async () => {
+      look.mockResolvedValueOnce(station({ tokenStatus: "valid" }));
+      connect.mockResolvedValue({ status: "signed_in" } as never);
+      const { onLineChange, onConnected, container } = setup();
+      fireEvent.click(screen.getByTestId("kaifan-connect-custom-relay"));
+      expect(step()).toBe("relay");
+
+      // 空 URL 与非法 URL 会就地拦下
+      fireEvent.click(screen.getByRole("button", { name: /^连接/ }));
+      expect(says()).toContain("网址还是空的");
+      fireEvent.change(screen.getByLabelText("中转站地址（URL）"), {
+        target: { value: "not a url" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^连接/ }));
+      expect(says()).toContain("没认出来");
+
+      // 带路径的中转站地址自动归一化为根地址
+      fireEvent.change(screen.getByLabelText("中转站地址（URL）"), {
+        target: { value: "api.relay.example/v1" },
+      });
+      fireEvent.change(screen.getByLabelText("API Key"), {
+        target: { value: `  ${KEY} ` },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^连接/ }));
+
+      await waitFor(() => expect(onConnected).toHaveBeenCalled());
+      expect(look).toHaveBeenCalledWith("https://api.relay.example", KEY);
+      expect(connect).toHaveBeenCalledWith("https://api.relay.example", KEY);
+      expect(onLineChange).toHaveBeenCalledWith(
+        "station_key:https://api.relay.example",
+      );
+      expect(onConnected).toHaveBeenCalledWith({
+        host: "api.relay.example",
+        viaKey: true,
+      });
+      expect(screen.getByLabelText("API Key")).toHaveValue("");
+      expect(container.innerHTML).not.toContain(KEY);
+    });
+
+    it("站点探不通时说清原因并留在当前表单", async () => {
+      look.mockResolvedValueOnce({ ok: false, reason: "unreachable" });
+      setup();
+      fireEvent.click(screen.getByTestId("kaifan-connect-custom-relay"));
+      fireEvent.change(screen.getByLabelText("中转站地址（URL）"), {
+        target: { value: "https://down.relay.example" },
+      });
+      fireEvent.change(screen.getByLabelText("API Key"), {
+        target: { value: KEY },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^连接/ }));
+      await waitFor(() => expect(says()).toContain("敲了两次门都没回应"));
+      expect(step()).toBe("relay");
+      expect(connect).not.toHaveBeenCalled();
+    });
+  });
+
   describe("云厂商", () => {
-    it("读不到厂商表：只少了云厂商那一组，野菜一键登录照旧", async () => {
+    it("读不到厂商表：第三方中转站和野菜一键登录照旧可用", async () => {
       setup();
       await waitFor(() => expect(ipc).toHaveBeenCalled());
-      expect(screen.queryByTestId("kaifan-connect-vendors")).toBeNull();
+      expect(screen.getByTestId("kaifan-connect-custom-relay")).toBeVisible();
+      expect(
+        within(screen.getByTestId("kaifan-connect-vendors")).getAllByRole(
+          "button",
+        ),
+      ).toHaveLength(1);
       expect(screen.getByTestId("kaifan-connect-yeschoy")).toBeEnabled();
     });
 
-    it("第一屏不说行话：两组叫「野菜 API」和「AI 厂商」，没有「其他站点」", async () => {
+    it("第一屏展示「野菜 API」与「AI 厂商与第三方中转站」", async () => {
       withVendors();
       setup();
       await vendor(/Kimi Code/);
@@ -414,9 +476,9 @@ describe("连接站点", () => {
         within(panel).queryByRole("heading", { name: /^其他站点/ }),
       ).toBeNull();
       expect(
-        within(panel).getByRole("heading", { name: /^AI 厂商/ }),
+        within(panel).getByRole("heading", { name: /^AI 厂商与第三方中转站/ }),
       ).toBeVisible();
-      expect(panel).not.toHaveTextContent(/中转站|云厂商/);
+      expect(screen.getByTestId("kaifan-connect-custom-relay")).toBeVisible();
     });
 
     it("不常用的默认收着，点一下才露出来", async () => {

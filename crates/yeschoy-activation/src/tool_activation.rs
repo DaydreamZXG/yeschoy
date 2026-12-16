@@ -468,6 +468,11 @@ pub(crate) async fn open_configured_adapter(
         tool_adapters::Handoff::OpenUnlessRunning => {
             desktop_lifecycle::open_unless_running(tool.slug(), &installation.path).await
         }
+        tool_adapters::Handoff::CursorApp => {
+            tokio::task::spawn_blocking(tool_adapters::cursorpp::launch_cursor)
+                .await
+                .map_err(|_| AdapterFailure::LaunchError("desktop_launch_start_failed"))?
+        }
         tool_adapters::Handoff::Nothing => Ok(()),
     }
 }
@@ -2820,7 +2825,7 @@ mod tests {
             (ToolId::Workbuddy, OpenUnlessRunning),
             (ToolId::DshDesktop, OpenUnlessRunning),
             (ToolId::Zcode, OpenUnlessRunning),
-            (ToolId::Cursorpp, Nothing),
+            (ToolId::Cursorpp, CursorApp),
         ];
         assert_eq!(expected.len(), SLUGS.len());
         for (tool, handoff_for_app) in expected {

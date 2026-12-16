@@ -293,8 +293,8 @@ pub const TOOLS: &[ToolSpec; 13] = &[
     ToolSpec {
         id: ToolId::Cursorpp,
         slug: "cursorpp",
-        display_name: "Cursor++",
-        surface: "已经装好的 Cursor++",
+        display_name: "Cursor",
+        surface: "Cursor（借助 Cursor++ 接入）",
         install: Install::ConfigFolder,
         token_code: "cp",
         token_label: "CursorPP",

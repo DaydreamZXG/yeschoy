@@ -190,6 +190,8 @@ pub enum Handoff {
     DshWeb,
     /// 没在跑才打开；在跑的自己会重读配置。
     OpenUnlessRunning,
+    /// 借助 Cursor++ 接入 Cursor：配置落盘后真正拉起本机 Cursor 桌面应用。
+    CursorApp,
     /// 活在宿主编辑器里，自己会重读配置；接好就行，不替用户开。
     Nothing,
 }

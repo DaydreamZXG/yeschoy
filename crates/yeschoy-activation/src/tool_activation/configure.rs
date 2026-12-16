@@ -1086,7 +1086,11 @@ async fn deliver(
 ) -> ToolActivationProjection {
     let request = ctx.request;
     let reloaded = desktop_lifecycle::reloads_installation(&request.tool_id, &installation.path);
-    let open_result = if reloaded {
+    #[cfg(test)]
+    let skip_launch = ctx.home_override.is_some();
+    #[cfg(not(test))]
+    let skip_launch = false;
+    let open_result = if reloaded || skip_launch {
         Ok(()) // Already opened and observed before the transaction finished.
     } else {
         ctx.progress("opening_application", 7);

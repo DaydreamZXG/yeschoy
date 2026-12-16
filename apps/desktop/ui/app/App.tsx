@@ -770,6 +770,7 @@ export function App() {
           <TrustAsk origin={link.trustOrigin} onAnswer={answerTrust} />
           {phase === "boot" ? (
             <Boot
+              ready={!session.loading}
               station={stationLabel(lineId, presets, t)}
               castCount={castCount}
               onDone={() => setPhase("home")}

@@ -134,7 +134,7 @@ export const TOOL_REGISTRY: readonly ToolRegistryEntry[] = [
   },
   {
     id: "cursorpp",
-    displayName: "Cursor++",
+    displayName: "Cursor",
     acceptsNew: true,
     direct: true,
     terminal: false,

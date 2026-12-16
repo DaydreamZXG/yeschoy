@@ -48,25 +48,25 @@ afterEach(async () => {
 });
 
 describe("界面外观", () => {
-  it("没选过、记下的值认不出来，都是深色", async () => {
+  it("没选过、记下的值认不出来，都是浅色", async () => {
     const theme = await fresh();
-    expect(theme.readTheme()).toBe("dark");
-    localStorage.setItem(theme.THEME_KEY, "purple");
-    expect(theme.readTheme()).toBe("dark");
-    localStorage.setItem(theme.THEME_KEY, "light");
     expect(theme.readTheme()).toBe("light");
+    localStorage.setItem(theme.THEME_KEY, "purple");
+    expect(theme.readTheme()).toBe("light");
+    localStorage.setItem(theme.THEME_KEY, "dark");
+    expect(theme.readTheme()).toBe("dark");
   });
 
   it("启动时把记下的那种涂到 <html> 上，并告诉原生侧", async () => {
-    localStorage.setItem("kaifan.theme", "light");
+    localStorage.setItem("kaifan.theme", "dark");
     const theme = await fresh();
-    expect(theme.startTheme()).toBe("light");
-    expect(painted()).toBe("light");
-    expect(theme.currentTheme()).toBe("light");
-    expect(theme.currentPalette()).toBe("light");
+    expect(theme.startTheme()).toBe("dark");
+    expect(painted()).toBe("dark");
+    expect(theme.currentTheme()).toBe("dark");
+    expect(theme.currentPalette()).toBe("dark");
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("app_ui_theme_set", {
-        theme: "light",
+        theme: "dark",
       }),
     );
   });
@@ -74,11 +74,11 @@ describe("界面外观", () => {
   it("换外观先记下再涂", async () => {
     const theme = await fresh();
     theme.startTheme();
-    expect(painted()).toBe("dark");
-    expect(theme.chooseTheme("light")).toBe("light");
     expect(painted()).toBe("light");
-    expect(localStorage.getItem("kaifan.theme")).toBe("light");
-    expect(theme.currentTheme()).toBe("light");
+    expect(theme.chooseTheme("dark")).toBe("dark");
+    expect(painted()).toBe("dark");
+    expect(localStorage.getItem("kaifan.theme")).toBe("dark");
+    expect(theme.currentTheme()).toBe("dark");
   });
 
   it("跟随系统：系统换了就跟着换；改选固定的一种之后不再跟", async () => {
@@ -96,23 +96,23 @@ describe("界面外观", () => {
   });
 
   it("颜色没变就不再打扰原生侧", async () => {
-    fakeSystem(true);
+    fakeSystem(false);
     const theme = await fresh();
     theme.startTheme();
-    theme.chooseTheme("light");
+    theme.chooseTheme("dark");
     theme.chooseTheme("system");
-    theme.chooseTheme("light");
+    theme.chooseTheme("dark");
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
     expect(vi.mocked(invoke).mock.calls).toEqual([
-      ["app_ui_theme_set", { theme: "dark" }],
       ["app_ui_theme_set", { theme: "light" }],
+      ["app_ui_theme_set", { theme: "dark" }],
     ]);
   });
 
   it("浏览器预览里原生侧不在，也照样换色", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("no native"));
     const theme = await fresh();
-    expect(theme.chooseTheme("light")).toBe("light");
-    expect(painted()).toBe("light");
+    expect(theme.chooseTheme("dark")).toBe("dark");
+    expect(painted()).toBe("dark");
   });
 });

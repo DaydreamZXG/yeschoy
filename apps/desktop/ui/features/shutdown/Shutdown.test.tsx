@@ -129,7 +129,7 @@ describe("global desktop close choice and cooperative exit", () => {
       status: "restore_failed",
       failedTools: [...ACTIVATION_TOOL_IDS],
     });
-    expect(screen.getByRole("alert")).toHaveTextContent("Cursor++");
+    expect(screen.getByRole("alert")).toHaveTextContent("Cursor");
     expect(
       screen.getByRole("button", { name: "保留剩余设置并退出" }),
     ).toBeEnabled();

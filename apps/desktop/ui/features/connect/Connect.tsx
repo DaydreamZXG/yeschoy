@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import brandLogo from "../../assets/brand/yecai-logo.png";
 import { openStationConnectPage } from "../../domain/account/openStationConnectPage";
+import { BrandLogo } from "../../shared/BrandLogo";
 import { connectWithKey } from "../../domain/account/session";
 import {
   STATION_KEY_LINE_PREFIX,
@@ -22,6 +22,7 @@ import {
   hostOf,
   hostOfLine,
   lookAtStation,
+  normalizeStationInput,
 } from "../../domain/station/station";
 import type { LinkEvent } from "../../domain/station/useStationLink";
 import { useTyped } from "../../shared/useTyped";
@@ -33,7 +34,7 @@ import {
   type ReportedFault,
 } from "../../platform/diagnostics/faults";
 
-type Step = "url" | "browser" | "key" | "vendor" | "working";
+type Step = "url" | "browser" | "key" | "vendor" | "relay" | "working";
 
 interface Props {
   open: boolean;
@@ -71,11 +72,13 @@ export function Connect({
   const guide = ROSTER.gpt;
   const [step, setStep] = useState<Step>("url");
   const [origin, setOrigin] = useState("");
+  const [relayUrl, setRelayUrl] = useState("");
   const [key, setKey] = useState("");
   const [line, setLine] = useState("");
   const [mood, setMood] = useState<Mood>("idle");
   const [busy, setBusy] = useState(false);
   const run = useRef(0);
+  const relayUrlInput = useRef<HTMLInputElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const typed = useTyped(line);
   const families = vendorFamilies(useProviderPresets());
@@ -174,8 +177,19 @@ export function Connect({
 
   useEffect(() => {
     if (!open) return;
-    if (step === "key" || step === "vendor") keyInput.current?.focus();
+    if (step === "relay") relayUrlInput.current?.focus();
+    else if (step === "key" || step === "vendor") keyInput.current?.focus();
   }, [open, step]);
+
+  const pickCustomRelay = () => {
+    run.current += 1;
+    setBusy(false);
+    setVendor(null);
+    setKey("");
+    setStep("relay");
+    sound.pop();
+    say(t("screens.connect.customRelayAsk"));
+  };
 
   const pickVendor = (family: VendorFamily, at = 0) => {
     const picked = family.regions[at];
@@ -203,7 +217,7 @@ export function Connect({
     }
   };
 
-  const connectKey = async () => {
+  const connectKey = async (targetOrigin = origin, fromRelay = false) => {
     const token = key.trim();
     if (!token) return say(t("screens.connect.keyEmpty"), "panic");
     const current = ++run.current;
@@ -215,15 +229,30 @@ export function Connect({
       say(
         t(`screens.connect.key.${key}`),
         "panic",
-        blame(fault, `station_key:${origin}`),
+        blame(fault, `station_key:${targetOrigin}`),
       );
     };
     // 云厂商不先探一遍：那一步问的是中转站才有的接口。连接本身就会核对密钥。
     if (!preset) {
-      const outcome = await lookAtStation(origin, token);
+      const outcome = await lookAtStation(targetOrigin, token);
       if (current !== run.current) return;
-      if (!outcome.ok)
+      if (!outcome.ok) {
+        if (fromRelay) {
+          setBusy(false);
+          say(
+            t(`screens.connect.failed.${outcome.reason}`, {
+              defaultValue: t("screens.connect.failed.unreachable"),
+            }),
+            "panic",
+            blame(
+              { status: "probe", code: outcome.reason },
+              `station_key:${targetOrigin}`,
+            ),
+          );
+          return;
+        }
         return fail("error", { status: "probe", code: outcome.reason });
+      }
       const { tokenStatus } = outcome.probe;
       if (tokenStatus !== "valid")
         return fail(
@@ -233,7 +262,7 @@ export function Connect({
     }
     let failure: [string, Omit<FaultInput, "area">] | null = null;
     try {
-      const projection = await connectWithKey(origin, token);
+      const projection = await connectWithKey(targetOrigin, token);
       if (projection.status !== "signed_in")
         failure = [
           projection.status === "secure_storage_unavailable"
@@ -261,11 +290,19 @@ export function Connect({
       setKey("");
       setBusy(false);
     }
-    onLineChange(`${STATION_KEY_LINE_PREFIX}${origin}`);
+    onLineChange(`${STATION_KEY_LINE_PREFIX}${targetOrigin}`);
     onConnected({
-      host: preset ? vendorName(preset, t) : hostOf(origin),
+      host: preset ? vendorName(preset, t) : hostOf(targetOrigin),
       viaKey: true,
     });
+  };
+
+  const connectCustomRelay = async () => {
+    if (!relayUrl.trim()) return say(t("screens.connect.urlEmpty"), "panic");
+    const target = normalizeStationInput(relayUrl);
+    if (!target) return say(t("screens.connect.urlBad"), "panic");
+    setOrigin(target);
+    await connectKey(target, true);
   };
 
   // 浏览器那边有结果了。
@@ -380,12 +417,7 @@ export function Connect({
               data-testid="kaifan-connect-featured"
             >
               <div className="featured-station-info">
-                <img
-                  className="featured-station-logo"
-                  src={brandLogo}
-                  alt=""
-                  draggable={false}
-                />
+                <BrandLogo className="featured-station-logo" />
                 <div className="featured-station-copy">
                   <div className="featured-station-head">
                     <h3 id="kf-featured">
@@ -413,50 +445,57 @@ export function Connect({
                 {t("screens.connect.featuredGo")}
               </button>
             </section>
-            {families.length > 0 && (
-              <section className="grp" aria-labelledby="kf-cloud">
-                <h3 id="kf-cloud">
-                  {t("screens.connect.groupCloud")}
-                  <small>{t("screens.connect.groupCloudNote")}</small>
-                </h3>
-                <div className="vds" data-testid="kaifan-connect-vendors">
-                  {families
-                    .filter((family) => moreCloud || family.common)
-                    .map((family) => (
-                      <button
-                        key={family.family}
-                        type="button"
-                        className="vd"
-                        onClick={() => pickVendor(family)}
-                      >
-                        <b>{vendorName(family.regions[0], t)}</b>
-                        <small>
-                          {t(
-                            family.billing === "plan"
-                              ? "screens.connect.tagPlan"
-                              : "screens.connect.tagPayg",
-                          )}
-                        </small>
-                      </button>
-                    ))}
-                </div>
-                {families.some((family) => !family.common) && (
-                  <button
-                    type="button"
-                    className="fold"
-                    aria-expanded={moreCloud}
-                    onClick={() => setMoreCloud((shown) => !shown)}
-                  >
-                    {moreCloud
-                      ? t("screens.connect.less")
-                      : t("screens.connect.more", {
-                          count: families.filter((family) => !family.common)
-                            .length,
-                        })}
-                  </button>
-                )}
-              </section>
-            )}
+            <section className="grp" aria-labelledby="kf-cloud">
+              <h3 id="kf-cloud">
+                {t("screens.connect.groupCloud")}
+                <small>{t("screens.connect.groupCloudNote")}</small>
+              </h3>
+              <div className="vds" data-testid="kaifan-connect-vendors">
+                <button
+                  type="button"
+                  className="vd"
+                  data-testid="kaifan-connect-custom-relay"
+                  onClick={pickCustomRelay}
+                >
+                  <b>{t("screens.connect.customRelayTitle")}</b>
+                  <small>{t("screens.connect.customRelayTag")}</small>
+                </button>
+                {families
+                  .filter((family) => moreCloud || family.common)
+                  .map((family) => (
+                    <button
+                      key={family.family}
+                      type="button"
+                      className="vd"
+                      onClick={() => pickVendor(family)}
+                    >
+                      <b>{vendorName(family.regions[0], t)}</b>
+                      <small>
+                        {t(
+                          family.billing === "plan"
+                            ? "screens.connect.tagPlan"
+                            : "screens.connect.tagPayg",
+                        )}
+                      </small>
+                    </button>
+                  ))}
+              </div>
+              {families.some((family) => !family.common) && (
+                <button
+                  type="button"
+                  className="fold"
+                  aria-expanded={moreCloud}
+                  onClick={() => setMoreCloud((shown) => !shown)}
+                >
+                  {moreCloud
+                    ? t("screens.connect.less")
+                    : t("screens.connect.more", {
+                        count: families.filter((family) => !family.common)
+                          .length,
+                      })}
+                </button>
+              )}
+            </section>
           </>
         )}
 
@@ -571,6 +610,58 @@ export function Connect({
               >
                 {t("screens.connect.getKey")}
               </button>
+              <button type="submit" className="go" disabled={busy}>
+                {t(busy ? "screens.connect.connecting" : "screens.connect.go")}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {step === "relay" && (
+          <form
+            style={{ display: "contents" }}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void connectCustomRelay();
+            }}
+          >
+            <div>
+              <label htmlFor="kf-relay-url">
+                {t("screens.connect.customRelayUrlLabel")}
+              </label>
+              <input
+                id="kf-relay-url"
+                ref={relayUrlInput}
+                className="inp"
+                value={relayUrl}
+                onChange={(event) => setRelayUrl(event.target.value)}
+                placeholder={t("screens.connect.customRelayUrlPlaceholder")}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+              />
+            </div>
+            <div>
+              <label htmlFor="kf-key">
+                {t("screens.connect.customRelayKeyLabel")}
+              </label>
+              <input
+                id="kf-key"
+                ref={keyInput}
+                className="inp"
+                type="password"
+                value={key}
+                onChange={(event) => setKey(event.target.value)}
+                placeholder={t("screens.connect.keyPlaceholder")}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={busy}
+              />
+            </div>
+            <p className="hint">{t("screens.connect.customRelayHint")}</p>
+            <div className="ft">
+              {back}
+              <i />
               <button type="submit" className="go" disabled={busy}>
                 {t(busy ? "screens.connect.connecting" : "screens.connect.go")}
               </button>

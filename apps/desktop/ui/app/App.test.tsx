@@ -218,7 +218,9 @@ describe("开饭首页自己会做的事", () => {
     fireEvent.click(screen.getByTestId("kaifan-card-join"));
     await waitFor(() => expect(card).toHaveAttribute("inert"));
     expect(screen.getByTestId("kaifan-join")).not.toHaveAttribute("inert");
-    expect(screen.getByLabelText("型号")).toHaveValue("gpt-5-mini");
+    expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+      "GPT-5 Mini",
+    );
   });
 
   it("开着名片时站点掉线：名片收起，首页还能点，不会被一直盖着", async () => {

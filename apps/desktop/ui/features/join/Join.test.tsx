@@ -198,6 +198,35 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByRole("button", { name: /小鲸/ })).toBeEnabled();
   });
 
+  it("点击弹窗外侧空白遮罩默认退出，点面板内部或接入执行中不关闭", async () => {
+    const props = setup();
+    await ready();
+    const sheet = screen.getByTestId("kaifan-join");
+    const dialog = screen.getByRole("dialog");
+
+    fireEvent.mouseDown(dialog);
+    fireEvent.click(dialog);
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // 在面板内按下、拖到外侧松手时不误关
+    fireEvent.mouseDown(dialog);
+    fireEvent.click(sheet);
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // 直接点外侧遮罩退出
+    fireEvent.mouseDown(sheet);
+    fireEvent.click(sheet);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+
+    // 正在接入时不误关
+    activate.mockImplementationOnce(() => new Promise(() => undefined));
+    fireEvent.click(go());
+    await waitFor(() => expect(says()).toContain("正在帮你把"));
+    fireEvent.mouseDown(sheet);
+    fireEvent.click(sheet);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("点一下就把选好的应用、型号和位置交给后端，成了就登场", async () => {
     const props = setup();
     await ready();
@@ -212,12 +241,16 @@ describe("接入：选应用、选人、点一下", () => {
       modelId: "deepseek-v4-flash",
       installationId: "codex_desktop-1",
       billingGroup: "default",
-      models: [{ modelId: "deepseek-v4-flash", billingGroup: "default" }],
+      models: [
+        { modelId: "deepseek-v4-flash", billingGroup: "default" },
+        { modelId: "deepseek-v4", billingGroup: "default" },
+      ],
     });
     expect(props.onJoined).toHaveBeenCalledWith({
       toolId: "codex_desktop",
       who: "ds",
       modelId: "deepseek-v4-flash",
+      models: ["deepseek-v4-flash", "deepseek-v4"],
       opened: true,
       terminal: false,
       skipped: [],
@@ -252,7 +285,8 @@ describe("接入：选应用、选人、点一下", () => {
   });
 
   it("一个人有好几个型号时可以换", async () => {
-    setup({ current: "ds" });
+    found([target("cline")]);
+    setup({ initialApp: "cline", current: "ds" });
     await ready();
     fireEvent.change(screen.getByLabelText("型号"), {
       target: { value: "deepseek-v4" },
@@ -364,31 +398,57 @@ describe("接入：选应用、选人、点一下", () => {
 
   const alongBox = () => screen.getByTestId("kaifan-join-along");
 
-  it("一次带上好几个型号，每个型号用自己挑的方案", async () => {
+  it("一次带上好几个型号，按角色（模型厂商）用胶囊分段按钮统一挑价格方案且不渲染多余角色筛选排", async () => {
     const props = setup({
       initialApp: "codex_desktop",
       models: [
         priced("claude-sonnet-4-5-20250929", ["default", "promo"]),
         priced("deepseek-v4", ["default", "promo"]),
         priced("deepseek-v4-flash", ["default"]),
+        priced("deepseek-r1", ["default", "promo"]),
       ],
     });
     await ready();
+    // 没选策略和模型厂商之前，下方多模型区不展示。
+    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
+    // 仅选第一步策略，还没选第二步模型厂商时，仍不展示。
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
+    // 点第二步模型厂商（橘子）后，下方第三块才展示出来，且只展示已选中的厂商（未选的小鲸不展示）。
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 1 个",
     );
-    const boxes = within(alongBox()).getAllByRole("checkbox");
-    expect(boxes).toHaveLength(2);
-    fireEvent.click(boxes[0]);
-    fireEvent.click(boxes[1]);
-    // 只有一个方案的型号不给下拉框。
-    const plans = within(alongBox()).getAllByRole("combobox");
-    expect(plans).toHaveLength(1);
-    fireEvent.change(plans[0], { target: { value: "promo" } });
-    expect(screen.getByTestId("kaifan-join-along-count")).toHaveTextContent(
-      "另带 2 个型号",
+    expect(screen.queryByTestId("kaifan-join-role-expand-ds")).toBeNull();
+    // 多选第二步模型厂商：再勾选小鲸后，两家都亮起、下方只展示选中的小鲸分组，且小鲸分组内 3 个模型已自动全注入。
+    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
+    expect(screen.getByRole("button", { name: /橘子 CLAUDE/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
-    expect(go()).toHaveTextContent("一键接入 3 个模型");
+    expect(
+      screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("kaifan-join-along-count")).toHaveTextContent(
+      "另带 3 个型号",
+    );
+    expect(go()).toHaveTextContent("一键接入 4 个模型");
+    expect(within(alongBox()).queryAllByRole("tab")).toHaveLength(0);
+    // 4 个以内分组直接用精致胶囊分段按钮展示，不再出现原生下拉框。
+    expect(within(alongBox()).queryAllByRole("combobox")).toHaveLength(0);
+    expect(within(alongBox()).getAllByRole("radiogroup")).toHaveLength(1);
+    // 默认按厂商折叠，不直接铺满具体型号复选框；需要细选时点「挑型号」再展开。
+    expect(within(alongBox()).queryAllByRole("checkbox")).toHaveLength(0);
+    expect(screen.getByTestId("kaifan-join-role-expand-ds")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    // 用角色胶囊分段按钮一键把小鲸整个分组切到 promo，已自动注入的型号同步切换。
+    fireEvent.click(screen.getByTestId("kaifan-join-role-plan-ds-promo"));
+    expect(screen.getByTestId("kaifan-join-along-count")).toHaveTextContent(
+      "另带 3 个型号",
+    );
+    expect(go()).toHaveTextContent("一键接入 4 个模型");
     answer("ready", "configuration_ready");
     fireEvent.click(go());
     await waitFor(() => expect(activate).toHaveBeenCalled());
@@ -399,6 +459,7 @@ describe("接入：选应用、选人、点一下", () => {
         { modelId: "claude-sonnet-4-5-20250929", billingGroup: "default" },
         { modelId: "deepseek-v4", billingGroup: "promo" },
         { modelId: "deepseek-v4-flash", billingGroup: "default" },
+        { modelId: "deepseek-r1", billingGroup: "promo" },
       ],
     });
     await waitFor(() => expect(props.onJoined).toHaveBeenCalled());
@@ -409,9 +470,74 @@ describe("接入：选应用、选人、点一下", () => {
           "claude-sonnet-4-5-20250929",
           "deepseek-v4",
           "deepseek-v4-flash",
+          "deepseek-r1",
         ],
       }),
     );
+  });
+
+  it("选路策略：性价比优先自动选低价分组，质量优先自动选高价分组", async () => {
+    const tiered = (id: string): AccountModel => ({
+      ...model(id),
+      billing: {
+        groups: [
+          { id: "default", description: "", ratio: 0.6 },
+          { id: "budget", description: "", ratio: 0.2 },
+          { id: "official", description: "", ratio: 1.8 },
+        ],
+        baseInputUsd: null,
+        baseOutputUsd: null,
+      } as AccountModel["billing"],
+    });
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        tiered("claude-sonnet-4-5-20250929"),
+        tiered("deepseek-v4"),
+        tiered("gpt-5"),
+      ],
+    });
+    await ready();
+    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
+
+    // 第一步性价比优先 + 第二步点模型厂商：解锁第三块，且默认与附带模型全部切到最低价 budget
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
+    expect(screen.getByTestId("kaifan-join-strategy-value")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-ds-budget"),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // 质量优先：全部切到最高价 official
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-quality"));
+    expect(screen.getByTestId("kaifan-join-strategy-quality")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
+      "official",
+    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-ds-official"),
+    ).toHaveAttribute("aria-checked", "true");
+
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "claude-sonnet-4-5-20250929",
+      billingGroup: "official",
+      models: [
+        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "official" },
+        { modelId: "deepseek-v4", billingGroup: "official" },
+        { modelId: "gpt-5", billingGroup: "official" },
+      ],
+    });
   });
 
   it("一键带齐各家热门 / 全部带上 / 只留默认，同学卡片同步显示附带数量角标", async () => {
@@ -425,11 +551,16 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
+    // 站点只有一个价格分组（无策略可选）时，点模型厂商后才展示第三块多模型区。
+    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     // 首次接入默认只选 1 个
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 1 个",
     );
-    // 点一下「一键带齐各家热门」：每位其他同学各挑 1 个推荐型号
+    // 第 2 步标题行只保留「一键带齐各家热门」和「全部带上」两个快捷按钮（不渲染「只留默认」）。
+    expect(screen.queryByTestId("kaifan-join-preset-clear")).toBeNull();
+    // 点一下「一键带齐各家热门」：每位其他同学各挑 1 个推荐型号并展开下方已选厂商
     fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 3 个",
@@ -448,12 +579,54 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByTestId("kaifan-join-card-extra-ds")).toHaveTextContent(
       "+2",
     );
-    // 点「只留默认」：退回 1 个
-    fireEvent.click(screen.getByTestId("kaifan-join-preset-clear"));
-    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
-      "共 1 个",
+    expect(screen.queryByTestId("kaifan-join-preset-clear")).toBeNull();
+  });
+
+  it("点「全部带上」或选好策略厂商后切换顶部应用，已选模型与策略保持不丢", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        priced("claude-sonnet-4-5-20250929", ["default", "promo"]),
+        priced("gpt-5", ["default", "promo"]),
+        priced("deepseek-v4", ["default", "promo"]),
+        priced("deepseek-v4-flash", ["default", "promo"]),
+      ],
+    });
+    await ready();
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
+    expect(screen.getByTestId("kaifan-join-preset-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
-    expect(screen.queryByTestId("kaifan-join-card-extra-ds")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 4 个",
+    );
+    // 切换顶部应用到 Claude Code：策略、「全部带上」和 4 个模型全部保留
+    fireEvent.click(screen.getByRole("button", { name: /^Claude Code/ }));
+    expect(screen.getByTestId("kaifan-join-strategy-value")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("kaifan-join-preset-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 4 个",
+    );
+    // 再切到单模型应用 Cline（不支持多模型）后再切回 Codex：4 个模型仍然完整保留
+    fireEvent.click(screen.getByRole("button", { name: /还有/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Cline/ }));
+    expect(screen.queryByTestId("kaifan-join-preset-all")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Codex/ }));
+    expect(screen.getByTestId("kaifan-join-preset-all")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 4 个",
+    );
   });
 
   it("已选标签条可以一键把附带模型设为默认主用，不丢原主用，也能直接点 × 移除", async () => {
@@ -465,10 +638,20 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    fireEvent.click(within(alongBox()).getByRole("checkbox"));
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
+    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
+    // 选中橘子和小鲸后，两家模型已自动注入（共 2 个）；默认收起型号明细，点开「挑型号」可查看勾选态。
+    expect(within(alongBox()).queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 2 个",
     );
+    fireEvent.click(screen.getByTestId("kaifan-join-role-expand-ds"));
+    expect(screen.getByTestId("kaifan-join-role-expand-ds")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(within(alongBox()).getByRole("checkbox")).toBeChecked();
     // 把 DeepSeek V4 设为默认主用：原主用 Claude Sonnet 4.5 留在附带里
     fireEvent.click(screen.getByLabelText("把 DeepSeek V4 设为默认主用"));
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
@@ -481,6 +664,56 @@ describe("接入：选应用、选人、点一下", () => {
     fireEvent.click(screen.getByLabelText("取消带上 Claude Sonnet 4.5"));
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 1 个",
+    );
+  });
+
+  it("模型厂商支持多选且分组内模型自动全部注入，下方只展示已选中的厂商，取消勾选后立即隐藏并清空该厂商模型", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        priced("claude-sonnet-4-5-20250929", ["default", "promo"]),
+        priced("claude-opus-4-1-20250805", ["default", "promo"]),
+        priced("gpt-5", ["default", "promo"]),
+        priced("deepseek-v4", ["default", "promo"]),
+      ],
+    });
+    await ready();
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    const claCard = screen.getByRole("button", { name: /橘子 CLAUDE/ });
+    const gptCard = screen.getByRole("button", { name: /阿青 GPT/ });
+    const dsCard = screen.getByRole("button", { name: /小鲸 DEEPSEEK/ });
+
+    // 多模型选择厂商时不展示误导性的单选型号下拉框
+    expect(screen.queryByLabelText("型号")).toBeNull();
+
+    // 只选橘子时：橘子分组内的 2 个 Claude 模型全部自动注入；阿青和小鲸都不在下方展示
+    fireEvent.click(claCard);
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 2 个",
+    );
+    expect(screen.getByTestId("kaifan-join-role-expand-cla")).toBeVisible();
+    expect(screen.queryByTestId("kaifan-join-role-expand-gpt")).toBeNull();
+    expect(screen.queryByTestId("kaifan-join-role-expand-ds")).toBeNull();
+
+    // 多选阿青和小鲸：三家全部高亮，各自模型自动全部注入（2 + 1 + 1 = 4 个）
+    fireEvent.click(gptCard);
+    fireEvent.click(dsCard);
+    expect(claCard).toHaveAttribute("aria-pressed", "true");
+    expect(gptCard).toHaveAttribute("aria-pressed", "true");
+    expect(dsCard).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("kaifan-join-role-expand-gpt")).toBeVisible();
+    expect(screen.getByTestId("kaifan-join-role-expand-ds")).toBeVisible();
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 4 个",
+    );
+
+    // 再点一次小鲸卡片取消选中：小鲸立即隐藏且其模型被移除，剩余橘子(2) + 阿青(1) = 共 3 个
+    fireEvent.click(dsCard);
+    expect(dsCard).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("kaifan-join-role-expand-ds")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-role-expand-gpt")).toBeVisible();
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 3 个",
     );
   });
 
@@ -527,6 +760,7 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 2 个",
     );
+    fireEvent.click(screen.getByTestId("kaifan-join-role-expand-ds"));
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes[0]).toBeChecked();
     expect(boxes[1]).not.toBeChecked();
@@ -556,6 +790,7 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
+    fireEvent.click(screen.getByTestId("kaifan-join-role-expand-ds"));
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes[0]).toBeChecked();
     expect(boxes[0]).toBeDisabled();
@@ -580,7 +815,9 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    expect(within(alongBox()).getByRole("combobox")).toHaveValue("default");
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-ds-default"),
+    ).toHaveAttribute("aria-checked", "true");
     expect(go()).toHaveTextContent("照这个重新接");
   });
 
@@ -602,7 +839,9 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    expect(within(alongBox()).getByRole("combobox")).toHaveValue("default");
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-ds-default"),
+    ).toHaveAttribute("aria-checked", "true");
   });
 
   const rated = (id: string, groups: [string, number][]): AccountModel => {
@@ -683,13 +922,17 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     fireEvent.change(screen.getByTestId("kaifan-join-plan-select"), {
       target: { value: "promo" },
     });
-    // 没有 promo 的型号带不上。
+    // 选小鲸时自动注入 promo 可用的型号；没有 promo 的型号带不上。
+    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
+    fireEvent.click(screen.getByTestId("kaifan-join-role-expand-ds"));
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes).toHaveLength(1);
-    fireEvent.click(boxes[0]);
+    expect(boxes[0]).toBeChecked();
     expect(within(alongBox()).queryByRole("combobox")).toBeNull();
     answer("ready", "configuration_ready");
     fireEvent.click(go());
@@ -796,8 +1039,8 @@ describe("接入：选应用、选人、点一下", () => {
       },
     });
     await ready();
-    expect(screen.getByLabelText("型号")).toHaveValue(
-      "claude-opus-4-1-20250805",
+    expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+      "Claude Opus 4.1",
     );
     expect(screen.getByTestId("kaifan-join-plan")).toHaveTextContent("promo");
     answer("ready", "configuration_ready");
@@ -1738,14 +1981,16 @@ describe("接入：应用多了不堆在一起", () => {
       /^Cline/,
       /^Hermes Agent/,
       /^OpenClaw/,
-      /^Cursor\+\+/,
+      /^ZCode/,
     ])
       expect(chip(name)).toBeNull();
+    // Cursor 属于常用应用，直接露在第一排。
+    expect(chip(/^Cursor/)).not.toBeNull();
 
-    const fold = screen.getByRole("button", { name: /还有 5 个/ });
+    const fold = screen.getByRole("button", { name: /还有 4 个/ });
     expect(fold).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(fold);
-    for (const name of [/^Cline/, /^Hermes Agent/, /^OpenClaw/, /^Cursor\+\+/])
+    for (const name of [/^Cline/, /^Hermes Agent/, /^OpenClaw/, /^ZCode/])
       expect(chip(name)).not.toBeNull();
     // 退役的网页版没接过就不露，展开也不露。
     expect(chip(/^DSH web/)).toBeNull();
@@ -1827,7 +2072,7 @@ describe("接入：应用多了不堆在一起", () => {
     await waitFor(() =>
       expect(chip(/^Cline/)).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(screen.getByRole("button", { name: /还有 4 个/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /还有 3 个/ })).toBeTruthy();
   });
 
   it("DSH 网页版退役：接过的点进来看得到，能打开、能放回去，不能再接", async () => {
@@ -2417,12 +2662,15 @@ describe("角色登场", () => {
 });
 
 describe("接入 Cursor++", () => {
-  it("改它的配置前先问一句，勾上才能接", async () => {
+  it("默认允许修改它的配置，可直接接入，取消勾选则会禁用接入按钮", async () => {
     found([target("cursorpp")]);
     setup({ initialApp: "cursorpp" });
     const consent = await screen.findByTestId("kaifan-join-cursorpp-consent");
     expect(consent.textContent).toContain("~/.ccursor/providers.json");
     const box = consent.querySelector("input") as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    await ready();
+    fireEvent.click(box);
     expect(box.checked).toBe(false);
     expect(go()).toBeDisabled();
     fireEvent.click(box);
@@ -2433,7 +2681,7 @@ describe("接入 Cursor++", () => {
     expect(activate.mock.calls[0][0].toolId).toBe("cursorpp");
   });
 
-  it("没装时保留风险说明和手动命令，勾上同意后可一键通过本机 npx 安装并接入", async () => {
+  it("没装时保留风险说明和手动命令，默认允许通过本机 npx 一键安装并接入（也可取消勾选）", async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     found([target("cursorpp", { status: "not_found", installations: [] })]);
@@ -2481,7 +2729,10 @@ describe("接入 Cursor++", () => {
     const consent = screen.getByTestId("kaifan-join-cursorpp-consent");
     expect(consent.textContent).toContain("npx");
     const box = consent.querySelector("input") as HTMLInputElement;
-    expect(box.checked).toBe(false);
+    expect(box.checked).toBe(true);
+    expect(installBtn).not.toBeDisabled();
+
+    fireEvent.click(box);
     expect(installBtn).toBeDisabled();
 
     fireEvent.click(box);

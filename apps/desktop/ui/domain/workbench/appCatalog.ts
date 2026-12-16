@@ -43,10 +43,11 @@ const COMMON_ORDER: readonly ActivationToolId[] = [
   "claude_desktop",
   "codex_desktop",
   "dsh_desktop",
-  "opencode",
-  "claude_code",
-  "workbuddy",
   "pi",
+  "claude_code",
+  "cursorpp",
+  "workbuddy",
+  "opencode",
 ];
 
 function entryToApp(

@@ -348,6 +348,102 @@ impl super::PreparedChange for Prepared {
 static INSTALL_GUIDE: super::InstallGuide =
     super::InstallGuide::hub("https://github.com/CometixSpace/CCursor");
 
+#[cfg(any(target_os = "macos", test))]
+fn find_cursor_bundle(home: Option<&Path>, system_apps: &Path) -> Option<PathBuf> {
+    let system = system_apps.join("Cursor.app");
+    if system.is_dir() {
+        return Some(system);
+    }
+    home.map(|dir| dir.join("Applications").join("Cursor.app"))
+        .filter(|path| path.is_dir())
+}
+
+/// 真正拉起本机 Cursor 桌面应用（配置已经借助 Cursor++ 写进 `~/.ccursor/providers.json`）。
+pub fn launch_cursor() -> Result<(), AdapterFailure> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        use std::time::Duration;
+
+        let timeout = Duration::from_secs(15);
+        if let Some(bundle) = find_cursor_bundle(
+            crate::platform::user_home().as_deref(),
+            Path::new("/Applications"),
+        ) {
+            let mut command = Command::new("/usr/bin/open");
+            command.arg(bundle);
+            return super::desktop_launch::run_open_command(command, timeout);
+        }
+        let mut by_bundle = Command::new("/usr/bin/open");
+        by_bundle.args(["-b", "com.todesktop.230313mzl4w4u92"]);
+        if super::desktop_launch::run_open_command(by_bundle, timeout).is_ok() {
+            return Ok(());
+        }
+        let mut by_name = Command::new("/usr/bin/open");
+        by_name.args(["-a", "Cursor"]);
+        super::desktop_launch::run_open_command(by_name, timeout)
+            .map_err(|_| AdapterFailure::LaunchError("launch_target_missing"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut candidates = Vec::new();
+        for (var, rel) in [
+            ("LOCALAPPDATA", r"Programs\cursor\Cursor.exe"),
+            ("ProgramFiles", r"cursor\Cursor.exe"),
+            ("ProgramFiles(x86)", r"cursor\Cursor.exe"),
+        ] {
+            if let Some(base) = std::env::var_os(var).filter(|value| !value.is_empty()) {
+                candidates.push(PathBuf::from(base).join(rel));
+            }
+        }
+        candidates.extend(crate::tool_discovery::discover_executable_paths("cursor"));
+        let Some(target) = candidates.into_iter().find(|path| path.is_file()) else {
+            return Err(AdapterFailure::LaunchError("launch_target_missing"));
+        };
+        let mut command = Command::new(target);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| AdapterFailure::LaunchError("desktop_launch_start_failed"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+
+        let mut candidates = crate::tool_discovery::discover_executable_paths("cursor");
+        for fallback in [
+            "/usr/bin/cursor",
+            "/usr/local/bin/cursor",
+            "/opt/Cursor/cursor",
+        ] {
+            candidates.push(PathBuf::from(fallback));
+        }
+        let Some(target) = candidates.into_iter().find(|path| path.is_file()) else {
+            return Err(AdapterFailure::LaunchError("launch_target_missing"));
+        };
+        Command::new(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| AdapterFailure::LaunchError("desktop_launch_start_failed"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        Err(AdapterFailure::UnsupportedProfile)
+    }
+}
+
 pub(crate) struct Adapter;
 
 impl super::ToolAdapter for Adapter {
@@ -368,7 +464,7 @@ impl super::ToolAdapter for Adapter {
     }
 
     fn handoff(&self) -> super::Handoff {
-        super::Handoff::Nothing
+        super::Handoff::CursorApp
     }
 
     fn install_guide(&self) -> Option<&'static super::InstallGuide> {
@@ -591,5 +687,31 @@ mod tests {
         assert!(render(Some(b"{not json"), &mut []).is_err());
         assert!(render(Some(br#"{"providers":{}}"#), &mut []).is_err());
         assert!(render(Some(b"[]"), &mut []).is_err());
+    }
+
+    #[test]
+    fn finds_cursor_bundle_in_system_or_user_applications() {
+        let root = common::temporary_working_directory("cursorpp-bundle").unwrap();
+        let system_apps = root.join("SystemApps");
+        let home = root.join("Home");
+        std::fs::create_dir_all(&system_apps).unwrap();
+        std::fs::create_dir_all(home.join("Applications")).unwrap();
+
+        assert_eq!(find_cursor_bundle(Some(&home), &system_apps), None);
+
+        let user_bundle = home.join("Applications").join("Cursor.app");
+        std::fs::create_dir_all(&user_bundle).unwrap();
+        assert_eq!(
+            find_cursor_bundle(Some(&home), &system_apps),
+            Some(user_bundle)
+        );
+
+        let system_bundle = system_apps.join("Cursor.app");
+        std::fs::create_dir_all(&system_bundle).unwrap();
+        assert_eq!(
+            find_cursor_bundle(Some(&home), &system_apps),
+            Some(system_bundle)
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

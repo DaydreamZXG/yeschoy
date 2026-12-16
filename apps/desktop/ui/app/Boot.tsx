@@ -1,129 +1,75 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ROSTER, ROSTER_IDS } from "../domain/roster/roster";
-import { prefersCalm, sound } from "../platform/sound/sound";
+import { prefersCalm } from "../platform/sound/sound";
+import { BrandLogo } from "../shared/BrandLogo";
 
 interface Props {
-  /** 站点的域名；还没连站点时没有。 */
-  station: string | null;
-  /** 这个站上到齐了几位；还不知道时不报数。 */
-  castCount: number | null;
+  /** 首屏数据是否已就绪；就绪后立即触发柔和淡出，最长不超过 0.8 秒。 */
+  ready?: boolean;
+  /** 兼容旧调用方的可选信息（不再做多步假开机播报）。 */
+  station?: string | null;
+  castCount?: number | null;
   onDone: () => void;
 }
 
-interface Step {
-  index: number;
-  title: string;
-  caption: string;
-  big?: boolean;
-}
+const MIN_MS = 260;
+const MAX_MS = 560;
+const FADE_MS = 220;
 
 /**
- * 开机：四步，约六秒，随时可以跳过。
- *
- * 每一步说的都是真的在发生的事；还不知道的（站点、到了几位）就不说，
- * 不拿演示数字顶上。系统里关了动效的人不播，直接进首页。
+ * 极简开机遮罩：一碗青菜 Logo 轻呼吸，首屏数据就绪立刻淡出，最长不超 0.8 秒。
+ * 系统里关了动效的人直接跳过；按 Esc 可随时跳过。
  */
-export function Boot({ station, castCount, onDone }: Props) {
+export function Boot({ ready = true, onDone }: Props) {
   const { t } = useTranslation();
-  const [step, setStep] = useState<Step | null>(null);
-  const [caption, setCaption] = useState("");
-  const [dots, setDots] = useState(0);
   const [open, setOpen] = useState(false);
-  const [clock] = useState(() =>
-    new Date().toLocaleTimeString("en-GB", { hour12: false }),
-  );
   const done = useRef(onDone);
   done.current = onDone;
-  // 开机开始时知道多少就说多少，播到一半不改口。
-  const facts = useRef({ station, castCount });
+  const minReached = useRef(false);
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+  const startedFade = useRef(false);
+  const fadeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const reveal = useRef(() => {
+    if (startedFade.current) return;
+    startedFade.current = true;
+    setOpen(true);
+    fadeTimer.current = setTimeout(() => done.current(), FADE_MS);
+  });
 
   useEffect(() => {
     if (prefersCalm()) {
       done.current();
       return;
     }
-    const { station: host, castCount: count } = facts.current;
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    const at = (ms: number, run: () => void) =>
-      timers.push(setTimeout(run, ms));
-    sound.drone(5.2);
-    at(700, () =>
-      setStep({
-        index: 1,
-        title: t(host ? "screens.boot.connecting" : "screens.boot.starting"),
-        caption: host
-          ? t("screens.boot.capConnecting", { host: host.toUpperCase() })
-          : t("screens.boot.capStarting"),
-      }),
-    );
-    at(1700, () => {
-      sound.ok();
-      setStep({
-        index: 2,
-        title: t("screens.boot.checking"),
-        caption: t("screens.boot.capChecking"),
-      });
-    });
-    at(2700, () => {
-      sound.ok();
-      setStep({
-        index: 3,
-        title: count
-          ? t("screens.boot.cast", { count })
-          : t("screens.boot.castUnknown"),
-        caption: count
-          ? t("screens.boot.capCast", { count })
-          : t("screens.boot.capCastUnknown"),
-      });
-    });
-    ROSTER_IDS.forEach((_, i) =>
-      at(2850 + i * 95, () => {
-        setDots(i + 1);
-        sound.tone(520 * Math.pow(2, i / 9), 0.09, "sine", 0.13);
-      }),
-    );
-    at(3200, sound.sweep);
-    at(4000, () => {
-      setStep({
-        index: 4,
-        title: t("screens.boot.welcome"),
-        caption: t("screens.boot.capWelcome"),
-        big: true,
-      });
-      sound.impact();
-      sound.chord([220, 329.6, 440, 493.9], 3.2, 0.02);
-    });
-    at(5000, () => {
-      setOpen(true);
-      sound.whoosh();
-    });
-    at(5700, () => done.current());
+    const minTimer = setTimeout(() => {
+      minReached.current = true;
+      if (readyRef.current) reveal.current();
+    }, MIN_MS);
+    const maxTimer = setTimeout(() => {
+      reveal.current();
+    }, MAX_MS);
     const skip = (event: KeyboardEvent) => {
-      if (event.key === "Escape") done.current();
+      if (event.key === "Escape") {
+        if (fadeTimer.current) clearTimeout(fadeTimer.current);
+        startedFade.current = true;
+        done.current();
+      }
     };
     window.addEventListener("keydown", skip);
     return () => {
-      timers.forEach(clearTimeout);
+      clearTimeout(minTimer);
+      clearTimeout(maxTimer);
+      if (fadeTimer.current) clearTimeout(fadeTimer.current);
       window.removeEventListener("keydown", skip);
     };
-  }, [t]);
+  }, []);
 
-  // 英文小字一个个打出来。
   useEffect(() => {
-    if (!step) return;
-    let shown = 0;
-    setCaption("");
-    const timer = setInterval(() => {
-      shown += 1;
-      setCaption(step.caption.slice(0, shown));
-      sound.tick();
-      if (shown >= step.caption.length) clearInterval(timer);
-    }, 24);
-    return () => clearInterval(timer);
-  }, [step]);
+    if (ready && minReached.current) reveal.current();
+  }, [ready]);
 
-  const index = step?.index ?? 0;
   return (
     <div
       className={open ? "boot open" : "boot"}
@@ -131,53 +77,9 @@ export function Boot({ station, castCount, onDone }: Props) {
       aria-hidden="true"
     >
       <div className="veil" />
-      <div className="bx">
-        <svg className="ring" viewBox="0 0 100 100">
-          <circle cx="50" cy="50" r="46" />
-          <circle className="o2" cx="50" cy="50" r="49" />
-        </svg>
-        <i className="cn a" />
-        <i className="cn b" />
-        <i className="cn c" />
-        <i className="cn d" />
-        <p className="bk tl">
-          <b>YESCHOY</b> · DESKTOP
-          <br />
-          {clock}
-        </p>
-        <p className="bk br">{`[ 0${index} / 04 ]`}</p>
-        <div className="bc">
-          <h1 className={step?.big ? "big" : undefined} key={index}>
-            {[...(step?.title ?? "")].map((char, i) => (
-              <span key={i} style={{ ["--i" as string]: i }}>
-                {char === " " ? "\u00a0" : char}
-              </span>
-            ))}
-          </h1>
-          <p>{caption}</p>
-          <div className="dots">
-            {ROSTER_IDS.map((id, i) => (
-              <i
-                key={id}
-                className={i < dots ? "on" : undefined}
-                style={{ ["--c" as string]: ROSTER[id].color }}
-              />
-            ))}
-          </div>
-        </div>
-        <div className="bp">
-          {[1, 2, 3, 4].map((n) => (
-            <i key={n} className={n <= index ? "on" : undefined} />
-          ))}
-        </div>
-        <button
-          type="button"
-          className="skip"
-          tabIndex={-1}
-          onClick={() => done.current()}
-        >
-          {t("screens.boot.skip")}
-        </button>
+      <div className="boot-mark">
+        <BrandLogo className="boot-logo" />
+        <b className="boot-name">{t("screens.appName")}</b>
       </div>
     </div>
   );

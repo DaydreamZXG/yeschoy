@@ -19,7 +19,7 @@ interface Props {
 }
 
 /**
- * 多模型一键配置区：预设组合 + 已选总览条 + 按同学分组的型号胶囊。
+ * 多模型一键配置区：预设组合 + 已选总览条 + 按角色（模型厂商）统一选价格分组与批量勾选型号。
  * 退役的应用不能再接，所以不列；只支持单模型的应用（如 Cline / Hermes）给一句清晰说明。
  */
 export function JoinAlong({ pricing, retired, appName }: Props) {
@@ -31,41 +31,38 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
     modelId,
     companions,
     brought,
-    recommendedCompanions,
-    recommendedOn,
-    allSelectableCompanions,
-    allOn,
-    canClearBrought,
-    plansOf,
     along,
     frozen,
     room,
     moved,
-    extraPlan,
-    billingGroup,
-    withSaving,
+    selectedVendors,
     bestSavingFor,
-    planName,
+    rolePlansOf,
+    rolePlanOf,
+    roleWithSaving,
     bring,
-    replan,
-    bringRecommended,
-    bringAll,
-    clearBrought,
+    bringRole,
+    replanRole,
     makePrimary,
   } = pricing;
 
-  const [tab, setTab] = useState<"all" | RosterId>("all");
   const [query, setQuery] = useState("");
+  const [trayExpanded, setTrayExpanded] = useState(false);
+  const [expanded, setExpanded] = useState<Partial<Record<RosterId, boolean>>>(
+    {},
+  );
 
   useEffect(() => {
-    setTab("all");
     setQuery("");
+    setTrayExpanded(false);
+    setExpanded({});
   }, [appName]);
 
   const companionGroups = useMemo(() => {
     const bucket = new Map<RosterId, string[]>();
     for (const id of companions) {
       const owner = characterOfModel(id);
+      if (!selectedVendors.includes(owner)) continue;
       const list = bucket.get(owner);
       if (list) list.push(id);
       else bucket.set(owner, [id]);
@@ -82,18 +79,12 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
         selected: ids.filter(along).length,
       };
     });
-  }, [along, companions, people]);
-
-  const activeTab =
-    tab === "all" || companionGroups.some((group) => group.who === tab)
-      ? tab
-      : "all";
+  }, [along, companions, people, selectedVendors]);
 
   const trimmed = query.trim();
   const visibleGroups = useMemo(
     () =>
       companionGroups
-        .filter((group) => activeTab === "all" || group.who === activeTab)
         .map((group) => ({
           ...group,
           ids: trimmed
@@ -102,12 +93,15 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
                   modelMatchesQuery(id, trimmed) ||
                   t(`roster.${group.who}.name`)
                     .toLowerCase()
+                    .includes(trimmed.toLowerCase()) ||
+                  ROSTER[group.who].brand
+                    .toLowerCase()
                     .includes(trimmed.toLowerCase()),
               )
             : group.ids,
         }))
         .filter((group) => group.ids.length > 0),
-    [activeTab, companionGroups, t, trimmed],
+    [companionGroups, t, trimmed],
   );
 
   if (retired) return null;
@@ -123,230 +117,275 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
   if (!modelId || companions.length === 0) return null;
 
   const totalSelected = 1 + brought.length;
-  const totalSelectable = 1 + allSelectableCompanions.length;
+  const TRAY_LIMIT = 5;
+  const hiddenCount = Math.max(0, brought.length - TRAY_LIMIT);
+  const shownBrought =
+    trayExpanded || hiddenCount === 0 ? brought : brought.slice(0, TRAY_LIMIT);
+
+  const toggleExpanded = (role: RosterId) => {
+    setExpanded((prev) => ({ ...prev, [role]: !prev[role] }));
+  };
 
   return (
     <section className="along" data-testid="kaifan-join-along">
       <div className="along-head">
-        <div className="along-title">
-          <b>{t("screens.join.multiTitle", { app: appName })}</b>
-          <span className="along-badge" data-testid="kaifan-join-total-count">
-            {t("screens.join.totalSelected", { count: totalSelected })}
-          </span>
-          <small>{t("screens.join.multiHint")}</small>
-        </div>
-        <div className="join-presets">
-          {recommendedCompanions.length > 0 && (
-            <button
-              type="button"
-              className="sm"
-              data-testid="kaifan-join-preset-recommended"
-              aria-pressed={recommendedOn}
-              onClick={() => {
-                sound.tick();
-                bringRecommended();
-              }}
-            >
-              {t("screens.join.presetRecommended")}
-            </button>
-          )}
-          {allSelectableCompanions.length > 1 && (
-            <button
-              type="button"
-              className="sm"
-              data-testid="kaifan-join-preset-all"
-              aria-pressed={allOn}
-              onClick={() => {
-                sound.tick();
-                bringAll();
-              }}
-            >
-              {t("screens.join.presetAll", { count: totalSelectable })}
-            </button>
-          )}
-          {canClearBrought && (
-            <button
-              type="button"
-              className="sm"
-              data-testid="kaifan-join-preset-clear"
-              onClick={() => {
-                sound.tick();
-                clearBrought();
-              }}
-            >
-              {t("screens.join.presetOnlyPrimary")}
-            </button>
-          )}
+        <div className="along-heading">
+          <div className="along-title">
+            <b>{t("screens.join.multiTitle", { app: appName })}</b>
+            <span className="along-badge" data-testid="kaifan-join-total-count">
+              {t("screens.join.totalSelected", { count: totalSelected })}
+            </span>
+          </div>
+          <small className="along-hint">{t("screens.join.multiHint")}</small>
         </div>
       </div>
 
-      <div className="selected-tray" data-testid="kaifan-join-selected-tray">
-        <span
-          className="selected-pill is-primary"
-          style={{ ["--c" as string]: ROSTER[who].color }}
-        >
-          <em>{t("screens.join.defaultBadge")}</em>
-          <b>{modelDisplayName(modelId)}</b>
-        </span>
-        {brought.map((id) => {
-          const owner = characterOfModel(id);
-          const label = modelDisplayName(id);
-          const locked = frozen(id);
-          return (
-            <span
-              key={id}
-              className="selected-pill"
-              style={{ ["--c" as string]: ROSTER[owner].color }}
-            >
-              <button
-                type="button"
-                className="pill-star"
-                title={t("screens.join.setAsDefault", { model: label })}
-                aria-label={t("screens.join.setAsDefault", { model: label })}
-                onClick={() => {
-                  sound.tick();
-                  makePrimary(id);
-                }}
+      <div className="along-subbar">
+        <div className="selected-tray" data-testid="kaifan-join-selected-tray">
+          <span
+            className="selected-pill is-primary"
+            style={{ ["--c" as string]: ROSTER[who].color }}
+          >
+            <em>{t("screens.join.defaultBadge")}</em>
+            <b>{modelDisplayName(modelId)}</b>
+          </span>
+          {shownBrought.map((id) => {
+            const owner = characterOfModel(id);
+            const label = modelDisplayName(id);
+            const locked = frozen(id);
+            return (
+              <span
+                key={id}
+                className="selected-pill"
+                style={{ ["--c" as string]: ROSTER[owner].color }}
               >
-                ☆
-              </button>
-              <b>{label}</b>
-              {!locked && (
                 <button
                   type="button"
-                  className="pill-remove"
-                  aria-label={t("screens.join.removeModel", { model: label })}
+                  className="pill-star"
+                  title={t("screens.join.setAsDefault", { model: label })}
+                  aria-label={t("screens.join.setAsDefault", { model: label })}
                   onClick={() => {
                     sound.tick();
-                    bring(id, false);
+                    makePrimary(id);
                   }}
                 >
-                  ×
+                  ☆
                 </button>
-              )}
-            </span>
-          );
-        })}
-      </div>
-
-      {(companionGroups.length > 1 || companions.length > 8) && (
-        <div className="along-toolbar">
-          {companionGroups.length > 1 && (
-            <div
-              className="along-tabs"
-              role="tablist"
-              aria-label={t("screens.join.filterByClassmate")}
+                <b>{label}</b>
+                {!locked && (
+                  <button
+                    type="button"
+                    className="pill-remove"
+                    aria-label={t("screens.join.removeModel", { model: label })}
+                    onClick={() => {
+                      sound.tick();
+                      bring(id, false);
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            );
+          })}
+          {hiddenCount > 0 && (
+            <button
+              type="button"
+              className="selected-tray-more"
+              data-testid="kaifan-join-tray-toggle"
+              aria-expanded={trayExpanded}
+              onClick={() => {
+                sound.tick();
+                setTrayExpanded((open) => !open);
+              }}
             >
-              <button
-                type="button"
-                role="tab"
-                className="along-tab"
-                aria-selected={activeTab === "all"}
-                onClick={() => setTab("all")}
-              >
-                {t("screens.join.filterAll")}
-                <small>{companions.length}</small>
-              </button>
-              {companionGroups.map((group) => (
-                <button
-                  key={group.who}
-                  type="button"
-                  role="tab"
-                  className="along-tab"
-                  style={{ ["--c" as string]: ROSTER[group.who].color }}
-                  aria-selected={activeTab === group.who}
-                  onClick={() => setTab(group.who)}
-                >
-                  <i className="along-dot" aria-hidden="true" />
-                  {t(`roster.${group.who}.name`)}
-                  {group.selected > 0 && (
-                    <small>
-                      {group.selected}/{group.ids.length}
-                    </small>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-          {companions.length > 8 && (
-            <input
-              type="search"
-              className="inp along-search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("screens.join.searchModels")}
-              aria-label={t("screens.join.searchModels")}
-            />
+              {trayExpanded
+                ? t("screens.join.trayCollapse")
+                : t("screens.join.trayMore", { count: hiddenCount })}
+            </button>
           )}
         </div>
-      )}
+        {companions.length > 8 && (
+          <input
+            type="search"
+            className="inp along-search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("screens.join.searchModels")}
+            aria-label={t("screens.join.searchModels")}
+          />
+        )}
+      </div>
 
       <div className="along-groups">
-        {visibleGroups.map((group) => (
-          <div
-            key={group.who}
-            className="along-group"
-            style={{ ["--c" as string]: ROSTER[group.who].color }}
-          >
-            {activeTab === "all" && companionGroups.length > 1 && (
+        {visibleGroups.map((group) => {
+          const roleName = t(`roster.${group.who}.name`);
+          const roleOffers = rolePlansOf(group.who);
+          const hasMoved = group.ids.some((id) => along(id) && moved(id));
+          const showRolePlan =
+            room === "many" && (roleOffers.length > 1 || hasMoved);
+          const allGroupOn =
+            group.ids.length > 0 && group.ids.every((id) => along(id));
+          const canClearGroup = group.ids.some(
+            (id) => along(id) && !frozen(id),
+          );
+          const singleModel = group.ids.length === 1;
+          const isOpen = trimmed.length > 0 || !!expanded[group.who];
+          return (
+            <div
+              key={group.who}
+              className="along-group"
+              data-open={isOpen ? "" : undefined}
+              style={{ ["--c" as string]: ROSTER[group.who].color }}
+            >
               <div className="along-group-head">
-                <i className="along-dot" aria-hidden="true" />
-                <b>{t(`roster.${group.who}.name`)}</b>
-                <small>{ROSTER[group.who].brand.toUpperCase()}</small>
-              </div>
-            )}
-            <ul className="model-chips">
-              {group.ids.map((id) => {
-                const offer = plansOf(id);
-                const on = along(id);
-                const label = modelDisplayName(id);
-                const saving = bestSavingFor(id);
-                return (
-                  <li
-                    key={id}
-                    className="model-chip"
-                    data-checked={on ? "" : undefined}
+                <div className="along-group-label">
+                  <i className="along-dot" aria-hidden="true" />
+                  <b>{roleName}</b>
+                  <small>{ROSTER[group.who].brand.toUpperCase()}</small>
+                  <span
+                    className="along-group-count"
+                    data-active={group.selected > 0 ? "" : undefined}
                   >
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        disabled={frozen(id)}
-                        onChange={(event) => {
-                          sound.tick();
-                          bring(id, event.target.checked);
-                        }}
-                      />
-                      <span className="model-chip-name">{label}</span>
-                      {saving && (
-                        <span className="model-chip-save">{saving}</span>
+                    {group.selected}/{group.ids.length}
+                  </span>
+                </div>
+                <div className="along-group-actions">
+                  {showRolePlan &&
+                    (roleOffers.length <= 4 ? (
+                      <div
+                        className="role-plan-pills"
+                        role="radiogroup"
+                        data-testid={`kaifan-join-role-plan-${group.who}`}
+                        aria-label={t("screens.join.rolePlan", {
+                          name: roleName,
+                        })}
+                      >
+                        {roleOffers.map((groupId) => {
+                          const active = rolePlanOf(group.who) === groupId;
+                          return (
+                            <button
+                              key={groupId}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className="role-plan-pill"
+                              data-testid={`kaifan-join-role-plan-${group.who}-${groupId}`}
+                              onClick={() => {
+                                sound.tick();
+                                replanRole(group.who, groupId);
+                              }}
+                            >
+                              {roleWithSaving(group.who, groupId)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <select
+                        className="inp join-select along-role-plan"
+                        data-testid={`kaifan-join-role-plan-${group.who}`}
+                        aria-label={t("screens.join.rolePlan", {
+                          name: roleName,
+                        })}
+                        value={rolePlanOf(group.who)}
+                        onChange={(event) =>
+                          replanRole(group.who, event.target.value)
+                        }
+                      >
+                        {roleOffers.map((groupId) => (
+                          <option key={groupId} value={groupId}>
+                            {roleWithSaving(group.who, groupId)}
+                          </option>
+                        ))}
+                      </select>
+                    ))}
+                  {(!allGroupOn || canClearGroup) && (
+                    <button
+                      type="button"
+                      className="along-role-toggle"
+                      data-testid={`kaifan-join-role-toggle-${group.who}`}
+                      aria-pressed={allGroupOn}
+                      onClick={() => {
+                        sound.tick();
+                        bringRole(group.who, !allGroupOn);
+                      }}
+                    >
+                      {t(
+                        singleModel
+                          ? allGroupOn
+                            ? "screens.join.roleClearOne"
+                            : "screens.join.roleSelectOne"
+                          : allGroupOn
+                            ? "screens.join.roleClearGroup"
+                            : "screens.join.roleSelectAll",
                       )}
-                    </label>
-                    {on &&
-                      room === "many" &&
-                      (offer.length > 1 || moved(id)) && (
-                        <select
-                          className="inp"
-                          aria-label={t("screens.join.alongPlan", {
-                            model: label,
-                          })}
-                          value={extraPlan(id, billingGroup)}
-                          onChange={(event) => replan(id, event.target.value)}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="along-role-expand"
+                    data-testid={`kaifan-join-role-expand-${group.who}`}
+                    aria-expanded={isOpen}
+                    onClick={() => {
+                      sound.tick();
+                      toggleExpanded(group.who);
+                    }}
+                  >
+                    <span>
+                      {t(
+                        isOpen
+                          ? "screens.join.roleCollapseModels"
+                          : "screens.join.roleExpandModels",
+                      )}
+                    </span>
+                    <span className="along-role-caret" aria-hidden="true">
+                      {isOpen ? "▴" : "▾"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+              {isOpen && (
+                <div
+                  className="along-group-panel"
+                  data-testid={`kaifan-join-role-models-${group.who}`}
+                >
+                  <ul className="model-chips">
+                    {group.ids.map((id) => {
+                      const on = along(id);
+                      const label = modelDisplayName(id);
+                      const saving = bestSavingFor(id);
+                      return (
+                        <li
+                          key={id}
+                          className="model-chip"
+                          data-checked={on ? "" : undefined}
                         >
-                          {offer.map((groupId) => (
-                            <option key={groupId} value={groupId}>
-                              {withSaving(planName(groupId), id, groupId)}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
-        {visibleGroups.length === 0 && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={on}
+                              disabled={frozen(id)}
+                              onChange={(event) => {
+                                sound.tick();
+                                bring(id, event.target.checked);
+                              }}
+                            />
+                            <span className="model-chip-name">{label}</span>
+                            {saving && (
+                              <span className="model-chip-save">{saving}</span>
+                            )}
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {visibleGroups.length === 0 && trimmed.length > 0 && (
           <p className="along-empty">{t("screens.join.noMatchingModels")}</p>
         )}
       </div>

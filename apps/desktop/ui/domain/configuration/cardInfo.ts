@@ -130,6 +130,36 @@ export function bestSavingLabel(
   return "";
 }
 
+/** 选路策略：性价比优先（低价）或质量优先（高价）。 */
+export type PricingStrategy = "value" | "quality";
+
+/**
+ * 按策略在可用计费分组里挑一档：
+ * - `value`（性价比优先）：挑有效倍率最低（最便宜）的分组；
+ * - `quality`（质量优先）：挑有效倍率最高（高价/高质）的分组。
+ * 没有任何有效倍率数据时返回 undefined，由调用方按默认分组兜底。
+ */
+export function pickPlanByStrategy(
+  groups: readonly Pick<BillingGroup, "id" | "ratio" | "plan">[],
+  strategy: PricingStrategy,
+  modelId?: string,
+): string | undefined {
+  let bestId: string | undefined;
+  let bestRatio: number | null = null;
+  for (const group of groups) {
+    const ratio = effectiveRatioOf(group.ratio, modelId, !!group.plan);
+    if (ratio === null) continue;
+    if (
+      bestRatio === null ||
+      (strategy === "value" ? ratio < bestRatio : ratio > bestRatio)
+    ) {
+      bestRatio = ratio;
+      bestId = group.id;
+    }
+  }
+  return bestId;
+}
+
 /** 站点给方案起的名字；只有按中立约定接入的站才有，别的站方案名就是 id。 */
 export function planLabelOf(
   models: readonly AccountModel[],

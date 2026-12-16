@@ -17,14 +17,17 @@ import {
 } from "../../domain/model-profiles/profile";
 import {
   bestSavingLabel,
+  effectiveRatioOf,
   joinModel,
   modelRoom,
+  pickPlanByStrategy,
   pickedPlan,
   planLabelOf,
   plansForApp,
   savingLabel,
   savingOf,
   type CardPicks,
+  type PricingStrategy,
 } from "../../domain/configuration/cardInfo";
 import { brokenOf } from "./joinScan";
 import {
@@ -87,6 +90,15 @@ export function useJoinPricing({
   const [extras, setExtras] = useState<
     Record<string, { on: boolean; plan?: string }>
   >({});
+  /** 按角色（模型厂商）统一选定的价格方案：该角色下所有支持此方案的型号共同生效。 */
+  const [rolePlans, setRolePlans] = useState<Partial<Record<RosterId, string>>>(
+    {},
+  );
+  /** 选路策略：性价比优先（自动选低价）或质量优先（自动选高价）。 */
+  const [strategy, setStrategy] = useState<PricingStrategy | null>(null);
+  /** 步骤 1（选策略）与步骤 2（多选模型厂商）；多模型应用需先选策略和至少一家厂商后才展示下方区域。 */
+  const [strategyPicked, setStrategyPicked] = useState(false);
+  const [pickedVendors, setPickedVendors] = useState<RosterId[]>([]);
   /** 用户点过就照他的；没点过时，有型号的方案被换了就先摊开给他看。 */
   const [showAlong, setShowAlong] = useState<boolean | null>(null);
   /** 用户点头换过的价格方案（应用 + 型号 → 方案），只管这一次打开。 */
@@ -95,8 +107,12 @@ export function useJoinPricing({
   const [refused, setRefused] = useState<string[]>([]);
   useEffect(() => {
     setExtras({});
+    setRolePlans({});
+    setStrategy(null);
+    setStrategyPicked(false);
+    setPickedVendors([]);
     setShowAlong(null);
-  }, [app, open]);
+  }, [open]);
 
   const ids = cast[who];
   const modelId =
@@ -133,9 +149,16 @@ export function useJoinPricing({
   const approval = `${app}\n${modelId}`;
   // 名片上挑的方案是用户自己定的，排在存过的前面；站点不再提供的不算。
   const wanted = pickedPlan(model, picks);
-  // 这次在接入面板里亲手换的方案，排在最前面。
+  const strategyPrimary =
+    strategy && model
+      ? pickPlanByStrategy(plansForApp(app, model), strategy, modelId)
+      : undefined;
+  // 这次在接入面板里亲手换的方案，排在最前面；其次是刚选的全局策略。
   const billingGroup =
     (offered.includes(chosenPlan) ? chosenPlan : undefined) ??
+    (strategyPrimary && offered.includes(strategyPrimary)
+      ? strategyPrimary
+      : undefined) ??
     approved[approval] ??
     fits(wanted) ??
     savedGroup ??
@@ -198,14 +221,87 @@ export function useJoinPricing({
         ? plan
         : undefined;
     const item = usable.find((entry) => entry.id === id);
+    const owner = characterOfModel(id);
+    const strategyPlan =
+      strategy && item
+        ? pickPlanByStrategy(plansForApp(app, item), strategy, id)
+        : undefined;
     return (
       ok(extras[id]?.plan) ??
+      ok(rolePlans[owner]) ??
+      ok(strategyPlan) ??
       ok(remembered.find((entry) => entry.modelId === id)?.billingGroup) ??
       ok(pickedPlan(item, picks)) ??
       ok(chooseBillingGroup(item, "")) ??
       offer[0] ??
       DEFAULT_BILLING_GROUP
     );
+  };
+  const hasPriceChoices = useMemo(
+    () => usable.some((item) => plansForApp(app, item).length > 1),
+    [app, usable],
+  );
+  const roleStrategyPlan = (
+    person: RosterId,
+    mode: PricingStrategy,
+  ): string | undefined => {
+    let bestId: string | undefined;
+    let bestRatio: number | null = null;
+    for (const id of cast[person] ?? []) {
+      const item = usable.find((entry) => entry.id === id);
+      for (const group of plansForApp(app, item)) {
+        const ratio = effectiveRatioOf(group.ratio, id, !!group.plan);
+        if (ratio === null) continue;
+        if (
+          bestRatio === null ||
+          (mode === "value" ? ratio < bestRatio : ratio > bestRatio)
+        ) {
+          bestRatio = ratio;
+          bestId = group.id;
+        }
+      }
+    }
+    return bestId;
+  };
+  const rolePlansOf = (person: RosterId): string[] => {
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const id of cast[person] ?? []) {
+      for (const groupId of plansOf(id)) {
+        if (!seen.has(groupId)) {
+          seen.add(groupId);
+          result.push(groupId);
+        }
+      }
+    }
+    return result;
+  };
+  const rolePlanOf = (person: RosterId): string => {
+    const available = rolePlansOf(person);
+    const chosen = rolePlans[person];
+    if (chosen && available.includes(chosen)) return chosen;
+    if (person === who && available.includes(billingGroup)) return billingGroup;
+    const roleCompanions = companions.filter(
+      (id) => characterOfModel(id) === person,
+    );
+    const active = roleCompanions.find(along);
+    if (active) {
+      const plan = extraPlan(active, billingGroup);
+      if (available.includes(plan)) return plan;
+    }
+    const first = roleCompanions[0] ?? cast[person]?.[0];
+    if (first) {
+      const plan = extraPlan(first, billingGroup);
+      if (available.includes(plan)) return plan;
+    }
+    return available[0] ?? DEFAULT_BILLING_GROUP;
+  };
+  const roleWithSaving = (person: RosterId, group: string): string => {
+    const label = planName(group);
+    const sampleId = (cast[person] ?? []).find((id) =>
+      plansOf(id).includes(group),
+    );
+    return sampleId ? withSaving(label, sampleId, group) : label;
   };
   const brought = companions.filter(along);
   // 每位其他可用同学各挑 1 个推荐型号：小白点一下就能配齐各家常用主力。
@@ -317,6 +413,10 @@ export function useJoinPricing({
         : "";
     setApproved({});
     setChosenPlan("");
+    setRolePlans({});
+    setStrategy(null);
+    setStrategyPicked(false);
+    setPickedVendors([]);
     setRefused([]);
     setWho(
       back
@@ -332,9 +432,123 @@ export function useJoinPricing({
     setChosenModel("");
     setChosenPlan("");
   };
+  const broughtVendors = brought.map((id) => characterOfModel(id));
+  const selectedVendors: RosterId[] =
+    room === "one"
+      ? [who]
+      : Array.from(
+          new Set([
+            ...(pickedVendors.length === 0 && brought.length > 0 ? [who] : []),
+            ...pickedVendors,
+            ...broughtVendors,
+          ]),
+        );
+  const vendorPicked = selectedVendors.length > 0;
   const pickWho = (id: RosterId) => {
-    setWho(id);
-    clearChoice();
+    if (room === "one") {
+      setWho(id);
+      setPickedVendors([id]);
+      clearChoice();
+      return;
+    }
+    if (selectedVendors.includes(id)) {
+      const hasFrozen = companions.some(
+        (mid) => characterOfModel(mid) === id && frozen(mid),
+      );
+      if (hasFrozen) return;
+      const next = selectedVendors.filter((vendor) => vendor !== id);
+      const nextPrimaryWho = id === who && next.length > 0 ? next[0] : who;
+      const nextPrimaryModel =
+        id === who && next.length > 0
+          ? joinModel(nextPrimaryWho, cast[nextPrimaryWho], undefined, picks)
+          : modelId;
+      setPickedVendors(next);
+      setExtras((map) => {
+        const updated = { ...map };
+        for (const mid of cast[id] ?? []) {
+          if (!frozen(mid)) {
+            updated[mid] = { ...updated[mid], on: false };
+          }
+        }
+        if (id === who && nextPrimaryModel) {
+          delete updated[nextPrimaryModel];
+        }
+        return updated;
+      });
+      if (id === who && next.length > 0) {
+        setWho(nextPrimaryWho);
+        setChosenModel("");
+        const nextItem = usable.find((entry) => entry.id === nextPrimaryModel);
+        const strategyPlan =
+          strategy && nextItem
+            ? pickPlanByStrategy(
+                plansForApp(app, nextItem),
+                strategy,
+                nextPrimaryModel,
+              )
+            : undefined;
+        setChosenPlan(strategyPlan ?? "");
+      }
+      return;
+    }
+    const next = [...selectedVendors, id];
+    const switchingPrimary = selectedVendors.length === 0;
+    const nextPrimaryModel = switchingPrimary
+      ? joinModel(id, cast[id], undefined, picks)
+      : modelId;
+    const nextPrimaryItem = usable.find(
+      (entry) => entry.id === nextPrimaryModel,
+    );
+    const nextPrimaryPlan =
+      switchingPrimary && strategy && nextPrimaryItem
+        ? (pickPlanByStrategy(
+            plansForApp(app, nextPrimaryItem),
+            strategy,
+            nextPrimaryModel,
+          ) ?? billingGroup)
+        : billingGroup;
+    setPickedVendors(next);
+    if (switchingPrimary) {
+      setWho(id);
+      setChosenModel("");
+      setChosenPlan(
+        strategy && nextPrimaryItem
+          ? (pickPlanByStrategy(
+              plansForApp(app, nextPrimaryItem),
+              strategy,
+              nextPrimaryModel,
+            ) ?? "")
+          : "",
+      );
+    }
+    setExtras((map) => {
+      const updated = { ...map };
+      if (switchingPrimary && nextPrimaryModel) {
+        updated[nextPrimaryModel] = { ...updated[nextPrimaryModel], on: true };
+      }
+      let activeCount = Object.entries(updated).filter(
+        ([mid, entry]) => mid !== nextPrimaryModel && entry?.on,
+      ).length;
+      for (const mid of cast[id] ?? []) {
+        if (mid === nextPrimaryModel) continue;
+        if (room === "sameKey" && !plansOf(mid).includes(nextPrimaryPlan)) {
+          continue;
+        }
+        if (updated[mid]?.on) continue;
+        if (activeCount >= MAX_EXTRA_MODELS) break;
+        const item = usable.find((entry) => entry.id === mid);
+        const plan =
+          room === "many"
+            ? (rolePlans[id] ??
+              (strategy
+                ? pickPlanByStrategy(plansForApp(app, item), strategy, mid)
+                : undefined))
+            : undefined;
+        updated[mid] = plan ? { on: true, plan } : { on: true };
+        activeCount += 1;
+      }
+      return updated;
+    });
   };
   const pickModel = (id: string) => {
     setChosenModel(id);
@@ -353,25 +567,129 @@ export function useJoinPricing({
     if (on && !along(id) && brought.length >= MAX_EXTRA_MODELS) return;
     setExtras((map) => ({ ...map, [id]: { ...map[id], on } }));
   };
-  const replan = (id: string, group: string) =>
+  const replan = (id: string, group: string) => {
+    setStrategy(null);
     setExtras((map) => ({ ...map, [id]: { on: true, plan: group } }));
-  const bringRecommended = () =>
+  };
+  const replanRole = (person: RosterId, group: string) => {
+    setStrategy(null);
+    setRolePlans((map) => ({ ...map, [person]: group }));
     setExtras((map) => {
       const next = { ...map };
+      for (const id of companions) {
+        if (characterOfModel(id) !== person) continue;
+        const offer = plansOf(id);
+        if (offer.length > 0 && !offer.includes(group)) continue;
+        if (along(id) || next[id]?.on) {
+          next[id] = { ...next[id], on: true, plan: group };
+        }
+      }
+      return next;
+    });
+    if (person === who && offered.includes(group)) {
+      setChosenPlan(group);
+    }
+  };
+  const pickPlan = (group: string) => {
+    setStrategy(null);
+    setChosenPlan(group);
+    if (room === "many") {
+      replanRole(who, group);
+    }
+  };
+  const applyStrategy = (mode: PricingStrategy) => {
+    setStrategy(mode);
+    setStrategyPicked(true);
+    const primaryPlan = model
+      ? pickPlanByStrategy(plansForApp(app, model), mode, modelId)
+      : undefined;
+    setChosenPlan(primaryPlan ?? "");
+    const nextRolePlans: Partial<Record<RosterId, string>> = {};
+    for (const person of people) {
+      const chosen = roleStrategyPlan(person, mode);
+      if (chosen) nextRolePlans[person] = chosen;
+    }
+    setRolePlans(nextRolePlans);
+    setExtras((map) => {
+      const next = { ...map };
+      for (const id of companions) {
+        const isOn = along(id) || !!next[id]?.on;
+        if (!isOn) {
+          if (next[id]?.plan) {
+            next[id] = { on: false };
+          }
+          continue;
+        }
+        const item = usable.find((entry) => entry.id === id);
+        const picked =
+          room === "sameKey"
+            ? primaryPlan
+            : pickPlanByStrategy(plansForApp(app, item), mode, id);
+        next[id] = picked ? { on: true, plan: picked } : { on: true };
+      }
+      return next;
+    });
+  };
+  const bringRole = (person: RosterId, on: boolean) =>
+    setExtras((map) => {
+      const next = { ...map };
+      let activeCount = companions.filter(along).length;
+      for (const id of companions) {
+        if (characterOfModel(id) !== person) continue;
+        if (on) {
+          if (along(id)) continue;
+          if (activeCount >= MAX_EXTRA_MODELS) break;
+          next[id] = { ...next[id], on: true };
+          activeCount += 1;
+        } else if (!frozen(id)) {
+          next[id] = { ...next[id], on: false };
+        }
+      }
+      return next;
+    });
+  const bringRecommended = () => {
+    setPickedVendors((prev) =>
+      Array.from(
+        new Set([
+          ...prev,
+          who,
+          ...recommendedCompanions.map((id) => characterOfModel(id)),
+        ]),
+      ),
+    );
+    setExtras((map) => {
+      const next = { ...map };
+      if (modelId) {
+        next[modelId] = { ...next[modelId], on: true };
+      }
       for (const id of companions) {
         const keep = recommendedCompanions.includes(id) || frozen(id);
         next[id] = { ...next[id], on: keep };
       }
       return next;
     });
-  const bringAll = () =>
+  };
+  const bringAll = () => {
+    setPickedVendors((prev) =>
+      Array.from(
+        new Set([
+          ...prev,
+          who,
+          ...allSelectableCompanions.map((id) => characterOfModel(id)),
+        ]),
+      ),
+    );
     setExtras((map) => {
       const next = { ...map };
+      if (modelId) {
+        next[modelId] = { ...next[modelId], on: true };
+      }
       for (const id of allSelectableCompanions) {
         next[id] = { ...next[id], on: true };
       }
       return next;
     });
+  };
   const clearBrought = () =>
     setExtras((map) => {
       const next = { ...map };
@@ -386,6 +704,8 @@ export function useJoinPricing({
     const prevModel = modelId;
     const prevPlan = billingGroup;
     const nextPlan = extraPlan(id, billingGroup);
+    const nextWho = characterOfModel(id);
+    setPickedVendors((prev) => Array.from(new Set([...prev, who, nextWho])));
     setExtras((map) => {
       const next = { ...map };
       delete next[id];
@@ -397,10 +717,15 @@ export function useJoinPricing({
       }
       return next;
     });
-    setWho(characterOfModel(id));
+    setWho(nextWho);
     setChosenModel(id);
     setChosenPlan(room === "many" ? nextPlan : billingGroup);
   };
+
+  const alongUnlocked =
+    room === "one" ||
+    brought.length > 0 ||
+    ((!hasPriceChoices || strategyPicked) && vendorPicked);
 
   return {
     usable,
@@ -439,7 +764,15 @@ export function useJoinPricing({
     modelOption,
     onlySaving,
     plan,
+    strategy,
+    strategyPicked,
+    selectedVendors,
+    vendorPicked,
+    alongUnlocked,
+    hasPriceChoices,
+    applyStrategy,
     setChosenPlan,
+    pickPlan,
     restart,
     clearChoice,
     pickWho,
@@ -448,7 +781,12 @@ export function useJoinPricing({
     refuse,
     toggleAlong,
     bring,
+    bringRole,
     replan,
+    replanRole,
+    rolePlansOf,
+    rolePlanOf,
+    roleWithSaving,
     bringRecommended,
     bringAll,
     clearBrought,

@@ -191,7 +191,7 @@
     {
       "acceptsNew": true,
       "direct": true,
-      "displayName": "Cursor++",
+      "displayName": "Cursor",
       "helperServed": false,
       "id": "cursorpp",
       "install": {
@@ -199,7 +199,7 @@
       },
       "liveReload": false,
       "modelRoom": "many",
-      "surface": "已经装好的 Cursor++",
+      "surface": "Cursor（借助 Cursor++ 接入）",
       "terminal": false,
       "tokenCode": "cp",
       "tokenLabel": "CursorPP"
