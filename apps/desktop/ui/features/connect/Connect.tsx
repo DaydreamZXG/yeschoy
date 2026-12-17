@@ -27,6 +27,7 @@ import {
 import type { LinkEvent } from "../../domain/station/useStationLink";
 import { useTyped } from "../../shared/useTyped";
 import { FaultNote } from "../../shared/FaultNote";
+import { isDismissKey, useBackdropDismiss } from "../../shared/dismiss";
 import { stationKind } from "../../domain/diagnostics/report";
 import {
   reportFault,
@@ -78,6 +79,8 @@ export function Connect({
   const [mood, setMood] = useState<Mood>("idle");
   const [busy, setBusy] = useState(false);
   const run = useRef(0);
+  /** 这次运行里已经开过几次授权网页。第一次让网页自己拉起客户端，之后的要人点。 */
+  const pagesOpened = useRef(0);
   const relayUrlInput = useRef<HTMLInputElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
   const typed = useTyped(line);
@@ -130,7 +133,12 @@ export function Connect({
     async (target: string) => {
       const current = ++run.current;
       setBusy(true);
-      const result = await openStationConnectPage(target);
+      // 网页不经人点就拉起客户端，Chrome、Edge 这类浏览器只放行一次：之后人要是没在
+      // 网页上点过东西，再来的都被悄悄拦下，没有弹窗也没有提示。所以只有第一次让
+      // 网页自己拉；再开的都停在按钮上等人点，那一下点击浏览器一定认。
+      const manual = pagesOpened.current > 0;
+      pagesOpened.current += 1;
+      const result = await openStationConnectPage(target, { manual });
       if (current !== run.current) return;
       setBusy(false);
       if (!result.ok) {
@@ -149,7 +157,14 @@ export function Connect({
       // 线路等授权真做完了再换（`useStationLink` 收到结果时换）：现在就换的话，
       // 本机存的还是原来那个站，界面会被拉回去，授权成功了反而报失败。
       setStep("browser");
-      say(t("screens.connect.inBrowser"), "happy");
+      say(
+        t(
+          manual
+            ? "screens.connect.inBrowserManual"
+            : "screens.connect.inBrowser",
+        ),
+        "happy",
+      );
     },
     [say, t, toKey],
   );
@@ -360,6 +375,9 @@ export function Connect({
     run.current += 1;
     onClose();
   };
+  // 点面板外面只在第一步（挑怎么连）收起。填着网址和密钥的那几步不收：
+  // 手一滑点到外面，填了一半的东西就没了。要关有右上角的叉和 Esc。
+  const backdrop = useBackdropDismiss(close, dismissible && step === "url");
   const back = (
     <button type="button" className="go alt" onClick={toUrl}>
       {t("screens.connect.back")}
@@ -372,11 +390,9 @@ export function Connect({
       data-testid="kaifan-connect"
       data-step={step}
       aria-hidden={!open}
-      onClick={(event) => {
-        if (dismissible && event.target === event.currentTarget) close();
-      }}
+      {...backdrop}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && dismissible) close();
+        if (isDismissKey(event.nativeEvent) && dismissible) close();
       }}
     >
       <div

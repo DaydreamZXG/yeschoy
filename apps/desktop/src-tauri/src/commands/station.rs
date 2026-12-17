@@ -35,8 +35,11 @@ pub(crate) async fn station_origin_confirm(
 }
 
 #[tauri::command]
-pub(crate) fn station_connect_page_open(origin: String) -> Result<(), String> {
-    station_connect::station_connect_page_open(origin)
+pub(crate) fn station_connect_page_open(
+    origin: String,
+    manual: Option<bool>,
+) -> Result<(), String> {
+    station_connect::station_connect_page_open(origin, manual.unwrap_or(false))
 }
 
 #[tauri::command]

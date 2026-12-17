@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { isDismissKey, useBackdropDismiss } from "./dismiss";
 import { useTyped } from "./useTyped";
 
 interface Props {
@@ -63,7 +64,7 @@ export function Drawer({
     if (!open) return;
     // 焦点可能已经到了左边栏上，所以在窗口上听 Esc；别的弹层自己管自己的 Esc。
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (!isDismissKey(event)) return;
       const at =
         event.target instanceof Element
           ? event.target.closest(
@@ -77,14 +78,14 @@ export function Drawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  const backdrop = useBackdropDismiss(onClose);
+
   return (
     <div
       className={open ? "drw on" : "drw"}
       data-testid={testId}
       {...(open ? {} : { inert: "" })}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+      {...backdrop}
     >
       <aside
         className="dr glass"

@@ -335,6 +335,8 @@ describe("角色名片", () => {
     const card = screen.getByTestId("kaifan-card");
     expect(card).toContainElement(document.activeElement as HTMLElement);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    // 按下和松开都在旁边的空处才算（见 shared/dismiss）。
+    fireEvent.mouseDown(card);
     fireEvent.click(card);
     expect(props.onClose).toHaveBeenCalledTimes(2);
   });

@@ -123,7 +123,25 @@ function setup(linkEvent: Parameters<typeof Connect>[0]["linkEvent"] = null) {
   const view = render(<Connect {...props} />);
   return { ...props, ...view };
 }
+/** 已经连着一个站时打开的面板：能关。 */
+function setupDismissible() {
+  const props = {
+    onLineChange: vi.fn(),
+    onConnected: vi.fn(),
+    onNotice: vi.fn(),
+    onClose: vi.fn(),
+  };
+  const view = render(<Connect open dismissible linkEvent={null} {...props} />);
+  return { ...props, ...view };
+}
 const step = () => screen.getByTestId("kaifan-connect").dataset.step;
+/** 在面板外面的空白处完整地点一下（按下、松开都在外面）。 */
+const pressOutside = () => {
+  const sheet = screen.getByTestId("kaifan-connect");
+  fireEvent.mouseDown(sheet);
+  fireEvent.mouseUp(sheet);
+  fireEvent.click(sheet);
+};
 const says = () => screen.getByTestId("kaifan-connect-says").textContent;
 const clickYeschoy = () =>
   fireEvent.click(screen.getByTestId("kaifan-connect-yeschoy"));
@@ -347,11 +365,104 @@ describe("连接站点", () => {
     );
     fireEvent.keyDown(screen.getByTestId("kaifan-connect"), { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId("kaifan-connect"));
+    pressOutside();
     expect(onClose).toHaveBeenCalledTimes(2);
     // 点弹窗内部不会误关。
     fireEvent.click(screen.getByRole("dialog"));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  // Windows 上的现象：填着填着整个面板没了。人去浏览器复制密钥再点回窗口、
+  // 或者拖选网址时在面板外松手，都会落成一次「点了面板外面」。
+  describe("填到一半的时候面板不会自己没了", () => {
+    const fillRelay = () => {
+      fireEvent.click(screen.getByTestId("kaifan-connect-custom-relay"));
+      fireEvent.change(screen.getByLabelText("中转站地址（URL）"), {
+        target: { value: "https://relay.example.com" },
+      });
+      fireEvent.change(screen.getByLabelText("API Key"), {
+        target: { value: KEY },
+      });
+    };
+
+    it("填网址和密钥的那一步：点面板外面不关，填的东西还在", () => {
+      const { onClose } = setupDismissible();
+      fillRelay();
+      pressOutside();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(step()).toBe("relay");
+      expect(screen.getByLabelText("中转站地址（URL）")).toHaveValue(
+        "https://relay.example.com",
+      );
+      expect(screen.getByLabelText("API Key")).toHaveValue(KEY);
+    });
+
+    it("在输入框里按下、拖到面板外面才松手：第一步也不关", () => {
+      const { onClose } = setupDismissible();
+      const sheet = screen.getByTestId("kaifan-connect");
+      fireEvent.mouseDown(screen.getByRole("dialog"));
+      fireEvent.mouseUp(sheet);
+      fireEvent.click(sheet);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("把窗口从后台点回来的那一下落在面板外面：不关", () => {
+      const { onClose } = setupDismissible();
+      fireEvent.focus(window);
+      pressOutside();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("输入法组字时按 Esc 是取消候选词，不关面板", () => {
+      const { onClose } = setupDismissible();
+      fillRelay();
+      fireEvent.keyDown(screen.getByLabelText("中转站地址（URL）"), {
+        key: "Escape",
+        isComposing: true,
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      // 不在组字时的 Esc 照旧是关。
+      fireEvent.keyDown(screen.getByLabelText("中转站地址（URL）"), {
+        key: "Escape",
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Chrome、Edge 只放行一次不经人点的拉起：重试还让网页自己拉，就是一直没有弹窗。
+  describe("浏览器授权没跳回来时的重试", () => {
+    const opened = {
+      ok: true as const,
+      origin: "",
+      lineId: "" as never,
+      pageUrl: "",
+    };
+
+    it("第一次让网页自己拉起客户端；再开的都停在按钮上等人点，并说清要点哪里", async () => {
+      openPage.mockResolvedValue(opened);
+      setupDismissible();
+      clickYeschoy();
+      await waitFor(() => expect(step()).toBe("browser"));
+      expect(openPage).toHaveBeenLastCalledWith("https://yeschoy.com", {
+        manual: false,
+      });
+      await waitFor(() => expect(says()).toContain("点完会自动跳回来"));
+
+      fireEvent.click(screen.getByRole("button", { name: "重新打开浏览器" }));
+      await waitFor(() => expect(openPage).toHaveBeenCalledTimes(2));
+      expect(openPage).toHaveBeenLastCalledWith("https://yeschoy.com", {
+        manual: true,
+      });
+      await waitFor(() => expect(says()).toContain("点一下「打开桌面助手」"));
+
+      // 退回第一步再点一键授权，也算重试。
+      fireEvent.click(screen.getByRole("button", { name: "上一步" }));
+      clickYeschoy();
+      await waitFor(() => expect(openPage).toHaveBeenCalledTimes(3));
+      expect(openPage).toHaveBeenLastCalledWith("https://yeschoy.com", {
+        manual: true,
+      });
+    });
   });
 
   it("顶部置顶野菜 API 主卡：点一键授权登录直接打开 https://yeschoy.com", async () => {
@@ -367,7 +478,9 @@ describe("连接站点", () => {
     );
     fireEvent.click(screen.getByTestId("kaifan-connect-yeschoy"));
     await waitFor(() => expect(step()).toBe("browser"));
-    expect(openPage).toHaveBeenCalledWith("https://yeschoy.com");
+    expect(openPage).toHaveBeenCalledWith("https://yeschoy.com", {
+      manual: false,
+    });
     expect(look).not.toHaveBeenCalled();
   });
 
@@ -391,7 +504,9 @@ describe("连接站点", () => {
       />,
     );
     await waitFor(() => expect(step()).toBe("browser"));
-    expect(openPage).toHaveBeenCalledWith("https://yeschoy.com");
+    expect(openPage).toHaveBeenCalledWith("https://yeschoy.com", {
+      manual: false,
+    });
   });
 
   describe("第三方中转站", () => {

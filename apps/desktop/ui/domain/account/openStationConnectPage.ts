@@ -31,8 +31,16 @@ export type OpenStationConnectPageResult =
   | { ok: true; origin: string; lineId: AccountLineId; pageUrl: string }
   | { ok: false; reason: "invalid_origin" | "browser_open_failed" };
 
+/**
+ * 在浏览器里打开站点的连接页。
+ *
+ * `manual`：网页停在「打开桌面助手」按钮上等人点，不自己去拉起客户端。
+ * 默认是网页一打开就自己拉 —— 省一下点击，但 Chrome、Edge 只放行一次不经人点的
+ * 拉起，之后的会被悄悄拦下（没有弹窗）。所以重试时要传 `manual`。
+ */
 export async function openStationConnectPage(
   input: string,
+  options: { manual?: boolean } = {},
 ): Promise<OpenStationConnectPageResult> {
   const origin = canonicalStationHttpsOrigin(input);
   if (!origin) {
@@ -46,7 +54,10 @@ export async function openStationConnectPage(
     // 用户已经在表单里亲手输入并确认了这个站点，先记为信任，
     // 否则原生侧会拒绝为未确认的来源打开授权页。
     await invoke("station_origin_trust", { origin });
-    await invoke("station_connect_page_open", { origin });
+    await invoke("station_connect_page_open", {
+      origin,
+      manual: options.manual === true,
+    });
     return { ok: true, origin, lineId, pageUrl };
   } catch {
     return { ok: false, reason: "browser_open_failed" };

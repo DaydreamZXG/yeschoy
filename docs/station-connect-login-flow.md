@@ -27,7 +27,7 @@ Derived from code and `docs/station-connect-protocol.md` — not a product spec.
 | Step | Code |
 |------|------|
 | Form | **`StationConnectOriginForm`** (`src/workbench/StationConnectOriginForm.tsx`): validates with **`canonicalStationHttpsOrigin`** (`connect/stationConnectPage.ts`). |
-| Open browser | **`openStationConnectPage`** → IPC **`station_connect_page_open`** opens `{origin}/desktop/connect?auto=1`. Page **`connect/entry.ts`** auto-issues + deep-links when the site session cookie is present; button stays for sign-in / retry. |
+| Open browser | **`openStationConnectPage`** → IPC **`station_connect_page_open`** opens `{origin}/desktop/connect?auto=1` (first attempt of an app run) or `{origin}/desktop/connect` (every retry: Chromium-based browsers allow only one external-protocol launch without a user gesture, so retries must wait for a click on the page). Page **`connect/entry.ts`** auto-issues + deep-links when the site session cookie is present; button stays for sign-in / retry. |
 | Line switch | **`onLineChange(lineIdForStationConnectOrigin(origin))`** → `App` updates **`accountLineId`** (synthetic id `station_connect:https://…` or catalog line for canonical origins — see **`line_id_for_station_connect_origin`** in Rust). |
 
 Draft origin is stored in `localStorage` key **`yeschoy.stationConnectOriginDraft`**.

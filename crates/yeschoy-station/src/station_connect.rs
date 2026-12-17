@@ -383,14 +383,26 @@ pub fn station_origin_trust(origin: String) -> Result<String, String> {
     crate::station_trust::trust(&origin).map_err(str::to_owned)
 }
 
-pub fn station_connect_page_open(origin: String) -> Result<(), String> {
+/// 站点连接页的网址。
+///
+/// 带 `auto=1` 时网页一打开就自己发连接码、拉起客户端，人不用在网页上点；
+/// `manual` 时不带，网页停在按钮上等人点。Chrome、Edge 这类浏览器对「不经人点就
+/// 拉起别的程序」只放行一次，之后人要是没在网页上点过东西，再来的都被悄悄拦下
+/// （没有弹窗）——重试用 `manual`，那一下点击浏览器一定认。
+fn connect_page_url(canonical_origin: &str, manual: bool) -> String {
+    let query = if manual { "" } else { "?auto=1" };
+    format!("{canonical_origin}{STATION_CONNECT_PAGE_PATH}{query}")
+}
+
+pub fn station_connect_page_open(origin: String, manual: bool) -> Result<(), String> {
     let canonical = connect_origin_is_acceptable(&origin)
         .ok_or_else(|| "connect_origin_not_acceptable".to_string())?;
     if !crate::station_trust::is_trusted(&canonical) {
         return Err("connect_origin_untrusted".to_string());
     }
-    let url = format!("{}{}?auto=1", canonical, STATION_CONNECT_PAGE_PATH);
-    open_system_browser(&url).map_err(|_| "connect_browser_open_failed".to_string())
+    log::info!("station_connect stage=page_open manual={manual}");
+    open_system_browser(&connect_page_url(&canonical, manual))
+        .map_err(|_| "connect_browser_open_failed".to_string())
 }
 
 pub(crate) fn connect_code_is_valid(value: &str) -> bool {
@@ -466,6 +478,20 @@ mod tests {
     use super::*;
 
     const VALID_CODE: &str = "abcdefghijklmnopqrstuvwxyz012345";
+
+    /// 第一次让网页自己拉起客户端；重试时停在按钮上等人点 —— Chrome、Edge 只放行
+    /// 一次不经人点的拉起，带着 `auto=1` 再开多少次都是悄悄被拦。
+    #[test]
+    fn the_connect_page_launches_by_itself_only_when_not_a_manual_retry() {
+        assert_eq!(
+            connect_page_url("https://station.example", false),
+            "https://station.example/desktop/connect?auto=1"
+        );
+        assert_eq!(
+            connect_page_url("https://station.example", true),
+            "https://station.example/desktop/connect"
+        );
+    }
 
     #[test]
     fn connect_code_enforces_url_safe_length_bounds() {

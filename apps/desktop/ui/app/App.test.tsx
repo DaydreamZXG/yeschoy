@@ -685,6 +685,7 @@ describe("开饭首页自己会做的事", () => {
     await waitFor(() =>
       expect(openStationConnectPage).toHaveBeenCalledWith(
         "https://yeschoy.com",
+        { manual: false },
       ),
     );
     expect(sheet).toHaveAttribute("aria-hidden", "false");
