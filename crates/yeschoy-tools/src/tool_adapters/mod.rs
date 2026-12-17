@@ -648,11 +648,9 @@ pub fn validate_settings(
                 },
             )),
             ToolId::CodexDesktop => Some(ModelTransport::Codex(
-                if credential.codex_transport.as_deref() == Some("chat_bridge") {
-                    tool_credentials::CodexTransport::ChatBridge
-                } else {
-                    tool_credentials::CodexTransport::DirectResponses
-                },
+                tool_credentials::CodexTransport::from_credential_value(
+                    credential.codex_transport.as_deref(),
+                ),
             )),
             _ => None,
         };

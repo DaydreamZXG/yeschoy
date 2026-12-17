@@ -263,6 +263,19 @@ pnpm gen:registry
 - 新转发从未用过的 1572x–1573x 端口里选一个。
 - 测试一律绑定 `127.0.0.1:0`，不要占用上面这些固定端口。
 
+Codex 的型号各走各的路。Codex 只会说 Responses，一个型号过桥时转不转、转成什么，是接入时用一次真实的最小请求探出来的（`tool_activation/models.rs` 的 `probe_codex_transport`），结论记在凭据里每个型号的 `codex_transport`（`tool_credentials::CodexTransport`），桥按请求里的型号读它（`codex_responses_bridge::transport_for`）：
+
+| 记的是 | 什么时候 | 桥做什么 |
+|---|---|---|
+| `direct_responses`（默认） | 站点的 `/v1/responses` 能用，或者问不出结论 | 原样透传，一个字节不碰 |
+| `chat_bridge` | `/v1/responses` 被明确拒绝，而 `/v1/chat/completions` 可用 | 转成 Chat |
+| `messages_bridge` | Claude 系型号（名字以 `claude` 开头），且站点的 `/v1/messages` 明确受理 | 转成 Anthropic Messages，带缓存断点；回程把思考块装进 reasoning 的 `encrypted_content`，下一轮再拆回去 |
+
+- Claude 系型号先问 `/v1/messages`，受理了就不再问 Responses：站点的 `/v1/responses` 对 Claude 多半也回 200，但那是站点替 Codex 转了一道。中转（yeschoy/new-api，2026-12 核对）转的时候不标缓存断点、把 reasoning 项丢掉，每一轮都按全价重算，所以慢。
+- 本机转不了的请求（上游转换器拒绝的那几种，比如不能关思考的型号上一步调工具时没带思考块）**不报错**，退回原样透传，日志里有一行 `codex_bridge stage=messages_conversion_declined`。
+- 探测结果是落盘的，之后不再探。老连接要重新接入一次 Codex 才会按新规矩重新探。
+- 真机验收夹具 `real_codex_cli_drives_the_bridge_end_to_end`（`apps/desktop/src-tauri/src/codex_e2e.rs`，默认不跑）用本机的 codex CLI 把 Chat 和 Messages 两种转换各跑一遍；改了这座桥或同步了 `proxy/` 之后手动跑一次：`cargo test -p yeschoy-desktop --lib -- --ignored real_codex_cli --nocapture`。
+
 ### 5.1 适配器的写法
 
 所有应用适配逻辑收拢在 `crates/yeschoy-tools/src/tool_adapters/adapter.rs` 定义的 **`ToolAdapter` trait** 与全仓库唯一穷尽匹配 **`adapter(id: ToolId) -> &'static dyn ToolAdapter`**：

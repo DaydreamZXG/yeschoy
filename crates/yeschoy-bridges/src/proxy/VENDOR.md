@@ -18,7 +18,8 @@
 这个目录是一个独立的「协议转换」模块，项目里只有两个文件引用它，一个应用家族
 一个（`proxy::tests::only_the_bridges_reach_into_the_vendored_code` 守着）：
 
-- `codex_responses_bridge.rs`：Codex 的 Responses 格式 ↔ Chat 格式；
+- `codex_responses_bridge.rs`：Codex 的 Responses 格式 ↔ Chat 格式，以及
+  ↔ Anthropic Messages 格式（转出去的请求在这里注入缓存断点）；
 - `claude_bridge/chat.rs`：Claude 的 Anthropic 格式 ↔ Chat 格式。
 
 其余代码要做协议转换，调用这两个文件里我们自己写的入口。

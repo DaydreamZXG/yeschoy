@@ -39,7 +39,8 @@ pub struct ToolModelRoute {
     pub codex_transport: Option<String>,
 }
 
-/// Codex 这份接入怎么走：直连站点的 Responses 接口，还是过本地桥转成 Chat。
+/// Codex 这份接入怎么走：直连站点的 Responses 接口，还是过本地桥转成 Chat，
+/// 或者转成 Anthropic Messages。
 /// 接入流程把它写进凭据的 `codex_transport`，Codex 的桥读它决定转不转。写的、
 /// 读的、校验凭据的都用这个枚举，不各写一份字符串：对不上的症状是「探测明明判了
 /// 走桥，桥却一直直连」，而且是静默的。
@@ -47,16 +48,33 @@ pub struct ToolModelRoute {
 pub enum CodexTransport {
     DirectResponses,
     ChatBridge,
+    /// 站点收 Anthropic 格式的 Claude 系型号：本机把 Responses 转成 Messages 再发，
+    /// 不让站点替 Codex 转。
+    MessagesBridge,
 }
 
 impl CodexTransport {
-    const ALL: [Self; 2] = [Self::DirectResponses, Self::ChatBridge];
+    const ALL: [Self; 3] = [
+        Self::DirectResponses,
+        Self::ChatBridge,
+        Self::MessagesBridge,
+    ];
 
     pub fn credential_value(self) -> &'static str {
         match self {
             Self::DirectResponses => "direct_responses",
             Self::ChatBridge => "chat_bridge",
+            Self::MessagesBridge => "messages_bridge",
         }
+    }
+
+    /// 凭据里记的那个值是哪一种。没记的、认不出的都按直连：那是没有这个字段
+    /// 之前的行为，也是唯一不会把请求改坏的一种。
+    pub fn from_credential_value(value: Option<&str>) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|transport| value == Some(transport.credential_value()))
+            .unwrap_or(Self::DirectResponses)
     }
 }
 
@@ -970,8 +988,66 @@ mod tests {
         record.codex_transport = Some("chat_bridge".into());
         assert!(record_is_valid("codex_desktop", &record));
         assert!(!record_is_valid("pi", &record));
+        record.codex_transport = Some("messages_bridge".into());
+        assert!(record_is_valid("codex_desktop", &record));
+        assert!(!record_is_valid("pi", &record));
         record.codex_transport = Some("caller_route".into());
         assert!(!record_is_valid("codex_desktop", &record));
+    }
+
+    /// 一份凭据里每个型号各走各的路，三种都得存得进去。新加的那种漏在校验名单
+    /// 外面的话，接入会在最后一步「存凭据」失败，而且只在选了 Claude 型号时才失败。
+    #[test]
+    fn a_model_set_may_mix_every_codex_transport() {
+        let routes: Vec<_> = CodexTransport::ALL
+            .iter()
+            .map(|transport| ToolModelRoute {
+                model_id: transport.credential_value().into(),
+                billing_group: "group-a".into(),
+                api_key: "synthetic-test-key-0001".into(),
+                origin: "https://yeschoy.com".into(),
+                codex_transport: Some(transport.credential_value().into()),
+                claude_transport: None,
+            })
+            .collect();
+        let mut record = ToolCredential {
+            pasted_key: false,
+            model_id: routes[2].model_id.clone(),
+            api_key: routes[2].api_key.clone(),
+            origin: routes[2].origin.clone(),
+            local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
+            codex_transport: routes[2].codex_transport.clone(),
+            claude_transport: None,
+            models: routes,
+        };
+        assert!(record_is_valid("codex_desktop", &record));
+        assert_eq!(
+            record
+                .resolve_model("messages_bridge")
+                .unwrap()
+                .codex_transport
+                .as_deref(),
+            Some("messages_bridge")
+        );
+        record.models[1].codex_transport = Some("caller_route".into());
+        assert!(!record_is_valid("codex_desktop", &record));
+    }
+
+    #[test]
+    fn a_stored_transport_reads_back_as_the_one_that_wrote_it() {
+        for transport in CodexTransport::ALL {
+            assert_eq!(
+                CodexTransport::from_credential_value(Some(transport.credential_value())),
+                transport
+            );
+        }
+        // 没记过、或者是这一版不认识的值：按直连，不猜。
+        for unknown in [None, Some(""), Some("caller_route")] {
+            assert_eq!(
+                CodexTransport::from_credential_value(unknown),
+                CodexTransport::DirectResponses
+            );
+        }
     }
 
     #[test]

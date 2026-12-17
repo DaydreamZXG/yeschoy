@@ -218,7 +218,7 @@ async fn probe_messages_once(
     }
 }
 
-async fn probe_messages(
+pub(super) async fn probe_messages(
     client: &reqwest::Client,
     origin: &str,
     key: &str,
