@@ -1,5 +1,8 @@
 //! 系统那一层的外壳：macOS 顶部菜单栏、托盘图标（macOS 是菜单栏图标）、Windows 原生关闭提示的按钮文字，
 //! 以及轻量后台里主窗口的释放与重建。文字都跟着界面语言（`ui_language`）走。
+//!
+//! 界面语言在 `state/` 下落一个小文件：登录时带起来的那一次没有界面，托盘的字
+//! 只能照上次记下的语言写。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -82,12 +85,58 @@ pub(crate) fn refresh_menu<R: Runtime>(app: &AppHandle<R>) {
     let _ = app;
 }
 
+const LANGUAGE_FILE: &str = "ui-language";
+
+fn language_file() -> Option<std::path::PathBuf> {
+    crate::storage::state_dir().map(|directory| directory.join(LANGUAGE_FILE))
+}
+
+fn language_name(language: Language) -> &'static str {
+    language.pick("zh", "en")
+}
+
+/// 读落盘的那个文件。认不出来就是 `None`：保持默认，不猜。
+fn parse_language(text: &str) -> Option<Language> {
+    match text.trim() {
+        "zh" => Some(Language::Zh),
+        "en" => Some(Language::En),
+        _ => None,
+    }
+}
+
+/// 启动时调一次，在建菜单和托盘之前：界面还没挂上，先用上次记下的语言。
+pub(crate) fn adopt_remembered_language() {
+    if let Some(language) = language_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| parse_language(&text))
+    {
+        ui_language::set(language);
+    }
+}
+
 /// 渲染层启动时和换语言时各调一次。只认得已经完整翻译的两种；别的值反序列化不过，保持现状。
 /// 命令放在这里而不是 `ui_language`：换了语言要顺带重建菜单，`ui_language` 只管记住值。
 pub(crate) fn app_ui_language_set<R: Runtime>(app: &AppHandle<R>, language: Language) -> bool {
+    remember_language(language);
     ui_language::set(language);
     refresh_menu(app);
     true
+}
+
+/// 和记着的不一样才落盘。落不了盘只影响下次登录时托盘的字，不值得让界面知道。
+fn remember_language(language: Language) {
+    let Some(path) = language_file() else {
+        return;
+    };
+    let remembered = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| parse_language(&text));
+    if remembered != Some(language) {
+        let _ = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, language_name(language)));
+    }
 }
 
 /// 「后台运行」把窗口藏进托盘（macOS 是菜单栏图标）：任务栏里不占位置，托盘里点一下就回来。
@@ -136,6 +185,18 @@ pub(crate) fn show_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+/// 登录时带起来的那一次：不建窗口，只留托盘。托盘建不出来就把窗口建出来 ——
+/// 既没有托盘又没有窗口，用户连退出的入口都没有。
+pub(crate) fn start_in_tray<R: Runtime>(app: &AppHandle<R>) {
+    match show_tray(app) {
+        Ok(()) => log::info!("desktop_shell stage=started_in_tray"),
+        Err(error) => {
+            log::warn!("desktop_shell stage=login_tray_failed error={error}");
+            let _ = show_main_window(app);
+        }
+    }
 }
 
 pub(crate) fn hide_tray<R: Runtime>(app: &AppHandle<R>) {
@@ -310,5 +371,19 @@ mod tests {
         // 真正的菜单要在 macOS、托盘要在 Windows 上看；这里只保证两边的代码都编得过。
         let _ = super::app_menu::<tauri::Wry>;
         let _ = super::show_tray::<tauri::Wry>;
+        let _ = super::start_in_tray::<tauri::Wry>;
+    }
+
+    /// 落盘的语言只认我们自己写的两个词：文件被改坏了就当没记过，不猜。
+    #[test]
+    fn the_remembered_language_reads_back_as_written_and_nothing_else() {
+        use super::{language_name, parse_language, Language};
+        for language in [Language::Zh, Language::En] {
+            assert_eq!(parse_language(language_name(language)), Some(language));
+        }
+        assert_eq!(parse_language("en\n"), Some(Language::En));
+        for other in ["", "fr", "EN", "zh-CN"] {
+            assert_eq!(parse_language(other), None, "{other:?}");
+        }
     }
 }

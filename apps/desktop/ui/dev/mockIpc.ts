@@ -488,6 +488,8 @@ function targets(requestId: string) {
 }
 
 let keyLine: string | null = null;
+/** 预览里的「开机自动启动」：只记在这一页，刷新就回到关。 */
+let loginLaunch = false;
 
 const handlers: Record<string, (a: Args) => unknown> = {
   account_session_read: () => ({
@@ -843,6 +845,11 @@ const handlers: Record<string, (a: Args) => unknown> = {
   install_manage: (a) => installation(a),
   localization_manage: (a) => localization(a),
   app_exit_state_read: () => ({ closeRequested: false, shutdown: null }),
+  app_login_launch_read: () => ({ enabled: loginLaunch }),
+  app_login_launch_set: (a) => {
+    loginLaunch = (a as { enabled?: boolean }).enabled === true;
+    return { enabled: loginLaunch };
+  },
   app_exit_prompt_dismiss: () => null,
   app_background: () => null,
   app_clipboard_write: () => null,

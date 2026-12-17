@@ -36,6 +36,19 @@ export function purgeAllData(): Promise<unknown> {
   return invoke("app_data_purge", { request: { removeApp: true } });
 }
 
+/** 「开机自动启动」在系统里现在是开是关（解码在 `features/settings/loginLaunch.ts`）。 */
+export function readLoginLaunch(): Promise<unknown> {
+  return invoke<unknown>("app_login_launch_read");
+}
+
+/**
+ * 拨「开机自动启动」的开关，回拨完之后系统里的状态。
+ * 没拨成时抛出原因码字符串，系统里什么都没变。
+ */
+export function setLoginLaunch(enabled: boolean): Promise<unknown> {
+  return invoke<unknown>("app_login_launch_set", { enabled });
+}
+
 export function readDesktopExitState(): Promise<unknown> {
   return invoke<unknown>("app_exit_state_read");
 }

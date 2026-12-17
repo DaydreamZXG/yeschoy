@@ -18,7 +18,7 @@ use yeschoy_credentials::tool_credentials;
 use yeschoy_install::{app_installation, app_localization};
 use yeschoy_net as net_route;
 use yeschoy_platform::{
-    events, legacy, logging, platform, shutdown_coordinator, storage, ui_language,
+    events, legacy, logging, login_item, platform, shutdown_coordinator, storage, ui_language,
 };
 use yeschoy_recovery::connection_recovery;
 #[cfg(target_os = "windows")]
@@ -75,6 +75,8 @@ pub fn run() {
     // 缓存在数据目录里，所以在搬目录之后；在恢复转发、改写已接应用之前，它们都要查型号。
     model_catalog::adopt_cached();
     log::info!("{FRONTEND_MODE_MARKER} selected={FRONTEND_MODE}");
+    // 系统在登录时带起来的那一次：用户要的是本地转发在线，不是开机弹一个窗口。
+    let at_login = login_item::launched_at_login();
     let adapter_runtimes = tool_adapters::AdapterRuntimes::default();
     let resume_runtimes = adapter_runtimes.clone();
     let mut builder = tauri::Builder::default();
@@ -86,9 +88,21 @@ pub fn run() {
         // owner and a second launch just focuses the existing window.
         // The `deep-link` feature on single-instance forwards argv to
         // `tauri-plugin-deep-link` before this callback; do not ignore `_args`.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            focus_main_webview(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // 客户端已经开着，登录项又拉了一次（比如系统恢复了上次的窗口）：
+            // 那不是用户在找我们，别把窗口拽到前面。
+            if !login_item::is_login_launch(&args) {
+                focus_main_webview(app);
+            }
         }));
+    }
+    let mut context = tauri::generate_context!();
+    if at_login {
+        // 不建窗口，和「关窗口进轻量后台」之后是同一个状态：只有托盘和本地转发，
+        // 用户点托盘或程序坞图标时才把界面建出来（`native_shell::show_main_window`）。
+        for window in &mut context.config_mut().app.windows {
+            window.create = false;
+        }
     }
     let app = builder
         .plugin(tauri_plugin_deep_link::init())
@@ -129,11 +143,16 @@ pub fn run() {
             if let Some(webview) = app.get_webview_window("main") {
                 native_shell::prepare_main_window(&webview)?;
             }
-            native_shell::refresh_menu(app.handle());
             storage::gather_scattered(
                 app.path().app_data_dir().ok(),
                 app.path().app_cache_dir().ok(),
             );
+            // 菜单和托盘的字在界面挂上之前就要定；先用上次记下的语言。
+            native_shell::adopt_remembered_language();
+            native_shell::refresh_menu(app.handle());
+            if at_login {
+                native_shell::start_in_tray(app.handle());
+            }
             station_trust::initialize(storage::state_dir());
             probe_marks::initialize(storage::state_dir());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -162,6 +181,12 @@ pub fn run() {
                     connection_recovery::follow_client_location,
                 )
                 .await;
+                // 登录项里记的也是程序的位置，一样要跟着改。开发时跑的是 target/ 下的
+                // 程序，不能让它把正式安装的那份登记抢过去。
+                if !cfg!(debug_assertions) {
+                    let _ =
+                        tauri::async_runtime::spawn_blocking(login_item::follow_executable).await;
+                }
                 // 型号目录更新过的话，已接好应用里的型号能力（能不能看图、思考档位、
                 // 上下文长度）跟着改，不用用户重新接。
                 let _ = tauri::async_runtime::spawn_blocking(
@@ -183,7 +208,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(commands::handler())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to run the YesChoy desktop shell");
     app.run(|app, event| {
         if let tauri::RunEvent::Exit = event {

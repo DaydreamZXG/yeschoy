@@ -16,6 +16,7 @@ export const FAULT_AREAS = [
   "account",
   "update",
   "purge",
+  "autostart",
 ] as const;
 export type FaultArea = (typeof FAULT_AREAS)[number];
 

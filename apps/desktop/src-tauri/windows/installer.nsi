@@ -293,4 +293,7 @@ Section "Uninstall"
   DeleteRegKey /ifempty HKCU "Software\yeschoy"
   DeleteRegKey HKCU "Software\Classes\kaifan"
   DeleteRegKey HKCU "Software\Classes\yeschoy"
+  ; 「开机自动启动」登记的是刚删掉的这个程序（值名和客户端 login_item.rs 里的一致）。
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "YesChoy"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "YesChoy"
 SectionEnd

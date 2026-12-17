@@ -6542,6 +6542,7 @@ dependencies = [
  "tokio",
  "url",
  "windows",
+ "winreg 0.56.0",
 ]
 
 [[package]]

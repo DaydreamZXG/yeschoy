@@ -21,6 +21,8 @@
     { "name": "app_data_purge", "status": "active", "purpose": "设置页「彻底卸载」：清除本机的 YesChoy 数据。" },
     { "name": "app_exit_prompt_dismiss", "status": "active", "purpose": "关掉退出确认框。" },
     { "name": "app_exit_state_read", "status": "active", "purpose": "读取关窗与退出的进度，界面重新挂载时恢复。" },
+    { "name": "app_login_launch_read", "status": "active", "purpose": "设置页「开机自动启动」：读系统里登录项现在是开是关。" },
+    { "name": "app_login_launch_set", "status": "active", "purpose": "设置页「开机自动启动」：登记或删掉系统的登录项，只登记客户端自己这个程序。" },
     { "name": "app_quit", "status": "active", "purpose": "退出应用，可选先还原设置。" },
     { "name": "app_ui_language_set", "status": "active", "purpose": "告诉原生侧界面语言，供对话框、菜单使用。" },
     { "name": "app_ui_theme_set", "status": "active", "purpose": "告诉原生侧界面是深色还是浅色，给窗口涂同色的底并记下，启动和缩放时不闪。" },

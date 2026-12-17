@@ -28,4 +28,6 @@ url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+# 登录项在 Windows 上是注册表里的一个值。
+winreg.workspace = true
 
