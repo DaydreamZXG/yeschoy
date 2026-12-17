@@ -8,6 +8,7 @@ script = runpy.run_path(str(Path(__file__).with_name("run-rust-tests.py")))
 listed_tests = script["listed_tests"]
 verify_ignored = script["verify_ignored"]
 verify_test_summary = script["verify_test_summary"]
+environment_for_tests = script["environment_for_tests"]
 VerificationError = script["VerificationError"]
 REQUIRED = frozenset({"keeps_the_contract", "rejects_bad_input"})
 IGNORED = frozenset({"real_cli_end_to_end"})
@@ -108,6 +109,19 @@ class NamedTestsTest(unittest.TestCase):
             select(artifact("yeschoy_platform", "/t/platform"))
         with self.assertRaisesRegex(VerificationError, "repeated"):
             select("\n".join(lines + [artifact("yeschoy_platform", "/t/again")]))
+
+    def test_loopback_never_goes_through_a_proxy_while_tests_run(self):
+        self.assertEqual(
+            environment_for_tests({"PATH": "/bin"}),
+            {"PATH": "/bin", "NO_PROXY": "127.0.0.1,localhost,::1"},
+        )
+        # 调用方自己的排除名单照旧生效，已经有的不重复加；小写的那个也认。
+        kept = environment_for_tests({"NO_PROXY": "corp.example, localhost"})
+        self.assertEqual(kept["NO_PROXY"], "corp.example,localhost,127.0.0.1,::1")
+        lower = environment_for_tests({"no_proxy": "corp.example"})
+        self.assertEqual(lower["NO_PROXY"], "corp.example,127.0.0.1,localhost,::1")
+        # 通配已经是全都不走代理，不动它。
+        self.assertEqual(environment_for_tests({"NO_PROXY": "*"}), {"NO_PROXY": "*"})
 
     def test_summary_still_rejects_filters_and_skips(self):
         ok = "test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished\n"

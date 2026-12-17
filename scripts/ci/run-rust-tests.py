@@ -1,6 +1,7 @@
 """Compile and verify the active native suite; never accept an empty green run."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -66,11 +67,33 @@ PLATFORM_IGNORED = {
 EXPECTED_IGNORED = frozenset(ALLOWED_IGNORED | PLATFORM_IGNORED.get(sys.platform, set()))
 
 
+# 跑测试时环回地址不走代理。
+#
+# 原样拷贝的 `proxy/error.rs` 自带一条测试，用 `reqwest::Client::new()` 连本机一个
+# 刚释放的端口，期望连接被拒。开发机开着系统代理时请求被代理接走、回来的是 502，
+# 这条就红 —— CI 没有代理，只有本地会撞上。那个文件不能改（sha256 守着），所以
+# 在这里把环回地址加进 `NO_PROXY`。
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
 class VerificationError(RuntimeError):
     pass
 
 
-def run_command(argv: list[str], root: Path, timeout: int, *, cargo=False):
+def environment_for_tests(base) -> dict[str, str]:
+    """测试进程的环境：原样继承，只往 `NO_PROXY` 里追加环回地址。"""
+    env = dict(base)
+    # reqwest 先看大写的、再看小写的；只写大写的一个，Windows 上环境变量名不分大小写。
+    current = env.get("NO_PROXY") or env.get("no_proxy") or ""
+    hosts = [host.strip() for host in current.split(",") if host.strip()]
+    # `*` 已经是「全都不走代理」，再往后拼别的反而会让它不再被当成通配。
+    if "*" not in hosts:
+        hosts += [host for host in LOOPBACK_HOSTS if host not in hosts]
+        env["NO_PROXY"] = ",".join(hosts)
+    return env
+
+
+def run_command(argv: list[str], root: Path, timeout: int, *, cargo=False, env=None):
     # No shell, secret, home-directory or TEMP/TMP override. In particular,
     # Windows link.exe/mt.exe must keep using the native runner temp directory.
     result = subprocess.run(
@@ -82,6 +105,7 @@ def run_command(argv: list[str], root: Path, timeout: int, *, cargo=False):
         errors="replace",
         timeout=timeout,
         check=False,
+        env=env,
     )
     if cargo:
         for line in result.stdout.splitlines():
@@ -225,7 +249,10 @@ def verify(root: Path = ROOT) -> int:
         own = sum(1 for name in names if name.startswith(f"{library}::"))
         own_ignored = sum(1 for name in ignored if name.startswith(f"{library}::"))
         output = run_command(
-            [binary, "--test-threads=1", "--color=never"], root, timeout=300
+            [binary, "--test-threads=1", "--color=never"],
+            root,
+            timeout=300,
+            env=environment_for_tests(os.environ),
         )
         verify_test_summary(output, own - own_ignored, own_ignored)
     print(

@@ -498,6 +498,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 容易出错的地方：
 
 - **两个 Rust 版本**：开发和 CI 用 1.95，发布用 1.94.0。
+- **`proxy/` 里有一条上游测试怕系统代理**：`describe_reqwest_error_keeps_cause_and_drops_url` 期望连本机被拒，开着系统代理会拿到 502。`run-rust-tests.py` 已经给环回地址加了 `NO_PROXY`；直接跑 `cargo test -p yeschoy-bridges --lib` 时自己带上 `NO_PROXY=127.0.0.1,localhost`（见 `proxy/VENDOR.md`）。
 - **固定端口**：本地转发端口 15728–15735 固定，同时只能有一个应用实例；跑真实的 codex 端到端测试时，要先关掉正在运行的 YesChoy。
 - **Codex 是一个连接**：Codex CLI 和 Codex 桌面版共用 `codex_desktop` 这一个连接和同一份 `config.toml`。
 - **`toml_edit`**：用 `[]` 索引不存在的键会 panic，要用 `.get`。

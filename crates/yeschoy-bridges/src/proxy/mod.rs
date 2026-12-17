@@ -14,6 +14,8 @@
 //! `use crate::proxy::…` 不用改一个字。
 
 #[allow(dead_code)] // 上游完整 API；桌面端只用到其中一部分。
+pub(crate) mod cache_injector;
+#[allow(dead_code)]
 pub(crate) mod error;
 #[allow(dead_code)]
 pub(crate) mod json_canonical;
@@ -22,7 +24,11 @@ pub(crate) mod providers;
 #[allow(dead_code)]
 pub(crate) mod sse;
 #[allow(dead_code)]
+pub(crate) mod thinking_optimizer;
+#[allow(dead_code)]
 pub(crate) mod tool_media;
+#[allow(dead_code)]
+pub(crate) mod types;
 #[allow(dead_code)]
 pub(crate) mod usage;
 
@@ -69,64 +75,124 @@ mod tests {
     /// 新 vendor 一个文件就在这里加一行，并同步更新 `VENDOR.md`。
     const VENDORED: &[(&str, &str, &str)] = &[
         (
+            "cache_injector.rs",
+            include_str!("cache_injector.rs"),
+            "27b50945ead1840ba8ff941bfb9f9be2dd77d1f18aaeb9de36de99fb2c3388e8",
+        ),
+        (
             "error.rs",
             include_str!("error.rs"),
-            "5c3a781b02321874dd2c59735c1a5121461ceeba0d6b988318f3747605d6ce88",
+            "8d532978c78921146ff3b68e5e096f023fa964ed434dd8c354dec8acf759df49",
         ),
         (
             "json_canonical.rs",
             include_str!("json_canonical.rs"),
-            "23715ee65bd5a5bedb55c330247a3b1811f612083e0bd6deaa89bd41109c5772",
-        ),
-        (
-            "sse.rs",
-            include_str!("sse.rs"),
-            "d74fa5e207fa4de5f47f076b1df9a78e96522e095a2cd8c087d6eebd82217634",
-        ),
-        (
-            "tool_media.rs",
-            include_str!("tool_media.rs"),
-            "496ce69210d50a689baff3b88daeb45cd015bd35b8a4e24e97a324c4a0389706",
+            "c02077c1c330af29d41ee9b63e7d90424894f92d839e2d06a8bbdbb534b4b68b",
         ),
         (
             "providers/codex_chat_common.rs",
             include_str!("providers/codex_chat_common.rs"),
-            "41412157670fedab83a01461a9fc43acfb9a89fbfd1f9ef786929fa3343da0c8",
-        ),
-        (
-            "providers/codex_responses_sse.rs",
-            include_str!("providers/codex_responses_sse.rs"),
-            "2e4f27b66b51c60244e7a95270bae1ef884433d04bab5684f98fc505302d1057",
-        ),
-        (
-            "providers/streaming.rs",
-            include_str!("providers/streaming.rs"),
-            "f8aac207950e415da8f14c31a0bbc0834bce6819d8075dc5faa06d8296a041b2",
-        ),
-        (
-            "providers/transform.rs",
-            include_str!("providers/transform.rs"),
-            "0058cc7988cc075d1da516f31b674563d17e4930f1d12b453bbf633b71f39dc8",
-        ),
-        (
-            "usage/parser.rs",
-            include_str!("usage/parser.rs"),
-            "8fe0554e871b223e4c9142d8e1c7060c2ebc5c9b7fea1d0bac26425b8dcb4a8d",
+            "34938fcb769ee044f7d46ee16e44ed8088fae7acf8f9dd08d1ca4e7c29193c19",
         ),
         (
             "providers/codex_chat_history.rs",
             include_str!("providers/codex_chat_history.rs"),
-            "535bf8654e96b25fa4d16756636ad43aa1186a7e414763b1de3006314b13c06f",
+            "4cd3ae069a8857c5073221f6d69d8e32b868677915d3771b226b12f744c6157a",
+        ),
+        (
+            "providers/codex_chat_tool_history.rs",
+            include_str!("providers/codex_chat_tool_history.rs"),
+            "31ea22a5ecb5a450a307609884f63dcaac322c0b48b2275bcc52f9797b38f31c",
+        ),
+        (
+            "providers/codex_compaction.rs",
+            include_str!("providers/codex_compaction.rs"),
+            "1a6102b612ee1fc871e0fcf4ed75d43794267e2b6c7fbe4441c917d30014add5",
+        ),
+        (
+            "providers/codex_responses_sse.rs",
+            include_str!("providers/codex_responses_sse.rs"),
+            "acc91eaa165595d5d6f9e7504fa020a310347a8bc56239ce33d1ff6085f1a301",
+        ),
+        (
+            "providers/inline_think.rs",
+            include_str!("providers/inline_think.rs"),
+            "6c9da28dea48980a0334016b801926842f031b3e3bc7e35ccd7dd61e71062617",
+        ),
+        (
+            "providers/reasoning_bridge.rs",
+            include_str!("providers/reasoning_bridge.rs"),
+            "a8fb6ac31261daf52012282c5c1b8aa822c190dd79f1dbd4cc24e0f92c5e13a6",
+        ),
+        (
+            "providers/streaming.rs",
+            include_str!("providers/streaming.rs"),
+            "b18a73bc5bff34e0245bd1b6b1cfb2da45bdf20dd635a70f111cb58ec02e71cd",
+        ),
+        (
+            "providers/streaming_codex_anthropic.rs",
+            include_str!("providers/streaming_codex_anthropic.rs"),
+            "247f30d51f82bb96fb310a7647c057fab60d70b9052172c56ff5666626622b97",
         ),
         (
             "providers/streaming_codex_chat.rs",
             include_str!("providers/streaming_codex_chat.rs"),
-            "b32a4e41811db3df5f99e02de5569bcb1676fdd3ef857754deb53c3e456ddfb9",
+            "98a016a165c0aa2a4bd4c38e19d8d053810d867d75b84e1c5fa9aa6c89167e0c",
+        ),
+        (
+            "providers/transform.rs",
+            include_str!("providers/transform.rs"),
+            "53cb7051c227421deceed7b3e1cf7b6ddf942954f9a8c1356203dcb67e473ca8",
+        ),
+        (
+            "providers/transform_codex_anthropic.rs",
+            include_str!("providers/transform_codex_anthropic.rs"),
+            "927da4dcd7f88a8541f68e111a4fc7ed94f1956859cffb2587f93302fdb56ac5",
         ),
         (
             "providers/transform_codex_chat.rs",
             include_str!("providers/transform_codex_chat.rs"),
-            "b6f26645059887fda09d4190546117f4908b06cfb630447aa065e67ebf9b5f16",
+            "0afe55e7d9b3b865e1715ad26a5a3871a1903709a7d92ce6cd834aa296df24ac",
+        ),
+        (
+            "providers/transform_codex_chat/tests.rs",
+            include_str!("providers/transform_codex_chat/tests.rs"),
+            "efd96a9e1866a3216ee317c24d5f1cdd3cad6ddec88fef4a3dd34725e7d52eb7",
+        ),
+        (
+            "providers/transform_responses.rs",
+            include_str!("providers/transform_responses.rs"),
+            "0696d4b8d5c593d3e3917f57d99442fce93a1c340e21eeda0ee0883b037ae31d",
+        ),
+        (
+            "providers/transform_responses/tests.rs",
+            include_str!("providers/transform_responses/tests.rs"),
+            "5d3b9b0ddc9b18b155ce5d27383ed1ebc48a5c156c8df60cf813627eddbf341f",
+        ),
+        (
+            "sse.rs",
+            include_str!("sse.rs"),
+            "e811d69ffeff3efb9954a23d22932a4cc6972f39c6b294f077b8dd1ab59399a3",
+        ),
+        (
+            "thinking_optimizer.rs",
+            include_str!("thinking_optimizer.rs"),
+            "8cd8af3a7d187be86d1b716ef4300ba684b781cd5c2d8ccee044f4be98bcd075",
+        ),
+        (
+            "tool_media.rs",
+            include_str!("tool_media.rs"),
+            "c9c66b2ab9b21502589d286706cef0f54ab46c09f6bf76d744394008975c2556",
+        ),
+        (
+            "types.rs",
+            include_str!("types.rs"),
+            "7676969e332b1a90bd4bca1cabf3043f78ef96e9ffa6e39a58714f2cb5130383",
+        ),
+        (
+            "usage/parser.rs",
+            include_str!("usage/parser.rs"),
+            "2e4494e2a5874af3908683eab3a1fdece6e25b8ca030559d3fc4a30c5bfa02b7",
         ),
     ];
 

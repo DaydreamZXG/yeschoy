@@ -98,7 +98,9 @@ pub(crate) fn responses_to_chat(mut body: Value, model: &str) -> Result<Converte
         .map(str::to_owned);
     // 别名不能发给中转：中转不认识我们铸的名字。
     body["model"] = Value::String(model.to_owned());
-    let mut chat = responses_to_chat_completions_with_reasoning(body, None)?;
+    // 第三个参数是上游后来加的：`false` 只给对未知字段报 422 的端点（Mistral 官方）用。
+    // 我们后面是中转，照旧把 `reasoning_content` 带在历史里。
+    let mut chat = responses_to_chat_completions_with_reasoning(body, None, true)?;
     if let Some(effort) = effort {
         crate::tool_model_profile::apply_chat_effort(&mut chat, model, &effort);
     }
