@@ -62,10 +62,14 @@ fn to_chat(value: Value) -> Option<Value> {
         .and_then(Value::as_str);
     let effort = match value.pointer("/thinking/type").and_then(Value::as_str) {
         Some("disabled") => Some("none"),
-        // 上游把 Claude 的 max 说成 OpenAI 的 xhigh；DeepSeek 自己就有 max，
-        // 经 xhigh 转一道会落到 high，用户选不到最高档。
-        _ if deepseek && asked == Some("max") => Some("max"),
-        _ => resolve_reasoning_effort(&value),
+        _ => match resolve_reasoning_effort(&value) {
+            // 上游把 Claude 的 max 说成 OpenAI 的 xhigh；DeepSeek 自己就有 max，
+            // 经 xhigh 转一道会落到 high，用户选不到最高档。
+            // 只在上游确实解析出 xhigh 时改回去：请求里没带 `thinking` 时上游给的是
+            // 最低档（Claude Code 关掉思考后仍会发残留的档位），那不是用户要的 max。
+            Some("xhigh") if deepseek && asked == Some("max") => Some("max"),
+            resolved => resolved,
+        },
     };
     let mut chat = anthropic_to_openai_with_reasoning_content(value, deepseek).ok()?;
     if let Some(effort) = effort {
@@ -314,7 +318,10 @@ mod tests {
             to_chat(body).unwrap()
         };
 
-        let chat = request(json!({"output_config": {"effort": "medium"}}));
+        let thinking = json!({"type": "enabled", "budget_tokens": 8000});
+        let chat = request(json!({
+            "thinking": thinking, "output_config": {"effort": "medium"}
+        }));
         let assistant = chat["messages"]
             .as_array()
             .unwrap()
@@ -327,9 +334,18 @@ mod tests {
         assert_eq!(chat["reasoning_effort"], "high");
 
         // max 是 DeepSeek 自己有的档，不能被降成 high。
-        let max = request(json!({"output_config": {"effort": "max"}}));
+        let max = request(json!({
+            "thinking": thinking, "output_config": {"effort": "max"}
+        }));
         assert_eq!(max["reasoning_effort"], "max");
         assert_eq!(max["thinking"]["type"], "enabled");
+
+        // 带着档位却没带 `thinking`：Claude Code 关掉思考后仍会发残留的档位，
+        // 上游按最低档处理，不能照着残留的档位全力思考。
+        for leftover in ["medium", "max"] {
+            let chat = request(json!({"output_config": {"effort": leftover}}));
+            assert_eq!(chat["reasoning_effort"], "low", "{leftover}");
+        }
 
         let off = request(json!({
             "thinking": {"type": "disabled"},

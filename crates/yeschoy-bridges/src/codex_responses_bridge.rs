@@ -1,8 +1,17 @@
-//! Codex 的 Responses ↔ Chat 转换：**YesChoy 的那一层**。
+//! Codex 的 Responses ↔ Chat、Responses ↔ Anthropic Messages 转换：**YesChoy 的那一层**。
 //!
 //! Codex 只发 `/v1/responses`（CLI 0.155.1 起 `wire_api = "chat"` 已被移除），
-//! 而有些渠道的上游只有 `/v1/chat/completions`。转换本身用 vendored 的
-//! 上游 proxy（`crate::proxy`），**这里只放 YesChoy 特有的东西**。
+//! 而有些渠道的上游只有 `/v1/chat/completions`，Claude 系型号的上游说的是
+//! `/v1/messages`。转换本身用 vendored 的上游 proxy（`crate::proxy`），
+//! **这里只放 YesChoy 特有的东西**。
+//!
+//! 一个型号走哪条路是接入时探出来、记在凭据里的（`CodexTransport`）：
+//!
+//! | 记的是 | 桥做什么 |
+//! | --- | --- |
+//! | `direct_responses`（默认） | 原样透传到站点的 `/v1/responses`，一个字节不碰 |
+//! | `chat_bridge` | 转成 Chat 发到 `/v1/chat/completions` |
+//! | `messages_bridge` | 转成 Anthropic Messages 发到 `/v1/messages` |
 //!
 //! # 为什么是「包着调用」而不是改那些文件
 //!
@@ -31,18 +40,29 @@ use crate::{
         },
         BridgeState, LocalBridgeRuntime, SharedState,
     },
-    tool_credentials::ToolCredential,
+    tool_credentials::{CodexTransport, ToolCredential},
 };
 
 use crate::proxy::{
+    cache_injector,
     error::ProxyError,
     providers::{
+        streaming_codex_anthropic::{
+            create_responses_sse_stream_from_anthropic_with_context,
+            responses_sse_events_from_anthropic_message,
+        },
         streaming_codex_chat::create_responses_sse_stream_from_chat_with_context,
+        transform_codex_anthropic::{
+            anthropic_response_to_responses_with_context, anthropic_sse_to_message_value,
+            responses_request_to_anthropic, DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
+        },
         transform_codex_chat::{
             build_codex_tool_context_from_request, chat_completion_to_response_with_context,
-            responses_to_chat_completions_with_reasoning, CodexToolContext,
+            chat_error_to_response_error, responses_to_chat_completions_with_reasoning,
+            CodexToolContext,
         },
     },
+    types::OptimizerConfig,
 };
 
 /// 一次 Responses 请求转换的结果：发给中转的 Chat 请求体 + 回程要用的工具上下文。
@@ -98,7 +118,9 @@ pub(crate) fn responses_to_chat(mut body: Value, model: &str) -> Result<Converte
         .map(str::to_owned);
     // 别名不能发给中转：中转不认识我们铸的名字。
     body["model"] = Value::String(model.to_owned());
-    let mut chat = responses_to_chat_completions_with_reasoning(body, None)?;
+    // 第三个参数是上游后来加的：`false` 只给对未知字段报 422 的端点（Mistral 官方）用。
+    // 我们后面是中转，照旧把 `reasoning_content` 带在历史里。
+    let mut chat = responses_to_chat_completions_with_reasoning(body, None, true)?;
     if let Some(effort) = effort {
         crate::tool_model_profile::apply_chat_effort(&mut chat, model, &effort);
     }
@@ -163,6 +185,204 @@ pub(crate) fn normalize_openai_reasoning_params(body: &mut Value, model: &str) {
     }
 }
 
+/// 一次 Responses 请求转成 Anthropic Messages 的结果。
+///
+/// 请求体和工具上下文绑在一个值里，理由和 [`Converted`] 一样：回程要按**这一次**
+/// 请求里的工具对照把名字还原成 Codex 认得的形状。
+pub(crate) struct ConvertedMessages {
+    /// 发给站点 `/v1/messages` 的请求体。
+    pub(crate) messages: Value,
+    /// 客户端要的是不是流式。
+    pub(crate) stream: bool,
+    tool_context: CodexToolContext,
+}
+
+impl ConvertedMessages {
+    /// 非流式回程：Anthropic 的一条 message → Responses 响应。
+    pub(crate) fn response_from_message(&self, message: Value) -> Result<Value, ProxyError> {
+        anthropic_response_to_responses_with_context(message, &self.tool_context)
+    }
+
+    /// 流式回程：Anthropic 的 SSE → Responses 的 SSE。
+    pub(crate) fn response_stream_from_messages<E>(
+        self,
+        stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
+    ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send
+    where
+        E: std::error::Error + Send + 'static,
+    {
+        create_responses_sse_stream_from_anthropic_with_context(stream, self.tool_context)
+    }
+
+    /// 客户端要的是流、站点却回了整条 message（有的网关不理会 `stream: true`）：
+    /// 照样拆成 Codex 等着的那串事件，不然它会一直等到超时。
+    pub(crate) fn response_events_from_message(self, message: &Value) -> Vec<Bytes> {
+        responses_sse_events_from_anthropic_message(message, self.tool_context)
+    }
+}
+
+/// 转出去的 Messages 请求要带缓存断点。
+///
+/// Anthropic 的 prompt 缓存要调用方自己标断点，而 Codex 说的是 Responses，从来不标。
+/// 不标的话，每一轮的工具定义、系统提示和整段历史都按全价重算 —— 又贵又慢，
+/// 而「快」正是本机转这一道的理由。断点标在哪里交给上游的注入器。
+const PROMPT_CACHE: OptimizerConfig = OptimizerConfig {
+    enabled: true,
+    thinking_optimizer: false,
+    cache_injection: true,
+};
+
+/// 把 Codex 的 Responses 请求转成站点 `/v1/messages` 能收的 Anthropic 请求。
+///
+/// 转换交给上游。它会**拒绝**几种转了也发不出去的请求（最常见的一种：不能关思考
+/// 的型号，上一步工具调用却没带回签名过的思考块），调用方拿到 `Err` 就退回原样
+/// 透传 —— 那是这条路出现之前的行为，站点自己转。
+pub(crate) fn responses_to_messages(
+    mut body: Value,
+    model: &str,
+) -> Result<ConvertedMessages, ProxyError> {
+    // 必须在转换**之前**从原始 Responses 体里抽，转换会把工具名拍平。
+    let tool_context = build_codex_tool_context_from_request(&body);
+    let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    if let Some(object) = body.as_object_mut() {
+        object.insert("model".into(), Value::String(model.to_owned()));
+    }
+    let mut messages = responses_request_to_anthropic(body, DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS)?;
+    flatten_tool_schemas(&mut messages);
+    cache_injector::inject(&mut messages, &PROMPT_CACHE);
+    Ok(ConvertedMessages {
+        messages,
+        stream,
+        tool_context,
+    })
+}
+
+/// 工具参数表最外层的这三个组合关键字，Anthropic 不收。
+const TOP_LEVEL_COMBINATORS: [&str; 3] = ["allOf", "anyOf", "oneOf"];
+/// 展开 `$ref`、分支套分支时最多走这么深；写成环的参数表到这里就停。
+const SCHEMA_FLATTEN_DEPTH: usize = 8;
+
+/// 把每个工具的参数表改成 Anthropic 收的样子。
+///
+/// Anthropic 要求工具的 `input_schema` 最外层是一张普通的对象表，不能是
+/// `oneOf` / `anyOf` / `allOf`，否则整个请求回 400：
+/// `tools.N.custom.input_schema: input_schema does not support oneOf, allOf, or
+/// anyOf at the top level`。Codex 自带的工具没有这种写法，用户接的 MCP 工具常有
+/// （Pydantic、zod 的联合类型生成出来就是）。一个工具不合规，这一轮对话整个发不
+/// 出去，而且每一轮都带着同一份工具表，所以是一直发不出去。
+///
+/// 上游的转换只保证最外层有 `type: object`，组合关键字原样带过去，所以在这里补。
+fn flatten_tool_schemas(messages: &mut Value) {
+    let Some(tools) = messages.get_mut("tools").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for tool in tools {
+        if let Some(schema) = tool.get_mut("input_schema") {
+            if let Some(flat) = flattened_schema(schema, schema, SCHEMA_FLATTEN_DEPTH) {
+                *schema = flat;
+            }
+        }
+    }
+}
+
+/// 最外层带组合关键字的参数表，展平成一张普通的对象表；本来就不带的回 `None`。
+///
+/// * 字段：各分支的字段并在一起，同名的先到先得，最外层自己写的优先；
+/// * 必填：`allOf` 每个分支都得满足，取并集；`anyOf` / `oneOf` 只满足一个分支就行，
+///   所以只有每个分支都要的才算必填；
+/// * 分支写成 `$ref` 的（指向本表的 `$defs` / `definitions`）先展开再并。
+///
+/// 只动最外层：字段里面再嵌套的组合 Anthropic 是收的，原样留着。展平之后模型看到的
+/// 是「这些字段都可以填」，比原来宽，但参数的形状没变，工具那边照旧能认。
+fn flattened_schema(schema: &Value, root: &Value, depth: usize) -> Option<Value> {
+    let object = schema.as_object()?;
+    if !TOP_LEVEL_COMBINATORS
+        .iter()
+        .any(|key| object.contains_key(*key))
+    {
+        return None;
+    }
+    let mut flat = object.clone();
+    let mut properties = flat
+        .remove("properties")
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut required = string_list(flat.remove("required").as_ref());
+    for key in TOP_LEVEL_COMBINATORS {
+        let Some(Value::Array(branches)) = flat.remove(key) else {
+            continue;
+        };
+        let branches: Vec<Value> = branches
+            .iter()
+            .filter_map(|branch| object_branch(branch, root, depth))
+            .collect();
+        let mut shared: Option<Vec<String>> = None;
+        for branch in &branches {
+            if let Some(Value::Object(fields)) = branch.get("properties") {
+                for (name, field) in fields {
+                    properties
+                        .entry(name.clone())
+                        .or_insert_with(|| field.clone());
+                }
+            }
+            let needs = string_list(branch.get("required"));
+            if key == "allOf" {
+                required.extend(needs);
+            } else {
+                shared = Some(match shared {
+                    None => needs,
+                    Some(so_far) => so_far
+                        .into_iter()
+                        .filter(|name| needs.contains(name))
+                        .collect(),
+                });
+            }
+        }
+        required.extend(shared.unwrap_or_default());
+    }
+    let mut seen = std::collections::HashSet::new();
+    required.retain(|name| properties.contains_key(name) && seen.insert(name.clone()));
+    flat.insert("type".into(), json!("object"));
+    flat.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        flat.insert("required".into(), json!(required));
+    }
+    Some(Value::Object(flat))
+}
+
+/// 组合里的一个分支：展开 `$ref`，分支自己又是组合的先展平。不是对象表的分支
+/// （比如 `{"type": "null"}`）没有字段可并，丢掉。
+fn object_branch(branch: &Value, root: &Value, depth: usize) -> Option<Value> {
+    if depth == 0 {
+        return None;
+    }
+    let branch = match branch.get("$ref").and_then(Value::as_str) {
+        Some(reference) => root.pointer(reference.strip_prefix('#')?)?,
+        None => branch,
+    };
+    let branch = flattened_schema(branch, root, depth - 1).unwrap_or_else(|| branch.clone());
+    let fields = branch.as_object()?;
+    let is_object = fields.contains_key("properties")
+        || fields.get("type").and_then(Value::as_str) == Some("object");
+    is_object.then_some(branch)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 非流式响应要整体读进来才能转换。流式的不经过这里。
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -207,7 +427,7 @@ async fn dispatch(State(state): State<SharedState>, request: Request<Body>) -> R
     }
 }
 
-/// 这个模型要不要在本地转协议。
+/// 这个模型在本地转不转协议、转成哪一种。
 ///
 /// 信号来自凭据里**逐模型**的 `codex_transport`，接入时探测的结果落在那儿。
 /// **默认是「不转」** —— 桥先表现得和今天的直连一模一样，转换按模型逐个打开。
@@ -215,7 +435,7 @@ async fn dispatch(State(state): State<SharedState>, request: Request<Body>) -> R
 ///
 /// 原生说 Responses 的模型走这条分支原样透传，**一个字节都不碰**：它们带的是
 /// 真的 `encrypted_content`，转成 Chat 再转回来等于拿我们伪造的令牌换掉真货。
-pub fn needs_chat_conversion(credential: &ToolCredential, model: &str) -> bool {
+pub fn transport_for(credential: &ToolCredential, model: &str) -> CodexTransport {
     let transport = credential
         .models
         .iter()
@@ -225,7 +445,7 @@ pub fn needs_chat_conversion(credential: &ToolCredential, model: &str) -> bool {
     // 拿枚举问，不写字面量：这个字符串是接入流程写进凭据的
     // （`CodexTransport::credential_value`），两边各写一份迟早对不上，
     // 而对不上的症状是「探测明明判了走桥，桥却一直直连」—— 静默的。
-    transport == Some(crate::tool_credentials::CodexTransport::ChatBridge.credential_value())
+    CodexTransport::from_credential_value(transport)
 }
 
 /// 这座桥的门禁：本地令牌，**或**我们写进 Codex 配置的那把受限中转 key。
@@ -285,10 +505,12 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         Err(outside) => return error_owned(StatusCode::BAD_REQUEST, outside.message()),
     };
 
-    let conversion = needs_chat_conversion(&credential, &model);
+    let transport = transport_for(&credential, &model);
     // 最常见的一条路：原样透传、站点也不要会话标记。整段请求体用不着建树，
     // 长会话动辄几 MB，省下的是每次请求都要付的那次完整解析。
-    if !conversion && crate::provider_presets::session_header(&credential.origin).is_none() {
+    if transport == CodexTransport::DirectResponses
+        && crate::provider_presets::session_header(&credential.origin).is_none()
+    {
         return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
     }
     let body = match parsed {
@@ -299,11 +521,31 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         },
     };
 
-    // 厂商要会话标记而 Codex 这次没带：补上，后面两条路都用得着。
+    // 厂商要会话标记而 Codex 这次没带：补上，后面几条路都用得着。
     add_session_mark(&mut app_headers, &credential.origin, &body);
 
-    if !conversion {
-        return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
+    match transport {
+        CodexTransport::DirectResponses => {
+            return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
+        }
+        CodexTransport::MessagesBridge => {
+            return match responses_to_messages(body, &model) {
+                Ok(converted) => {
+                    forward_as_messages(state, &credential, &app_headers, converted).await
+                }
+                // 本机转不了的请求不在这里报错：什么都还没发出去，退回站点自己转的
+                // 那条路，用户看到的最多是这一轮和以前一样慢。
+                Err(declined) => {
+                    log::warn!(
+                        "codex_bridge stage=messages_conversion_declined reason={} \
+                         fallback=direct_responses",
+                        declined_reason(&declined)
+                    );
+                    forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await
+                }
+            };
+        }
+        CodexTransport::ChatBridge => {}
     }
 
     let converted = match responses_to_chat(body, &model) {
@@ -350,6 +592,148 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
         Err(failure) => failure.into_response(),
     }
+}
+
+/// 本机转换被拒的原因，写进日志用。
+///
+/// 只给类别，不给上游错误里的那句话：那句话里可能拼着请求里的工具名，而这座桥的
+/// 日志不记请求里的任何字节。
+fn declined_reason(error: &ProxyError) -> &'static str {
+    match error {
+        ProxyError::InvalidRequest(_) => "invalid_request",
+        ProxyError::TransformError(_) => "transform_error",
+        _ => "other",
+    }
+}
+
+/// 探测和真实请求用同一个版本号（`tool_activation` 探 `/v1/messages` 时发的也是它）。
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// 转好的请求发到站点的 `/v1/messages`，回来的再转回 Responses。
+///
+/// 认证方式和接入时探测用的一致：默认 `x-api-key`，只认 Bearer 的厂商发 Bearer。
+/// 换一种方式发，探测的结论就不算数了。
+async fn forward_as_messages(
+    state: &BridgeState,
+    credential: &ToolCredential,
+    app_headers: &AppHeaders,
+    converted: ConvertedMessages,
+) -> Response {
+    let url = format!(
+        "{}/v1/messages",
+        crate::provider_presets::anthropic_base(&credential.origin)
+            .unwrap_or_else(|| credential.origin.clone())
+    );
+    let key = if crate::provider_presets::anthropic_bearer(&credential.origin) {
+        KeyHeader::Bearer
+    } else {
+        KeyHeader::ApiKey
+    };
+    let upstream = post_upstream(state, credential, &url, app_headers, key)
+        .header("anthropic-version", ANTHROPIC_VERSION)
+        .json(&converted.messages)
+        .send_with_fallback()
+        .await;
+    let Ok(upstream) = upstream else {
+        return error(StatusCode::BAD_GATEWAY, "upstream request failed");
+    };
+    if !upstream.status().is_success() {
+        return refusal_in_responses_shape(upstream).await;
+    }
+    verified(state);
+
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    // 站点标了 SSE，或者客户端要流而站点没明说是 JSON：边收边转，不缓冲。
+    // 明说是 JSON 的整段读进来，下面再按客户端要的形状给。
+    if content_type.contains("text/event-stream")
+        || (converted.stream && !content_type.contains("json"))
+    {
+        let chunks = upstream
+            .bytes_stream()
+            .map(|chunk| chunk.map_err(std::io::Error::other));
+        return event_stream(converted.response_stream_from_messages(chunks));
+    }
+
+    let Ok(bytes) = to_bytes_from(upstream).await else {
+        return error(StatusCode::BAD_GATEWAY, "upstream response too large");
+    };
+    let message = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(message) => message,
+        // 没标类型的 SSE：站点回的其实是一条流，聚回一条 message 再转。
+        Err(_) => match std::str::from_utf8(&bytes)
+            .ok()
+            .filter(|text| looks_like_sse(text))
+            .map(anthropic_sse_to_message_value)
+        {
+            Some(Ok(message)) => message,
+            _ => return error(StatusCode::BAD_GATEWAY, "upstream response was not JSON"),
+        },
+    };
+    if converted.stream {
+        let events = converted.response_events_from_message(&message);
+        return event_stream(futures::stream::iter(
+            events.into_iter().map(Ok::<Bytes, std::io::Error>),
+        ));
+    }
+    match converted.response_from_message(message) {
+        Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
+        Err(failure) => failure.into_response(),
+    }
+}
+
+fn event_stream(
+    events: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .body(Body::from_stream(events))
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
+}
+
+/// 一段没标 `text/event-stream` 的响应体，开头是不是 SSE 的字段行。
+fn looks_like_sse(body: &str) -> bool {
+    let body = body.trim_start_matches('\u{feff}').trim_start();
+    ["data:", "event:", "id:", "retry:", ":"]
+        .iter()
+        .any(|field| body.starts_with(field))
+}
+
+/// 站点在 Messages 这条路上的拒绝：状态码和它的原话照旧，形状换成 Codex 认的那种。
+///
+/// Chat 那条路可以原样转达，因为站点回的本来就是 OpenAI 的错误形状。这条路回的是
+/// Anthropic 的 `{"type":"error","error":{…}}`，Codex 的错误处理不认，原样给它
+/// 用户看到的就只剩一个状态码。
+async fn refusal_in_responses_shape(upstream: reqwest::Response) -> Response {
+    /// 不是 JSON 的错误体（网关的 HTML、纯文本）最多带这么多回去。
+    const MAX_PLAIN_REFUSAL_CHARS: usize = 1024;
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let Ok(bytes) = to_bytes_from(upstream).await else {
+        return error(status, "upstream error");
+    };
+    let refusal = if bytes.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        Some(serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
+            Value::String(
+                String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .take(MAX_PLAIN_REFUSAL_CHARS)
+                    .collect(),
+            )
+        }))
+    };
+    (
+        status,
+        axum::Json(chat_error_to_response_error(refusal.as_ref())),
+    )
+        .into_response()
 }
 
 /// 不需要转换的模型：请求体原样发给中转的 `/v1/responses`，响应原样回来。
@@ -448,7 +832,8 @@ mod tests {
         sync::{broadcast, RwLock},
     };
 
-    /// `chat` 那个模型走桥转换，`direct` 那个原样透传 —— 两条分支各有一个夹具。
+    /// 三条分支各有一个夹具：`kimi-k3` 转成 Chat，`claude-fable-5` 转成 Messages，
+    /// `gpt-5.6-sol` 原样透传；`glm-5.3` 没标过。
     fn state() -> BridgeState {
         let route = |model: &str, transport: Option<&str>| ToolModelRoute {
             model_id: model.into(),
@@ -472,6 +857,7 @@ mod tests {
                     route("kimi-k3", Some("chat_bridge")),
                     route("gpt-5.6-sol", Some("direct_responses")),
                     route("glm-5.3", None),
+                    route("claude-fable-5", Some("messages_bridge")),
                 ],
             },
             local_token,
@@ -493,6 +879,141 @@ mod tests {
             }
         }
         responses_to_chat(body, model).expect("转换应当成功").chat
+    }
+
+    /// 用户接的 MCP 工具，参数表最外层是联合类型。Anthropic 对这种表回 400，
+    /// 一个工具不合规整轮对话都发不出去（线上见过：`tools.18.custom.input_schema:
+    /// input_schema does not support oneOf, allOf, or anyOf at the top level`）。
+    #[test]
+    fn tool_schemas_with_a_top_level_union_are_flattened_for_anthropic() {
+        let converted = responses_to_messages(
+            json!({
+                "model": "claude-opus-5-5",
+                "stream": true,
+                "input": [{"role": "user", "content": "hi"}],
+                "tools": [
+                    {"type": "function", "name": "plain", "parameters": {
+                        "type": "object",
+                        "properties": {"cmd": {"type": "string"}},
+                        "required": ["cmd"]
+                    }},
+                    {"type": "function", "name": "union", "description": "d", "parameters": {
+                        "anyOf": [
+                            {"type": "object",
+                             "properties": {"path": {"type": "string"}, "mode": {"type": "string"}},
+                             "required": ["path", "mode"]},
+                            {"type": "object",
+                             "properties": {"path": {"type": "string"}, "url": {"type": "string"}},
+                             "required": ["path", "url"]}
+                        ]
+                    }}
+                ]
+            }),
+            "claude-opus-5-5",
+        )
+        .expect("the request converts");
+        let tools = converted.messages["tools"].as_array().expect("tools");
+        for tool in tools {
+            let schema = &tool["input_schema"];
+            assert_eq!(schema["type"], "object", "{tool}");
+            for key in TOP_LEVEL_COMBINATORS {
+                assert!(schema.get(key).is_none(), "{key} left in {tool}");
+            }
+        }
+        // 没毛病的工具一个字都不动。
+        assert_eq!(
+            tools[0]["input_schema"],
+            json!({"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]})
+        );
+        // 联合的：字段并在一起，只有每个分支都要的才必填。
+        let union = &tools[1]["input_schema"];
+        let mut fields: Vec<_> = union["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        fields.sort();
+        assert_eq!(fields, ["mode", "path", "url"]);
+        assert_eq!(union["required"], json!(["path"]));
+        assert_eq!(tools[1]["description"], "d");
+    }
+
+    #[test]
+    fn all_of_branches_must_all_hold_so_their_required_fields_add_up() {
+        let schema = json!({
+            "description": "kept",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+            "allOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+                {"properties": {"b": {"type": "boolean"}, "id": {"type": "string"}}, "required": ["b"]}
+            ]
+        });
+        let flat = flattened_schema(&schema, &schema, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        assert_eq!(
+            flat,
+            json!({
+                "description": "kept",
+                "type": "object",
+                // 最外层自己写的 `id` 优先，分支里同名的不覆盖它。
+                "properties": {
+                    "id": {"type": "integer"},
+                    "a": {"type": "string"},
+                    "b": {"type": "boolean"}
+                },
+                "required": ["id", "a", "b"]
+            })
+        );
+    }
+
+    /// Pydantic 生成的联合：分支是指向 `$defs` 的引用，还带一个 `null` 分支。
+    #[test]
+    fn referenced_and_nested_branches_are_resolved_and_non_object_branches_dropped() {
+        let schema = json!({
+            "$defs": {
+                "ByName": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+                "ById": {"oneOf": [
+                    {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
+                    {"type": "object", "properties": {"uuid": {"type": "string"}}, "required": ["uuid"]}
+                ]}
+            },
+            "oneOf": [
+                {"$ref": "#/$defs/ByName"},
+                {"$ref": "#/$defs/ById"},
+                {"type": "null"}
+            ]
+        });
+        let flat = flattened_schema(&schema, &schema, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        let mut fields: Vec<_> = flat["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        fields.sort();
+        assert_eq!(fields, ["id", "name", "uuid"]);
+        // 没有哪个字段是每个分支都要的。
+        assert!(flat.get("required").is_none());
+        assert!(flat.get("oneOf").is_none());
+        // 字段里引用得到的定义还留着。
+        assert!(flat.get("$defs").is_some());
+    }
+
+    #[test]
+    fn schemas_without_a_top_level_combinator_are_left_alone_and_cycles_end() {
+        // 嵌在字段里的组合 Anthropic 收，不动。
+        let nested = json!({"type": "object", "properties": {
+            "value": {"anyOf": [{"type": "string"}, {"type": "number"}]}
+        }});
+        assert!(flattened_schema(&nested, &nested, SCHEMA_FLATTEN_DEPTH).is_none());
+        // 自己引用自己的表：不会转个没完，展平成一张空表。
+        let looped = json!({"$defs": {"Loop": {"anyOf": [{"$ref": "#/$defs/Loop"}]}},
+                            "anyOf": [{"$ref": "#/$defs/Loop"}]});
+        let flat = flattened_schema(&looped, &looped, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        assert_eq!(flat["type"], "object");
+        assert_eq!(flat["properties"], json!({}));
+        assert!(flat.get("anyOf").is_none());
     }
 
     /// 从被删掉的本地补丁里搬回来的回归测试
@@ -661,13 +1182,19 @@ mod tests {
     /// 本身就可能弄坏现在能用的模型。
     #[test]
     fn conversion_is_opt_in_per_model() {
-        let state = state();
-        assert!(needs_chat_conversion(&state.credential, "kimi-k3"));
-        assert!(!needs_chat_conversion(&state.credential, "gpt-5.6-sol"));
+        use CodexTransport::{ChatBridge, DirectResponses, MessagesBridge};
+        let mut state = state();
+        let transport = |state: &BridgeState, model| transport_for(&state.credential, model);
+        assert_eq!(transport(&state, "kimi-k3"), ChatBridge);
+        assert_eq!(transport(&state, "claude-fable-5"), MessagesBridge);
+        assert_eq!(transport(&state, "gpt-5.6-sol"), DirectResponses);
         // 没标过的模型：不转。
-        assert!(!needs_chat_conversion(&state.credential, "glm-5.3"));
+        assert_eq!(transport(&state, "glm-5.3"), DirectResponses);
         // 账号里有、目录和路由表里都还没有的模型：也不转。
-        assert!(!needs_chat_conversion(&state.credential, "brand-new-model"));
+        assert_eq!(transport(&state, "brand-new-model"), DirectResponses);
+        // 凭据里是这一版不认识的值（比如被更新的版本写过）：不转，不猜。
+        state.credential.models[0].codex_transport = Some("some_future_bridge".into());
+        assert_eq!(transport(&state, "kimi-k3"), DirectResponses);
     }
 
     /// 日志里绝不能出现请求里的字节。返回类型已经保证了这一点，这条测试守的是
@@ -781,7 +1308,8 @@ mod tests {
             .route(
                 "/v1/responses",
                 axum::routing::post(record("/v1/responses")),
-            );
+            )
+            .route("/v1/messages", axum::routing::post(record("/v1/messages")));
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (origin, received)
     }
@@ -1268,5 +1796,380 @@ mod tests {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         assert_eq!(std::str::from_utf8(&body).unwrap(), REFUSAL);
+    }
+
+    /// 站点 `/v1/messages` 的桩：记下收到的请求头和请求体。
+    ///
+    /// 头也要记：这条路换了认证方式（`x-api-key`），而且本机桥的令牌绝不能跟着
+    /// 请求出门 —— 只记请求体的桩看不出这两件事。
+    async fn stub_messages(
+        content_type: &'static str,
+        reply: &'static str,
+    ) -> (
+        String,
+        tokio::sync::mpsc::UnboundedReceiver<(HeaderMap, Bytes)>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, received) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/v1/messages",
+            axum::routing::post(move |headers: HeaderMap, body: Bytes| {
+                let sent = sent.clone();
+                async move {
+                    sent.send((headers, body)).unwrap();
+                    ([(header::CONTENT_TYPE, content_type)], reply)
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (origin, received)
+    }
+
+    fn data_events(body: &[u8]) -> Vec<Value> {
+        std::str::from_utf8(body)
+            .unwrap()
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .filter_map(|data| serde_json::from_str(data).ok())
+            .collect()
+    }
+
+    /// 标了 `messages_bridge` 的模型：请求去站点的 `/v1/messages`，带着这个模型
+    /// 自己的 key 和缓存断点；回来的 Anthropic message 被转回 Responses 形状。
+    #[tokio::test]
+    async fn a_messages_bridge_model_is_converted_in_both_directions() {
+        let (origin, mut received) = stub_messages(
+            "application/json",
+            r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-fable-5","content":[{"type":"text","text":"你好"}],"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":2}}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let mut events = state.events.subscribe();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared.clone()),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({
+                    "model": "claude-fable-5",
+                    "instructions": "You are Codex.",
+                    "input": "你好",
+                    "reasoning": {"effort": "high"},
+                    "tools": [{
+                        "type": "function",
+                        "name": "shell",
+                        "description": "Run a command.",
+                        "parameters": {"type": "object"}
+                    }]
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (headers, sent) = received.recv().await.unwrap();
+        // 探测时用的就是这一套：`x-api-key` 加版本号。
+        assert_eq!(headers["x-api-key"], "sk-synthetic-a");
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
+        // 本机桥的令牌是进门用的，不能跟着出门。
+        assert!(headers.get(header::AUTHORIZATION).is_none());
+
+        let sent: Value = serde_json::from_slice(&sent).unwrap();
+        // 发出去的是 Anthropic 形状，模型是真实 id。
+        assert_eq!(sent["model"], "claude-fable-5");
+        assert!(sent.get("messages").is_some(), "{sent}");
+        assert!(sent.get("input").is_none(), "{sent}");
+        // Anthropic 没有 max_tokens 直接 400，而 Codex 从来不发上限。
+        assert!(sent["max_tokens"].as_u64().is_some_and(|n| n > 0), "{sent}");
+        // 缓存断点：工具定义、系统提示、最新一条消息各一个。少了它们每一轮都按
+        // 全价重算，这条路就比站点自己转还慢。
+        assert_eq!(sent["tools"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(sent["system"][0]["text"], "You are Codex.");
+        assert_eq!(sent["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            sent["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        // 回来的是 Responses 形状 —— Codex 只认这个。
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["object"], "response");
+        assert_eq!(value["output"][0]["type"], "message");
+        assert_eq!(value["output"][0]["content"][0]["text"], "你好");
+
+        assert!(matches!(events.try_recv(), Ok(VerificationEvent)));
+    }
+
+    /// Claude 真实会话里的 Messages SSE：先吐正文，再调一个带命名空间的工具。
+    const MESSAGES_SSE: &str = concat!(
+        "event: message_start\n",
+        r#"data: {"type":"message_start","message":{"id":"msg_gmail","type":"message","role":"assistant","model":"claude-fable-5","content":[],"usage":{"input_tokens":10,"output_tokens":0}}}"#,
+        "\n\n",
+        "event: content_block_start\n",
+        r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+        "\n\n",
+        "event: content_block_delta\n",
+        r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"查一下"}}"#,
+        "\n\n",
+        "event: content_block_stop\n",
+        r#"data: {"type":"content_block_stop","index":0}"#,
+        "\n\n",
+        "event: content_block_start\n",
+        r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_gmail","name":"mcp__codex_apps__gmail___search_emails","input":{}}}"#,
+        "\n\n",
+        "event: content_block_delta\n",
+        r#"data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"in:inbox\"}"}}"#,
+        "\n\n",
+        "event: content_block_stop\n",
+        r#"data: {"type":"content_block_stop","index":1}"#,
+        "\n\n",
+        "event: message_delta\n",
+        r#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}"#,
+        "\n\n",
+        "event: message_stop\n",
+        r#"data: {"type":"message_stop"}"#,
+        "\n\n",
+    );
+
+    fn streaming_claude_request() -> Value {
+        json!({
+            "model": "claude-fable-5",
+            "stream": true,
+            "input": "查一下收件箱",
+            "tools": [{
+                "type": "namespace",
+                "name": "mcp__codex_apps__gmail",
+                "tools": [{
+                    "type": "function",
+                    "name": "_search_emails",
+                    "description": "Search Gmail.",
+                    "parameters": {"type": "object"}
+                }]
+            }]
+        })
+    }
+
+    /// Messages 的流式整条路过 `dispatch`，守的是和 Chat 那条同样的四件事：
+    /// 选了流式分支、`stream` 转发给了站点、回给 Codex 的是 `text/event-stream`、
+    /// 工具上下文到了流式那条消费路径。
+    #[tokio::test]
+    async fn a_streamed_messages_response_becomes_responses_events_through_dispatch() {
+        let (origin, mut received) = stub_messages("text/event-stream", MESSAGES_SSE).await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared.clone()),
+            signed("/codex/v1/responses", &token, streaming_claude_request()),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/event-stream"),
+        );
+
+        let (_, sent) = received.recv().await.unwrap();
+        let sent: Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(sent["stream"], true, "{sent}");
+        // 命名空间在 Anthropic 那边放不下，发出去的是拍平的名字。
+        assert_eq!(
+            sent["tools"][0]["name"],
+            "mcp__codex_apps__gmail___search_emails"
+        );
+
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let events = data_events(&body);
+        let kinds: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event["type"].as_str())
+            .collect();
+        for expected in [
+            "response.created",
+            "response.output_text.delta",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "response.output_item.done",
+            "response.completed",
+        ] {
+            assert!(kinds.contains(&expected), "缺 {expected}：{kinds:?}");
+        }
+
+        // 工具名在流里也要拆回 namespace + name。拍平的名字发回去 Codex 不认。
+        let call = events
+            .iter()
+            .filter_map(|event| event.get("item"))
+            .find(|item| item["type"] == "function_call")
+            .unwrap_or_else(|| panic!("流里没有 function_call：{kinds:?}"));
+        assert_eq!(call["call_id"], "toolu_gmail");
+        assert_eq!(call["namespace"], "mcp__codex_apps__gmail");
+        assert_eq!(call["name"], "_search_emails");
+    }
+
+    /// 有的网关不理会 `stream: true`，回一整条 JSON。Codex 等的是事件流：
+    /// 原样把 JSON 给它，它会一直挂到超时。
+    #[tokio::test]
+    async fn a_whole_message_answering_a_streaming_request_still_arrives_as_events() {
+        let (origin, _received) = stub_messages(
+            "application/json",
+            r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-fable-5","content":[{"type":"text","text":"好的"}],"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":2}}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared.clone()),
+            signed("/codex/v1/responses", &token, streaming_claude_request()),
+        )
+        .await;
+
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/event-stream"),
+        );
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let events = data_events(&body);
+        let deltas: String = events
+            .iter()
+            .filter(|event| event["type"] == "response.output_text.delta")
+            .filter_map(|event| event["delta"].as_str())
+            .collect();
+        assert_eq!(deltas, "好的");
+        assert!(events
+            .iter()
+            .any(|event| event["type"] == "response.completed"));
+    }
+
+    /// 本机转不了的请求退回原样透传，**不在本机报错**。
+    ///
+    /// 这一条是真实会发生的：Fable 不能关思考，而它上一步调工具时没带思考块
+    /// （自适应思考会跳过），上游的转换器就拒绝把这段历史发给 Anthropic。
+    /// 什么都还没发出去，所以退回这条路出现之前的行为 —— 站点自己转 ——
+    /// 用户最多是这一轮和以前一样慢，而不是会话就此断掉。
+    #[tokio::test]
+    async fn a_request_the_converter_declines_goes_to_the_relay_untouched() {
+        let (origin, mut received) = stub_upstream(
+            "application/json",
+            r#"{"object":"response","output":[],"status":"completed"}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        // 手写原文，理由和「逐字节」那条一样：退回去的必须是 Codex 发来的字节。
+        let sent_body = concat!(
+            "{\"model\":\"claude-fable-5\",  \"input\":[",
+            "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"ls\"}]},",
+            "{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"shell\",\"arguments\":\"{}\"},",
+            "{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"a.txt\"}],",
+            "\"tools\":[{\"type\":\"function\",\"name\":\"shell\",\"parameters\":{\"type\":\"object\"}}]}"
+        );
+        // 前提：这段历史上游确实不肯转。上游哪天放行了，这条测试要换一个例子，
+        // 而不是悄悄变成「什么都没测」。
+        assert!(
+            responses_to_messages(serde_json::from_str(sent_body).unwrap(), "claude-fable-5")
+                .is_err()
+        );
+
+        let response = dispatch(
+            State(shared.clone()),
+            Request::builder()
+                .method("POST")
+                .uri("/codex/v1/responses")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(sent_body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (path, arrived) = received.recv().await.unwrap();
+        assert_eq!(path, "/v1/responses");
+        assert_eq!(std::str::from_utf8(&arrived).unwrap(), sent_body);
+    }
+
+    /// 站点在 Messages 这条路上拒绝时：状态码和它的原话照旧，形状换成 Codex 认的。
+    ///
+    /// Anthropic 的错误形状是 `{"type":"error","error":{…}}`。原样给 Codex，
+    /// 它读不出里面那句话，用户看到的只剩一个 400。
+    #[tokio::test]
+    async fn a_refusal_on_the_messages_path_keeps_its_words_in_a_shape_codex_reads() {
+        let (origin, _received) = stub_upstream_with_status(
+            StatusCode::BAD_REQUEST,
+            "application/json",
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared.clone()),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "claude-fable-5", "input": "probe"}),
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            value["error"]["message"],
+            "prompt is too long: 250000 tokens > 200000 maximum"
+        );
+        assert_eq!(value["error"]["type"], "invalid_request_error");
+        // 顶层不再是 Anthropic 的信封。
+        assert!(value.get("type").is_none(), "{value}");
+    }
+
+    /// 不是 JSON 的拒绝（网关的 HTML、纯文本）也要让用户看到是什么，但有上限；
+    /// 空的错误体给一句固定的话，而不是一个空消息。
+    #[tokio::test]
+    async fn a_refusal_that_is_not_json_is_still_readable() {
+        for (reply, expected) in [
+            ("Unauthorized", "Unauthorized"),
+            ("", "Upstream returned an empty error response"),
+        ] {
+            let (origin, _received) =
+                stub_upstream_with_status(StatusCode::UNAUTHORIZED, "text/plain", reply).await;
+            let state = pointed_at(&origin);
+            let token = state.local_token.clone();
+            let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+            let response = dispatch(
+                State(shared.clone()),
+                signed(
+                    "/codex/v1/responses",
+                    &token,
+                    json!({"model": "claude-fable-5", "input": "probe"}),
+                ),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let value: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(value["error"]["message"], expected, "{reply:?}");
+        }
     }
 }

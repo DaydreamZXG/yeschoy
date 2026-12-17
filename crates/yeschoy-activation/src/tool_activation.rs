@@ -1094,6 +1094,132 @@ mod tests {
         assert_eq!(chat_hits.load(Ordering::SeqCst), 0);
     }
 
+    /// 探测用的站点桩：三个端点各回一个状态码，记下每个端点被问了几次，
+    /// 以及 `/v1/messages` 那一探带的请求头。
+    struct ProbedStation {
+        origin: String,
+        hits: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        messages_headers: Arc<std::sync::Mutex<Option<axum::http::HeaderMap>>>,
+    }
+
+    impl ProbedStation {
+        async fn answering(messages: u16, responses: u16, chat: u16) -> Self {
+            let hits = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let messages_headers = Arc::new(std::sync::Mutex::new(None));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let status = |code: u16| axum::http::StatusCode::from_u16(code).unwrap();
+            let counted = |path: &'static str, code: u16| {
+                let hits = hits.clone();
+                axum::routing::post(move || {
+                    hits.lock().unwrap().push(path);
+                    async move { status(code) }
+                })
+            };
+            let (seen, headers) = (hits.clone(), messages_headers.clone());
+            let router = axum::Router::new()
+                .route(
+                    "/v1/messages",
+                    axum::routing::post(move |sent: axum::http::HeaderMap| {
+                        seen.lock().unwrap().push("/v1/messages");
+                        *headers.lock().unwrap() = Some(sent);
+                        async move { status(messages) }
+                    }),
+                )
+                .route("/v1/responses", counted("/v1/responses", responses))
+                .route(
+                    "/v1/chat/completions",
+                    counted("/v1/chat/completions", chat),
+                );
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            Self {
+                origin,
+                hits,
+                messages_headers,
+            }
+        }
+
+        async fn probe(&self, model: &str) -> tool_credentials::CodexTransport {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            probe_codex_transport(&client, &self.origin, "sk-x", model).await
+        }
+
+        fn asked(&self) -> Vec<&'static str> {
+            self.hits.lock().unwrap().clone()
+        }
+    }
+
+    /// Claude 系型号，站点收 Anthropic 格式：本机转成 Messages，不再问 Responses。
+    ///
+    /// 这条守的正是那个真实场景：站点的 `/v1/responses` 对 Claude 也回 200
+    /// （它替 Codex 转了一道），照老规矩就永远停在直连上。
+    #[tokio::test]
+    async fn a_claude_model_the_station_takes_in_anthropic_format_is_converted_locally() {
+        use tool_credentials::CodexTransport::MessagesBridge;
+        let station = ProbedStation::answering(200, 200, 200).await;
+
+        assert_eq!(station.probe("claude-fable-5").await, MessagesBridge);
+        // 受理了就够了：一个型号只花一次探测请求。
+        assert_eq!(station.asked(), ["/v1/messages"]);
+
+        // 探测和桥发真实请求用的是同一套头，换一套探出来的结论不算数。
+        let headers = station.messages_headers.lock().unwrap().clone().unwrap();
+        assert_eq!(headers["x-api-key"], "sk-x");
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
+        assert!(headers.get("authorization").is_none());
+    }
+
+    /// 别家的型号不问 `/v1/messages`：站点对它们也可能回 200（它什么都肯转），
+    /// 但那不是它们上游说的格式，转过去只是多绕一圈。
+    #[tokio::test]
+    async fn only_claude_models_are_asked_about_the_anthropic_format() {
+        use tool_credentials::CodexTransport::DirectResponses;
+        let station = ProbedStation::answering(200, 200, 200).await;
+
+        for model in ["gpt-5.6-sol", "kimi-k3", "deepseek-v4-pro"] {
+            assert_eq!(station.probe(model).await, DirectResponses, "{model}");
+        }
+        assert_eq!(station.asked(), ["/v1/responses"; 3]);
+    }
+
+    /// 站点不收 Anthropic 格式的 Claude 型号：和这条规矩出现之前一模一样。
+    ///
+    /// 被拒就接着问 Responses；Responses 也被拒而 Chat 可用，照旧上 Chat 桥。
+    #[tokio::test]
+    async fn a_claude_model_refused_in_anthropic_format_is_probed_as_before() {
+        use tool_credentials::CodexTransport::{ChatBridge, DirectResponses};
+
+        let responses_only = ProbedStation::answering(404, 200, 200).await;
+        assert_eq!(
+            responses_only.probe("claude-fable-5").await,
+            DirectResponses
+        );
+        assert_eq!(responses_only.asked(), ["/v1/messages", "/v1/responses"]);
+
+        let chat_only = ProbedStation::answering(404, 404, 200).await;
+        assert_eq!(chat_only.probe("claude-fable-5").await, ChatBridge);
+        assert_eq!(
+            chat_only.asked(),
+            ["/v1/messages", "/v1/responses", "/v1/chat/completions"]
+        );
+    }
+
+    /// `/v1/messages` 被限流不是受理：不能因此改路，照旧去问 Responses。
+    #[tokio::test]
+    async fn a_rate_limited_messages_probe_never_moves_a_model_onto_the_messages_bridge() {
+        let station = ProbedStation::answering(429, 200, 200).await;
+        assert_eq!(
+            station.probe("claude-fable-5").await,
+            tool_credentials::CodexTransport::DirectResponses
+        );
+        // 问不出结论会重问，但最后一定落到 Responses 那一探上。
+        assert_eq!(station.asked().last(), Some(&"/v1/responses"));
+    }
+
     /// 到点还没问出来的不等：先回来的照写，没回来的留着原样。
     #[tokio::test]
     async fn a_batch_of_probes_stops_at_its_budget_and_keeps_what_answered() {
@@ -1416,15 +1542,15 @@ mod tests {
     }
 
     /// 探测结论要一路走到桥：`transports` → 凭据的逐模型 `codex_transport`
-    /// → `needs_chat_conversion`。
+    /// → `transport_for`。
     ///
     /// 这条缝没人钉过。中间任何一环改了字符串或字段，症状都是
     /// **「探测明明判了走桥，桥却一直直连」** —— 没有报错、没有日志异常，
     /// 只是那几个模型继续用不了，和没做探测时一模一样。
     #[test]
     fn a_probe_verdict_reaches_the_bridge() {
-        use tool_credentials::CodexTransport::{ChatBridge, DirectResponses};
-        use yeschoy_bridges::codex_responses_bridge::needs_chat_conversion;
+        use tool_credentials::CodexTransport::{ChatBridge, DirectResponses, MessagesBridge};
+        use yeschoy_bridges::codex_responses_bridge::transport_for;
 
         let request: ToolActivationRequest = serde_json::from_value(json!({
             "requestId": "fixture",
@@ -1436,6 +1562,7 @@ mod tests {
             "models": [
                 {"modelId": "gemini-3.8-flash", "billingGroup": "cheap"},
                 {"modelId": "gpt-5.6-sol", "billingGroup": "cheap"},
+                {"modelId": "claude-fable-5", "billingGroup": "cheap"},
             ],
         }))
         .unwrap();
@@ -1455,6 +1582,7 @@ mod tests {
             &[
                 Some(ModelTransport::Codex(ChatBridge)),
                 Some(ModelTransport::Codex(DirectResponses)),
+                Some(ModelTransport::Codex(MessagesBridge)),
             ],
             &leases,
             None,
@@ -1462,10 +1590,12 @@ mod tests {
         .unwrap();
 
         // 被判成桥的那个，桥要认得。
-        assert!(needs_chat_conversion(&credential, "gemini-3.8-flash"));
+        assert_eq!(transport_for(&credential, "gemini-3.8-flash"), ChatBridge);
         // 原生说 Responses 的那个，必须原样直连 —— 它带的是真的
         // `encrypted_content`，转一圈就是主动降级。
-        assert!(!needs_chat_conversion(&credential, "gpt-5.6-sol"));
+        assert_eq!(transport_for(&credential, "gpt-5.6-sol"), DirectResponses);
+        // 判成在本机转 Messages 的那个，桥也要认得，而且不能和 Chat 桥混了。
+        assert_eq!(transport_for(&credential, "claude-fable-5"), MessagesBridge);
     }
 
     use crate::tool_credentials::CodexTransport::{ChatBridge, DirectResponses};

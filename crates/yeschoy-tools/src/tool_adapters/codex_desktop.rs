@@ -281,7 +281,8 @@ fn ensure_desktop_conversation_detail_mode(
 
 fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, AdapterFailure> {
     let template = match transport {
-        CodexTransport::DirectResponses => {
+        // 过 Messages 桥的型号在 Codex 眼里和直连的一样：它说的都是 Responses。
+        CodexTransport::DirectResponses | CodexTransport::MessagesBridge => {
             include_str!("../resources/codex_native_responses_template.json")
         }
         CodexTransport::ChatBridge => include_str!("../resources/gpt5_5_template.json"),
@@ -1032,7 +1033,9 @@ impl super::LocalRuntime for Runtime {
     }
 
     fn needed_for(&self, credential: &crate::tool_credentials::ToolCredential) -> bool {
-        credential.has_model_set() || credential.codex_transport.as_deref() == Some("chat_bridge")
+        credential.has_model_set()
+            || CodexTransport::from_credential_value(credential.codex_transport.as_deref())
+                != CodexTransport::DirectResponses
     }
 
     fn start<'a>(
@@ -1131,11 +1134,8 @@ impl super::ToolAdapter for Adapter {
         home: &Path,
         credential: &crate::tool_credentials::ToolCredential,
     ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
-        let transport = if credential.codex_transport.as_deref() == Some("chat_bridge") {
-            CodexTransport::ChatBridge
-        } else {
-            CodexTransport::DirectResponses
-        };
+        let transport =
+            CodexTransport::from_credential_value(credential.codex_transport.as_deref());
         prepare(home, &credential.origin, &credential.model_id, transport)
             .map(|prepared| Box::new(prepared) as Box<dyn super::PreparedChange>)
     }

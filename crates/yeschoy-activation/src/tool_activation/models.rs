@@ -403,12 +403,38 @@ pub(super) async fn apply_codex_probes_with(
 ///
 /// Chat 那一探**只在 Responses 被明确拒绝时才发**，所以能用的模型
 /// 只花一次请求。
+///
+/// **Claude 系型号先问 `/v1/messages`**，受理了就在本机把 Responses 转成
+/// Anthropic 格式（`MessagesBridge`），不再问 Responses。这一类不能照上面的规矩
+/// 「Responses 能用就直连」：站点的 `/v1/responses` 对 Claude 多半也回 200，
+/// 但那是站点替 Codex 转了一道。中转（yeschoy/new-api，2026-12 核对过它的
+/// `oai_responses/to_claude_messages_req.go`）转的时候不标缓存断点、把 reasoning
+/// 项直接丢掉，于是每一轮都按全价重算、思考也接不上 —— 用户看到的就是慢。
+/// 这里不存在「把原生说 Responses 的模型转一圈」的风险：Claude 的上游说的就是
+/// Messages，站点那份 Responses 本来就是转出来的。
+///
+/// 只有**明确受理**才改路；被拒、问不出结论都照旧往下问 Responses，
+/// 和这条规矩出现之前一模一样。
 pub(super) async fn probe_codex_transport(
     client: &reqwest::Client,
     origin: &str,
     key: &str,
     model: &str,
 ) -> tool_credentials::CodexTransport {
+    if pasted_key::is_claude_model(model) {
+        // 认证方式跟着应用走：Codex 的桥发 Messages 时用的也是这一种。
+        let messages =
+            pasted_key::probe_messages(client, origin, key, model, "codex_desktop").await;
+        if messages == ProbeOutcome::Accepted {
+            let transport = tool_credentials::CodexTransport::MessagesBridge;
+            log::info!(
+                "codex_probe model={model} messages={messages:?} transport={}",
+                transport.credential_value()
+            );
+            return transport;
+        }
+        log::info!("codex_probe model={model} messages={messages:?} next=responses");
+    }
     let (responses, responses_tries) =
         probe_until_conclusive(client, origin, key, model, true).await;
     let chat = if responses == ProbeOutcome::Rejected {

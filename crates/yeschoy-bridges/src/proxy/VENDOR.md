@@ -1,8 +1,8 @@
 # vendored 自 cc-switch
 
 来源：`github.com/farion1231/cc-switch`
-提交：`06082e189d65e6d6dbadc35dacdac1ce6c79d89a`（main，2026-09-15）
-取回日期：2026-09-20
+提交：`3580f33c0860df60035ef643aeb44f96ca0c805b`（tag `v4.0.57`，2026-12-17）
+取回日期：2026-12-17
 
 ## 规矩
 
@@ -18,7 +18,8 @@
 这个目录是一个独立的「协议转换」模块，项目里只有两个文件引用它，一个应用家族
 一个（`proxy::tests::only_the_bridges_reach_into_the_vendored_code` 守着）：
 
-- `codex_responses_bridge.rs`：Codex 的 Responses 格式 ↔ Chat 格式；
+- `codex_responses_bridge.rs`：Codex 的 Responses 格式 ↔ Chat 格式，以及
+  ↔ Anthropic Messages 格式（转出去的请求在这里注入缓存断点）；
 - `claude_bridge/chat.rs`：Claude 的 Anthropic 格式 ↔ Chat 格式。
 
 其余代码要做协议转换，调用这两个文件里我们自己写的入口。
@@ -28,34 +29,59 @@
 
 ## 怎么重新同步
 
+取一个**已经发布的 tag**，不取当天的 main：上游几乎每天都在修，刚合进去的提交
+还没经过它自己的一轮发布。
+
 ```bash
-SHA=<上游新的 commit>
-for f in error.rs json_canonical.rs sse.rs tool_media.rs \
-         providers/codex_chat_common.rs providers/codex_responses_sse.rs; do
-  curl -sSL "https://raw.githubusercontent.com/farion1231/cc-switch/$SHA/src-tauri/src/proxy/$f" \
-    -o crates/yeschoy-bridges/src/proxy/$f
+SHA=<上游某个 tag 对应的 commit>
+curl -sSL "https://codeload.github.com/farion1231/cc-switch/tar.gz/$SHA" | tar -xz -C /tmp
+cd crates/yeschoy-bridges/src/proxy
+for f in $(find . -name '*.rs' ! -name mod.rs | sed 's|^\./||'); do
+  cp "/tmp/cc-switch-$SHA/src-tauri/src/proxy/$f" "$f"
 done
-# 更新下面的 sha256 与上面的提交号，然后 cargo test --lib
+shasum -a 256 $(find . -name '*.rs' ! -name mod.rs | sed 's|^\./||' | sort)
+# 把上面的 sha256 更新进下面的表和 mod.rs 的 VENDORED，改掉本文件开头的提交号，
+# 再跑 cargo test -p yeschoy-bridges --lib
 ```
 
+三个 `mod.rs`（本目录、`providers/`、`usage/`）是我们自己写的子集版，不要拿上游的覆盖。
+
+同步后编译报缺模块，说明已 vendored 的文件开始引用上游别的文件（或上游把一个文件
+拆成了几个）：把缺的那个也取来，在 `mod.rs` 里登记、在下面的表里加一行。报的是
+`crate::provider::…` 里缺字段，就照上游的 `src/provider.rs` 把
+`crates/yeschoy-bridges/src/provider.rs` 里那个结构体补齐。
+
 同步后**必须跑全量测试**：上游这些文件自带单测，它们是行为对不对的判据。
+我们自己的两座桥也有测试，上游改了语义它们会红 —— 那是要看一眼的地方，不是噪音。
 
 ## 已 vendored 的文件
 
 | 文件 | sha256 |
 | --- | --- |
-| `error.rs` | `5c3a781b02321874dd2c59735c1a5121461ceeba0d6b988318f3747605d6ce88` |
-| `json_canonical.rs` | `23715ee65bd5a5bedb55c330247a3b1811f612083e0bd6deaa89bd41109c5772` |
-| `sse.rs` | `d74fa5e207fa4de5f47f076b1df9a78e96522e095a2cd8c087d6eebd82217634` |
-| `tool_media.rs` | `496ce69210d50a689baff3b88daeb45cd015bd35b8a4e24e97a324c4a0389706` |
-| `providers/codex_chat_common.rs` | `41412157670fedab83a01461a9fc43acfb9a89fbfd1f9ef786929fa3343da0c8` |
-| `providers/codex_responses_sse.rs` | `2e4f27b66b51c60244e7a95270bae1ef884433d04bab5684f98fc505302d1057` |
-| `providers/streaming.rs` | `f8aac207950e415da8f14c31a0bbc0834bce6819d8075dc5faa06d8296a041b2` |
-| `providers/transform.rs` | `0058cc7988cc075d1da516f31b674563d17e4930f1d12b453bbf633b71f39dc8` |
-| `usage/parser.rs` | `8fe0554e871b223e4c9142d8e1c7060c2ebc5c9b7fea1d0bac26425b8dcb4a8d` |
-| `providers/codex_chat_history.rs` | `535bf8654e96b25fa4d16756636ad43aa1186a7e414763b1de3006314b13c06f` |
-| `providers/streaming_codex_chat.rs` | `b32a4e41811db3df5f99e02de5569bcb1676fdd3ef857754deb53c3e456ddfb9` |
-| `providers/transform_codex_chat.rs` | `b6f26645059887fda09d4190546117f4908b06cfb630447aa065e67ebf9b5f16` |
+| `cache_injector.rs` | `27b50945ead1840ba8ff941bfb9f9be2dd77d1f18aaeb9de36de99fb2c3388e8` |
+| `error.rs` | `8d532978c78921146ff3b68e5e096f023fa964ed434dd8c354dec8acf759df49` |
+| `json_canonical.rs` | `c02077c1c330af29d41ee9b63e7d90424894f92d839e2d06a8bbdbb534b4b68b` |
+| `providers/codex_chat_common.rs` | `34938fcb769ee044f7d46ee16e44ed8088fae7acf8f9dd08d1ca4e7c29193c19` |
+| `providers/codex_chat_history.rs` | `4cd3ae069a8857c5073221f6d69d8e32b868677915d3771b226b12f744c6157a` |
+| `providers/codex_chat_tool_history.rs` | `31ea22a5ecb5a450a307609884f63dcaac322c0b48b2275bcc52f9797b38f31c` |
+| `providers/codex_compaction.rs` | `1a6102b612ee1fc871e0fcf4ed75d43794267e2b6c7fbe4441c917d30014add5` |
+| `providers/codex_responses_sse.rs` | `8010bb6320e13170c5a5ac1a6bbcfb5f81aa950db0ffdac8ac728d9407e1ecc0` |
+| `providers/inline_think.rs` | `6c9da28dea48980a0334016b801926842f031b3e3bc7e35ccd7dd61e71062617` |
+| `providers/reasoning_bridge.rs` | `8607e9bd5bd48f404eda3755711614293b7851b457bbca5360fd5e1c745cfb30` |
+| `providers/streaming.rs` | `b730878b336b4780bba05435d7bee61623a00c237de3fb8fc1b755d1a624d5f1` |
+| `providers/streaming_codex_anthropic.rs` | `d18396671a62e1e104b1ef87a2144d6624c72e1fd01f3ec71ea6e5f622f1bdd2` |
+| `providers/streaming_codex_chat.rs` | `b1c6e0a67e770fd63e8ea7749060fc011b436c6d0d140f41fd5a74cb70e6f60b` |
+| `providers/transform.rs` | `53cb7051c227421deceed7b3e1cf7b6ddf942954f9a8c1356203dcb67e473ca8` |
+| `providers/transform_codex_anthropic.rs` | `b8e53542bec107599da3b195c41de5de864c8184d00eef5ab20f502032f37ba6` |
+| `providers/transform_codex_chat.rs` | `296219082086b62a89ed1bb58779565fa7875d67a1f681e3954d11b26a410e31` |
+| `providers/transform_codex_chat/tests.rs` | `dffeeeedba6735c38d0c05f1596aff5f6ffa61200b0a62a6f8b93d793156ef44` |
+| `providers/transform_responses.rs` | `4ddde52122457cd3bb123056c37dc2deb72c3f495f2024b0fdb1d2b16437c33f` |
+| `providers/transform_responses/tests.rs` | `eb88daa89d9c10c99b35d92ed01cd4e81ed2001a320fba8462ed8464c1b6f3bc` |
+| `sse.rs` | `e811d69ffeff3efb9954a23d22932a4cc6972f39c6b294f077b8dd1ab59399a3` |
+| `thinking_optimizer.rs` | `8cd8af3a7d187be86d1b716ef4300ba684b781cd5c2d8ccee044f4be98bcd075` |
+| `tool_media.rs` | `e0c66c3c2cd9e4e8c1fc2a15ab6eeb81b79ff22fc07be7568d9e3fb4bf41432e` |
+| `types.rs` | `7676969e332b1a90bd4bca1cabf3043f78ef96e9ffa6e39a58714f2cb5130383` |
+| `usage/parser.rs` | `2e4494e2a5874af3908683eab3a1fdece6e25b8ca030559d3fc4a30c5bfa02b7` |
 
 ## 依赖
 
@@ -72,11 +98,18 @@ vendored 的文件带来了四个直接依赖。**四个的对应版本都已在
 **再 vendor 新文件时预期还会冒出依赖**。判断标准：先查
 `~/.cargo/registry/cache/` 有没有，有就只改 lock、不动网络。
 
+2026-12 同步到 `v4.0.52`、再到 `v4.0.57` 时文件从 12 个变成 24 个，没有带来新依赖，`Cargo.lock` 没动：
+新文件用到的 `base64`、`sha2`、`tokio`、`log` 本来就在。
+
 ## 刻意没取的上游文件
 
 - `proxy/usage/calculator.rs`、`proxy/usage/logger.rs` —— 成本计算与
   **把用量写进 cc-switch 自己的存储**。野菜的用量走服务端账单，不需要，
   也不该让它往别处写。`usage/mod.rs` 因此是我们写的子集版。
+- `proxy/forwarder.rs`、`handlers.rs`、`server.rs`、`provider_router.rs` 这些运行时的
+  部分 —— 它们连着上游自己的数据库、设置、托盘和账号登录。野菜的转发在
+  `local_bridge`，这里只取**纯转换**：进来一段 JSON 或一条流，出去另一种格式，
+  不碰文件、网络、进程和环境变量。再取新文件时守住这一条。
 
 ## 与 clippy 的关系
 
@@ -95,3 +128,24 @@ vendored 的文件带来了四个直接依赖。**四个的对应版本都已在
 **万一将来某个上游文件不是 rustfmt-clean 的**，`cargo fmt` 会改动它、守卫随即变红。
 那时**不要**为了让测试通过就接受 fmt 的改动（那等于开始维护一份本地分叉），
 应当把该文件排除在 fmt 之外，或向上游提 issue。
+
+## 与系统代理的关系
+
+上游 `error.rs` 自带的 `describe_reqwest_error_keeps_cause_and_drops_url` 用
+`reqwest::Client::new()` 连本机一个刚释放的端口，期望连接被拒。开发机开着系统代理时
+请求被代理接走、回来的是 502，这条就红；CI 没有代理，不受影响。
+
+**不改文件。** `scripts/ci/run-rust-tests.py` 跑测试时已经把环回地址加进了 `NO_PROXY`。
+直接跑 `cargo test` 的话自己带上：
+
+```bash
+NO_PROXY=127.0.0.1,localhost cargo test -p yeschoy-bridges --lib
+```
+
+## 同步记录
+
+| 取回日期 | 上游提交 | 我们这边跟着改了什么 |
+| --- | --- | --- |
+| 2026-09-20 | `06082e18`（main，2026-09-15） | 首次按「原样拷贝、包着调用」取回，12 个文件 |
+| 2026-12-17 | `74136b06`（`v4.0.52`，2026-12-10） | 24 个文件。`responses_to_chat_completions_with_reasoning` 多了第三个参数（`codex_responses_bridge.rs` 传 `true`，行为照旧）；`resolve_reasoning_effort` 在请求没带 `thinking` 时把档位降到最低档（`claude_bridge/chat.rs` 的 DeepSeek `max` 改成只在上游解析出 `xhigh` 时才还原，测试跟着改） |
+| 2026-12-17 | `3580f33c`（`v4.0.57`，2026-12-17） | 文件集合不变，11 个文件有更新，我们这边一行没改。带上了 `v4.0.52` 之后的修复，其中 #10650 把 Codex 的时间提醒留在历史原位、不再拼进 system —— 拼进去的话每来一条提醒，Anthropic 的缓存就从头断一次 |
