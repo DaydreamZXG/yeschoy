@@ -518,7 +518,7 @@
       "nobody": "No classmates available yet — please sign in to authorize",
       "authRequired": "No classmates are available yet. Please sign in to authorize YesChoy API or connect an AI provider.",
       "authGo": "Sign in to authorize ➜",
-      "switchVendor": "Want one of the greyed-out classmates? They live with another provider or station. Only one can be connected at a time: after you switch, apps you already connected keep using the old one.",
+      "switchVendor": "Want a classmate who isn't on this station? They live with another provider or station. Only one can be connected at a time: after you switch, apps you already connected keep using the old one.",
       "switchVendorGo": "Switch provider ➜",
       "model": "Model",
       "install": "Get {{app}} from its website ➜",
