@@ -305,6 +305,20 @@ pub(crate) mod labeled_message_box {
 
 #[cfg(test)]
 mod tests {
+    /// Windows 不会替我们把窗口留在屏幕里：窗口比可用区域高的话，居中之后顶上那一条
+    /// （我们自己画的最小化/关闭按钮和拖动区）和底下一条都在屏幕外面。14 寸 1080p 的
+    /// 笔记本默认 150% 缩放，可用高度只有 672 左右，默认的 760 就放不下。
+    /// `preventOverflow` 让 Tauri 建窗口时按可用区域缩小；最小高度不能比它还大。
+    #[test]
+    fn the_main_window_is_kept_inside_the_work_area() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        let window = &config["app"]["windows"][0];
+        assert_eq!(window["label"], "main");
+        assert_eq!(window["preventOverflow"], true);
+        assert!(window["minHeight"].as_f64().expect("minHeight") <= 672.0);
+    }
+
     #[test]
     fn menu_and_tray_builders_type_check() {
         // 真正的菜单要在 macOS、托盘要在 Windows 上看；这里只保证两边的代码都编得过。

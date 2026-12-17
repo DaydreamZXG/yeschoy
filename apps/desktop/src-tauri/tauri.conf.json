@@ -19,6 +19,7 @@
         "height": 760,
         "minWidth": 860,
         "minHeight": 640,
+        "preventOverflow": true,
         "visible": true,
         "resizable": true,
         "fullscreen": false,

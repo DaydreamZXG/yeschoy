@@ -351,6 +351,7 @@ pnpm gen:registry
   - 豁免不再需要时，测试同样会失败。
   - 注释里写中文没问题。
 - **组件**：具名函数组件（`export function X`），本地定义 `interface Props`，不用默认导出。用 `as const` 数组派生联合类型。
+- **点弹层外面收起、按 Esc 收起**：一律用 `shared/dismiss.ts` 的 `useBackdropDismiss` 和 `isDismissKey`，不要自己写 `event.target === event.currentTarget`。Windows 上界面跑在 WebView2（Chromium）里，和 macOS 的 WebKit 有两处不一样，自己写就会中招：把窗口从后台点回来的那一下 Windows 会原样交给页面（macOS 不会），落在弹层外面就把弹层关了；在输入框里按下、拖到面板外才松手，click 会记在外层上。带输入框的步骤（连接站点里填网址、密钥的那几步）点外面不收起。
 - **依赖方向**：严格遵守 `app → features → domain → platform`、`shared → platform`、feature 之间不许互相 import、`domain/account/` 不 import `domain/configuration/`（线路 ID 在 `domain/account/lineId.ts`）。`apps/desktop/ui/importDirection.test.ts` 守着。
 - **文件命名**：逻辑文件用 camelCase，组件用 PascalCase。导入一律用相对路径；`@/` 别名虽然配置了，但没人用。
 - **样式**：写在 `apps/desktop/ui/styles/*.css`（按屏拆成 7 份，外加浅色外观的 `light.css`），`styles/index.css` 只有按层叠顺序排的 `@import`；新增文件要在那里 import 一次（`styles/cssClassNames.test.ts` 会查）。规则靠先后顺序覆盖，别按类型重排。全局短类名（≤ 3 字符）的清单在 `styles/cssClassNames.test.ts`，只减不增，新类名取有意义的长名字。用 `:root` 上的 CSS 变量（`--ink`、`--acc` 等）作设计变量，组件状态通过 `data-*` 属性和内联 CSS 变量（如 `--c`、`--i`）传给 CSS。
@@ -498,6 +499,10 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 容易出错的地方：
 
 - **两个 Rust 版本**：开发和 CI 用 1.95，发布用 1.94.0。
+- **Windows 上要另外想的几件事**（在 Mac 上开发看不到）：
+  - 界面内核是 Chromium（WebView2），不是 WebKit。只在 Windows 出现的界面问题，先用 `pnpm dev:renderer` 起渲染层，在 Chrome 里开 `dev/uxaudit.html`（IPC 是假的）并把 UA 改成 Windows 来复现。
+  - 窗口没有系统标题栏，最小化/关闭按钮和拖动区都在窗口最上面那一条。主窗口配置里的 `preventOverflow` 不能去掉：Windows 不会把比屏幕高的窗口缩回来，去掉之后 150% 缩放的 1080p 笔记本上这一条在屏幕外面。
+  - 浏览器授权靠网页拉起 `yeschoy://`。Chrome、Edge 对「不经人点就拉起别的程序」只放行一次，之后人没在网页上点过东西，再来的都被悄悄拦下（没有弹窗）。所以 `station_connect_page_open` 只有每次运行的第一次带 `auto=1`，重试都带 `manual`（网页停在按钮上等人点）。
 - **固定端口**：本地转发端口 15728–15735 固定，同时只能有一个应用实例；跑真实的 codex 端到端测试时，要先关掉正在运行的 YesChoy。
 - **Codex 是一个连接**：Codex CLI 和 Codex 桌面版共用 `codex_desktop` 这一个连接和同一份 `config.toml`。
 - **`toml_edit`**：用 `[]` 索引不存在的键会 panic，要用 `.get`。
