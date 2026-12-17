@@ -706,19 +706,32 @@ mod tests {
 
     #[test]
     fn the_autostart_entry_lands_where_the_desktop_looks_for_it() {
-        let home = Path::new("/home/someone");
+        let home = if cfg!(windows) {
+            Path::new(r"C:Userssomeone")
+        } else {
+            Path::new("/home/someone")
+        };
+        let xdg = if cfg!(windows) {
+            Path::new(r"D:dataconfig")
+        } else {
+            Path::new("/data/config")
+        };
         assert_eq!(
             autostart_entry::path(home, None),
-            Path::new("/home/someone/.config/autostart/yeschoy.desktop")
+            home.join(".config")
+                .join("autostart")
+                .join("yeschoy.desktop")
         );
         assert_eq!(
-            autostart_entry::path(home, Some(Path::new("/data/config"))),
-            Path::new("/data/config/autostart/yeschoy.desktop")
+            autostart_entry::path(home, Some(xdg)),
+            xdg.join("autostart").join("yeschoy.desktop")
         );
         // 规范：相对路径的 XDG_CONFIG_HOME 无效，当作没设。
         assert_eq!(
             autostart_entry::path(home, Some(Path::new("relative/config"))),
-            Path::new("/home/someone/.config/autostart/yeschoy.desktop")
+            home.join(".config")
+                .join("autostart")
+                .join("yeschoy.desktop")
         );
     }
 
