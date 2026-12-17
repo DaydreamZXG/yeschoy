@@ -525,6 +525,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 - **OpenClaw** 的 schema 很严格：写回时会去掉注释；主 agent 的模型被固定成别的值时，会拒绝接入。
 - **Hermes** 的 `CUSTOM_BASE_URL` 覆盖只会在 `.env` 里被检测到。
 - **Cline** 会改写 `updatedAt`，还原逻辑已专门处理；编辑器扩展只能看到，不能接入。
+- **应用图标**：`apps/desktop/src-tauri/icons/` 整套由 `pnpm tauri icon apps/desktop/ui/assets/brand/yecai-logo.png -o apps/desktop/src-tauri/icons --ios-color '#0e1930'` 生成，源图就是应用内徽标。源图圆角方块以外必须是透明的：留着不透明的白底，程序坞图标和侧栏徽标四周就会有一圈白边。
 - **社区版更新器**：编译时没设置 `YESCHOY_COMMUNITY_UPDATER_PUBKEY`，社区版就没有更新功能。`build.rs` 不读 `community-updater.pub` 文件，这个环境变量由构建脚本注入。
 
 ---
