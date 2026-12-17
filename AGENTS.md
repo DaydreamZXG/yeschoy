@@ -517,7 +517,7 @@ CI **不在 Linux 上编译原生代码，也不跑 Python 单测**。这两件�
 - **Windows 上要另外想的几件事**（在 Mac 上开发看不到）：
   - 界面内核是 Chromium（WebView2），不是 WebKit。只在 Windows 出现的界面问题，先用 `pnpm dev:renderer` 起渲染层，在 Chrome 里开 `dev/uxaudit.html`（IPC 是假的）并把 UA 改成 Windows 来复现。
   - 窗口没有系统标题栏，最小化/关闭按钮和拖动区都在窗口最上面那一条。主窗口配置里的 `preventOverflow` 不能去掉：Windows 不会把比屏幕高的窗口缩回来，去掉之后 150% 缩放的 1080p 笔记本上这一条在屏幕外面。
-  - 浏览器授权靠网页拉起 `yeschoy://`。Chrome、Edge 对「不经人点就拉起别的程序」只放行一次，之后人没在网页上点过东西，再来的都被悄悄拦下（没有弹窗）。所以 `station_connect_page_open` 只有每次运行的第一次带 `auto=1`，重试都带 `manual`（网页停在按钮上等人点）。
+  - 浏览器授权靠网页拉起 `yeschoy://`，网页等两秒没反应就当没装客户端、跳去下载页（yeschoy.app）。Chrome、Edge 有两种情况什么都不弹：一是「不经人点就拉起别的程序」只放行一次，之后人没在网页上点过东西，再来的都被悄悄拦下；二是系统里查不到 `yeschoy://` 的处理程序（Windows 上就是注册表 `HKCU\Software\Classes\yeschoy` 不在）。对应两处：`station_connect_page_open` 只有 macOS 上每次运行的第一次带 `auto=1`，其余都带 `manual`（网页停在按钮上等人点）；开网页之前 `deep_link::ensure_scheme_registered` 在 Windows 上确认登记还在，不在就补登，补不上回 `connect_scheme_unregistered`，界面改走密钥。日志里 `station_connect stage=scheme_check registered=…` 是启动时看到的登记状态。
 - **固定端口**：本地转发端口 15728–15735 固定，同时只能有一个应用实例；跑真实的 codex 端到端测试时，要先关掉正在运行的 YesChoy。
 - **Codex 是一个连接**：Codex CLI 和 Codex 桌面版共用 `codex_desktop` 这一个连接和同一份 `config.toml`。
 - **`toml_edit`**：用 `[]` 索引不存在的键会 panic，要用 `.get`。

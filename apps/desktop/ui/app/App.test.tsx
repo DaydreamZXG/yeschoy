@@ -700,7 +700,8 @@ describe("开饭首页自己会做的事", () => {
     await waitFor(() =>
       expect(openStationConnectPage).toHaveBeenCalledWith(
         "https://yeschoy.com",
-        { manual: false },
+        // 第一次要不要人点跟着系统走：只有 macOS 让网页自己拉起客户端。
+        { manual: !/Mac/i.test(navigator.userAgent) },
       ),
     );
     expect(sheet).toHaveAttribute("aria-hidden", "false");

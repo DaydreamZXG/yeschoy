@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow, type Window } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
+import { isMac } from "../platform/os";
 import { askToQuit } from "../shared/quitSignal";
 
 // 窗口没有系统标题栏：画面顶到最上面，这一条高度以内按住就能拖动窗口。
@@ -12,7 +13,7 @@ export type WindowFrame = "own" | "mac";
 
 /** macOS 留着系统的红黄绿三个圆点；别的系统由我们自己画窗口按钮。 */
 export function windowFrame(): WindowFrame {
-  return /Mac/i.test(navigator.userAgent) ? "mac" : "own";
+  return isMac() ? "mac" : "own";
 }
 
 function nativeWindow(): Window | null {

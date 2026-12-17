@@ -69,6 +69,30 @@ describe("openStationConnectPage", () => {
     });
   });
 
+  // Windows 上系统里没有 yeschoy:// 的登记时浏览器什么都不弹：原生侧不开网页，
+  // 这里要把这个原因单独报出来，界面才说得清为什么改走密钥。
+  it("reports an unregistered yeschoy:// scheme apart from a browser that will not open", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "station_connect_page_open")
+        throw "connect_scheme_unregistered";
+      return undefined;
+    });
+    expect(await openStationConnectPage("ai.example.com")).toEqual({
+      ok: false,
+      reason: "scheme_unregistered",
+    });
+
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "station_connect_page_open")
+        throw "connect_browser_open_failed";
+      return undefined;
+    });
+    expect(await openStationConnectPage("ai.example.com")).toEqual({
+      ok: false,
+      reason: "browser_open_failed",
+    });
+  });
+
   it("rejects invalid origins without invoking", async () => {
     const result = await openStationConnectPage("http://bad.test");
 

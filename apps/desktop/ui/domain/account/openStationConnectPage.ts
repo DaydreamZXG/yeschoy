@@ -29,7 +29,14 @@ export function readStationOriginDraftInitial(): string {
 
 export type OpenStationConnectPageResult =
   | { ok: true; origin: string; lineId: AccountLineId; pageUrl: string }
-  | { ok: false; reason: "invalid_origin" | "browser_open_failed" };
+  | {
+      ok: false;
+      /**
+       * `scheme_unregistered`：系统里没有 `yeschoy://` 的登记，补登也没成。
+       * 网页做完授权一定送不回来，所以原生侧没有打开浏览器。
+       */
+      reason: "invalid_origin" | "browser_open_failed" | "scheme_unregistered";
+    };
 
 /**
  * 在浏览器里打开站点的连接页。
@@ -59,7 +66,13 @@ export async function openStationConnectPage(
       manual: options.manual === true,
     });
     return { ok: true, origin, lineId, pageUrl };
-  } catch {
-    return { ok: false, reason: "browser_open_failed" };
+  } catch (error) {
+    return {
+      ok: false,
+      reason:
+        error === "connect_scheme_unregistered"
+          ? "scheme_unregistered"
+          : "browser_open_failed",
+    };
   }
 }

@@ -12,8 +12,11 @@ import { connectWithKey } from "../../domain/account/session";
 import { Connect } from "./Connect";
 import { resetProviderPresetsForTest } from "../../domain/station/providers";
 import { lookAtStation } from "../../domain/station/station";
+import { isMac } from "../../platform/os";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// 浏览器授权第一次要不要人点，macOS 和别的系统不一样；默认按 macOS 测，个别用例切过去。
+vi.mock("../../platform/os", () => ({ isMac: vi.fn(() => true) }));
 vi.mock("../../domain/account/openStationConnectPage", () => ({
   openStationConnectPage: vi.fn(),
 }));
@@ -437,6 +440,36 @@ describe("连接站点", () => {
       lineId: "" as never,
       pageUrl: "",
     };
+
+    // Windows、Linux 的默认浏览器都是 Chromium 一系：第一次也不让网页自己拉，
+    // 否则被拦下时没有弹窗、两秒后跳去下载页。
+    it("不是 macOS：第一次就停在按钮上等人点，话里说清要点「打开桌面助手」", async () => {
+      vi.mocked(isMac).mockReturnValue(false);
+      openPage.mockResolvedValue(opened);
+      setupDismissible();
+      clickYeschoy();
+      await waitFor(() => expect(step()).toBe("browser"));
+      expect(openPage).toHaveBeenLastCalledWith("https://yeschoy.com", {
+        manual: true,
+      });
+      await waitFor(() =>
+        expect(says()).toContain(
+          "浏览器已经打开了。在网页上点一下「打开桌面助手」",
+        ),
+      );
+      vi.mocked(isMac).mockReturnValue(true);
+    });
+
+    // 系统里没有 yeschoy:// 的登记、补也补不上：网页一定送不回来，直接带去贴密钥。
+    it("yeschoy:// 登记不上：不开网页，说清原因并改走密钥", async () => {
+      openPage.mockResolvedValue({ ok: false, reason: "scheme_unregistered" });
+      setupDismissible();
+      clickYeschoy();
+      await waitFor(() => expect(step()).toBe("key"));
+      await waitFor(() =>
+        expect(says()).toContain("没让我登记 yeschoy:// 链接"),
+      );
+    });
 
     it("第一次让网页自己拉起客户端；再开的都停在按钮上等人点，并说清要点哪里", async () => {
       openPage.mockResolvedValue(opened);

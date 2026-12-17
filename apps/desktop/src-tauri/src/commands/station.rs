@@ -36,9 +36,18 @@ pub(crate) async fn station_origin_confirm(
 
 #[tauri::command]
 pub(crate) fn station_connect_page_open(
+    app: AppHandle,
     origin: String,
     manual: Option<bool>,
 ) -> Result<(), String> {
+    // 网页做完授权要靠 `yeschoy://` 把人送回来；登记不在、补也补不上，
+    // 就不把人往一条回不来的路上送。
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    if !crate::deep_link::ensure_scheme_registered(&app) {
+        return Err("connect_scheme_unregistered".into());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    let _ = &app;
     station_connect::station_connect_page_open(origin, manual.unwrap_or(false))
 }
 

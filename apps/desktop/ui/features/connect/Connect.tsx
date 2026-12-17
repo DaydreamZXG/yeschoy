@@ -9,6 +9,7 @@ import {
 } from "../../domain/account/lineId";
 import { REFERENCE_STATION_ORIGIN } from "../../domain/distribution/identity";
 import { openProviderKeyPage } from "../../platform/ipc/desktop";
+import { isMac } from "../../platform/os";
 import { appDisplayName, findApp } from "../../domain/workbench/appCatalog";
 import {
   useProviderPresets,
@@ -134,17 +135,23 @@ export function Connect({
       const current = ++run.current;
       setBusy(true);
       // 网页不经人点就拉起客户端，Chrome、Edge 这类浏览器只放行一次：之后人要是没在
-      // 网页上点过东西，再来的都被悄悄拦下，没有弹窗也没有提示。所以只有第一次让
-      // 网页自己拉；再开的都停在按钮上等人点，那一下点击浏览器一定认。
-      const manual = pagesOpened.current > 0;
+      // 网页上点过东西，再来的都被悄悄拦下，没有弹窗也没有提示，网页过两秒跳去下载页。
+      // 所以只有 macOS 上的第一次让网页自己拉（默认浏览器多半是 Safari，没有这条限制）；
+      // Windows、Linux 上，以及任何一次重试，都停在按钮上等人点 —— 那一下点击浏览器一定认。
+      const retry = pagesOpened.current > 0;
+      const manual = retry || !isMac();
       pagesOpened.current += 1;
       const result = await openStationConnectPage(target, { manual });
       if (current !== run.current) return;
       setBusy(false);
       if (!result.ok) {
-        // 浏览器打不开时不让人卡在这里：密钥这条路照样能连。
+        // 浏览器打不开、或者网页注定送不回来时不让人卡在这里：密钥这条路照样能连。
         toKey(
-          t("screens.connect.browserFailed"),
+          t(
+            result.reason === "scheme_unregistered"
+              ? "screens.connect.schemeBlocked"
+              : "screens.connect.browserFailed",
+          ),
           "panic",
           reportFault({
             area: "connect",
@@ -159,9 +166,11 @@ export function Connect({
       setStep("browser");
       say(
         t(
-          manual
+          retry
             ? "screens.connect.inBrowserManual"
-            : "screens.connect.inBrowser",
+            : manual
+              ? "screens.connect.inBrowserClick"
+              : "screens.connect.inBrowser",
         ),
         "happy",
       );
