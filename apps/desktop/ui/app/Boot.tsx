@@ -17,7 +17,7 @@ const MAX_MS = 560;
 const FADE_MS = 220;
 
 /**
- * 极简开机遮罩：一碗青菜 Logo 轻呼吸，首屏数据就绪立刻淡出，最长不超 0.8 秒。
+ * 极简开机遮罩：品牌 Logo 轻呼吸，首屏数据就绪立刻淡出，最长不超 0.8 秒。
  * 系统里关了动效的人直接跳过；按 Esc 可随时跳过。
  */
 export function Boot({ ready = true, onDone }: Props) {
