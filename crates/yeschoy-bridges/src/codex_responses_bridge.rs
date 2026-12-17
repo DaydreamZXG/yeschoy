@@ -248,12 +248,139 @@ pub(crate) fn responses_to_messages(
         object.insert("model".into(), Value::String(model.to_owned()));
     }
     let mut messages = responses_request_to_anthropic(body, DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS)?;
+    flatten_tool_schemas(&mut messages);
     cache_injector::inject(&mut messages, &PROMPT_CACHE);
     Ok(ConvertedMessages {
         messages,
         stream,
         tool_context,
     })
+}
+
+/// 工具参数表最外层的这三个组合关键字，Anthropic 不收。
+const TOP_LEVEL_COMBINATORS: [&str; 3] = ["allOf", "anyOf", "oneOf"];
+/// 展开 `$ref`、分支套分支时最多走这么深；写成环的参数表到这里就停。
+const SCHEMA_FLATTEN_DEPTH: usize = 8;
+
+/// 把每个工具的参数表改成 Anthropic 收的样子。
+///
+/// Anthropic 要求工具的 `input_schema` 最外层是一张普通的对象表，不能是
+/// `oneOf` / `anyOf` / `allOf`，否则整个请求回 400：
+/// `tools.N.custom.input_schema: input_schema does not support oneOf, allOf, or
+/// anyOf at the top level`。Codex 自带的工具没有这种写法，用户接的 MCP 工具常有
+/// （Pydantic、zod 的联合类型生成出来就是）。一个工具不合规，这一轮对话整个发不
+/// 出去，而且每一轮都带着同一份工具表，所以是一直发不出去。
+///
+/// 上游的转换只保证最外层有 `type: object`，组合关键字原样带过去，所以在这里补。
+fn flatten_tool_schemas(messages: &mut Value) {
+    let Some(tools) = messages.get_mut("tools").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for tool in tools {
+        if let Some(schema) = tool.get_mut("input_schema") {
+            if let Some(flat) = flattened_schema(schema, schema, SCHEMA_FLATTEN_DEPTH) {
+                *schema = flat;
+            }
+        }
+    }
+}
+
+/// 最外层带组合关键字的参数表，展平成一张普通的对象表；本来就不带的回 `None`。
+///
+/// * 字段：各分支的字段并在一起，同名的先到先得，最外层自己写的优先；
+/// * 必填：`allOf` 每个分支都得满足，取并集；`anyOf` / `oneOf` 只满足一个分支就行，
+///   所以只有每个分支都要的才算必填；
+/// * 分支写成 `$ref` 的（指向本表的 `$defs` / `definitions`）先展开再并。
+///
+/// 只动最外层：字段里面再嵌套的组合 Anthropic 是收的，原样留着。展平之后模型看到的
+/// 是「这些字段都可以填」，比原来宽，但参数的形状没变，工具那边照旧能认。
+fn flattened_schema(schema: &Value, root: &Value, depth: usize) -> Option<Value> {
+    let object = schema.as_object()?;
+    if !TOP_LEVEL_COMBINATORS
+        .iter()
+        .any(|key| object.contains_key(*key))
+    {
+        return None;
+    }
+    let mut flat = object.clone();
+    let mut properties = flat
+        .remove("properties")
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut required = string_list(flat.remove("required").as_ref());
+    for key in TOP_LEVEL_COMBINATORS {
+        let Some(Value::Array(branches)) = flat.remove(key) else {
+            continue;
+        };
+        let branches: Vec<Value> = branches
+            .iter()
+            .filter_map(|branch| object_branch(branch, root, depth))
+            .collect();
+        let mut shared: Option<Vec<String>> = None;
+        for branch in &branches {
+            if let Some(Value::Object(fields)) = branch.get("properties") {
+                for (name, field) in fields {
+                    properties
+                        .entry(name.clone())
+                        .or_insert_with(|| field.clone());
+                }
+            }
+            let needs = string_list(branch.get("required"));
+            if key == "allOf" {
+                required.extend(needs);
+            } else {
+                shared = Some(match shared {
+                    None => needs,
+                    Some(so_far) => so_far
+                        .into_iter()
+                        .filter(|name| needs.contains(name))
+                        .collect(),
+                });
+            }
+        }
+        required.extend(shared.unwrap_or_default());
+    }
+    let mut seen = std::collections::HashSet::new();
+    required.retain(|name| properties.contains_key(name) && seen.insert(name.clone()));
+    flat.insert("type".into(), json!("object"));
+    flat.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        flat.insert("required".into(), json!(required));
+    }
+    Some(Value::Object(flat))
+}
+
+/// 组合里的一个分支：展开 `$ref`，分支自己又是组合的先展平。不是对象表的分支
+/// （比如 `{"type": "null"}`）没有字段可并，丢掉。
+fn object_branch(branch: &Value, root: &Value, depth: usize) -> Option<Value> {
+    if depth == 0 {
+        return None;
+    }
+    let branch = match branch.get("$ref").and_then(Value::as_str) {
+        Some(reference) => root.pointer(reference.strip_prefix('#')?)?,
+        None => branch,
+    };
+    let branch = flattened_schema(branch, root, depth - 1).unwrap_or_else(|| branch.clone());
+    let fields = branch.as_object()?;
+    let is_object = fields.contains_key("properties")
+        || fields.get("type").and_then(Value::as_str) == Some("object");
+    is_object.then_some(branch)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 非流式响应要整体读进来才能转换。流式的不经过这里。
@@ -752,6 +879,141 @@ mod tests {
             }
         }
         responses_to_chat(body, model).expect("转换应当成功").chat
+    }
+
+    /// 用户接的 MCP 工具，参数表最外层是联合类型。Anthropic 对这种表回 400，
+    /// 一个工具不合规整轮对话都发不出去（线上见过：`tools.18.custom.input_schema:
+    /// input_schema does not support oneOf, allOf, or anyOf at the top level`）。
+    #[test]
+    fn tool_schemas_with_a_top_level_union_are_flattened_for_anthropic() {
+        let converted = responses_to_messages(
+            json!({
+                "model": "claude-opus-5-5",
+                "stream": true,
+                "input": [{"role": "user", "content": "hi"}],
+                "tools": [
+                    {"type": "function", "name": "plain", "parameters": {
+                        "type": "object",
+                        "properties": {"cmd": {"type": "string"}},
+                        "required": ["cmd"]
+                    }},
+                    {"type": "function", "name": "union", "description": "d", "parameters": {
+                        "anyOf": [
+                            {"type": "object",
+                             "properties": {"path": {"type": "string"}, "mode": {"type": "string"}},
+                             "required": ["path", "mode"]},
+                            {"type": "object",
+                             "properties": {"path": {"type": "string"}, "url": {"type": "string"}},
+                             "required": ["path", "url"]}
+                        ]
+                    }}
+                ]
+            }),
+            "claude-opus-5-5",
+        )
+        .expect("the request converts");
+        let tools = converted.messages["tools"].as_array().expect("tools");
+        for tool in tools {
+            let schema = &tool["input_schema"];
+            assert_eq!(schema["type"], "object", "{tool}");
+            for key in TOP_LEVEL_COMBINATORS {
+                assert!(schema.get(key).is_none(), "{key} left in {tool}");
+            }
+        }
+        // 没毛病的工具一个字都不动。
+        assert_eq!(
+            tools[0]["input_schema"],
+            json!({"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]})
+        );
+        // 联合的：字段并在一起，只有每个分支都要的才必填。
+        let union = &tools[1]["input_schema"];
+        let mut fields: Vec<_> = union["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        fields.sort();
+        assert_eq!(fields, ["mode", "path", "url"]);
+        assert_eq!(union["required"], json!(["path"]));
+        assert_eq!(tools[1]["description"], "d");
+    }
+
+    #[test]
+    fn all_of_branches_must_all_hold_so_their_required_fields_add_up() {
+        let schema = json!({
+            "description": "kept",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+            "allOf": [
+                {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"]},
+                {"properties": {"b": {"type": "boolean"}, "id": {"type": "string"}}, "required": ["b"]}
+            ]
+        });
+        let flat = flattened_schema(&schema, &schema, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        assert_eq!(
+            flat,
+            json!({
+                "description": "kept",
+                "type": "object",
+                // 最外层自己写的 `id` 优先，分支里同名的不覆盖它。
+                "properties": {
+                    "id": {"type": "integer"},
+                    "a": {"type": "string"},
+                    "b": {"type": "boolean"}
+                },
+                "required": ["id", "a", "b"]
+            })
+        );
+    }
+
+    /// Pydantic 生成的联合：分支是指向 `$defs` 的引用，还带一个 `null` 分支。
+    #[test]
+    fn referenced_and_nested_branches_are_resolved_and_non_object_branches_dropped() {
+        let schema = json!({
+            "$defs": {
+                "ByName": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+                "ById": {"oneOf": [
+                    {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
+                    {"type": "object", "properties": {"uuid": {"type": "string"}}, "required": ["uuid"]}
+                ]}
+            },
+            "oneOf": [
+                {"$ref": "#/$defs/ByName"},
+                {"$ref": "#/$defs/ById"},
+                {"type": "null"}
+            ]
+        });
+        let flat = flattened_schema(&schema, &schema, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        let mut fields: Vec<_> = flat["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        fields.sort();
+        assert_eq!(fields, ["id", "name", "uuid"]);
+        // 没有哪个字段是每个分支都要的。
+        assert!(flat.get("required").is_none());
+        assert!(flat.get("oneOf").is_none());
+        // 字段里引用得到的定义还留着。
+        assert!(flat.get("$defs").is_some());
+    }
+
+    #[test]
+    fn schemas_without_a_top_level_combinator_are_left_alone_and_cycles_end() {
+        // 嵌在字段里的组合 Anthropic 收，不动。
+        let nested = json!({"type": "object", "properties": {
+            "value": {"anyOf": [{"type": "string"}, {"type": "number"}]}
+        }});
+        assert!(flattened_schema(&nested, &nested, SCHEMA_FLATTEN_DEPTH).is_none());
+        // 自己引用自己的表：不会转个没完，展平成一张空表。
+        let looped = json!({"$defs": {"Loop": {"anyOf": [{"$ref": "#/$defs/Loop"}]}},
+                            "anyOf": [{"$ref": "#/$defs/Loop"}]});
+        let flat = flattened_schema(&looped, &looped, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        assert_eq!(flat["type"], "object");
+        assert_eq!(flat["properties"], json!({}));
+        assert!(flat.get("anyOf").is_none());
     }
 
     /// 从被删掉的本地补丁里搬回来的回归测试
