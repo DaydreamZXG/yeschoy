@@ -707,12 +707,12 @@ mod tests {
     #[test]
     fn the_autostart_entry_lands_where_the_desktop_looks_for_it() {
         let home = if cfg!(windows) {
-            Path::new(r"C:Userssomeone")
+            Path::new(r"C:\Users\someone")
         } else {
             Path::new("/home/someone")
         };
         let xdg = if cfg!(windows) {
-            Path::new(r"D:dataconfig")
+            Path::new(r"D:\data\config")
         } else {
             Path::new("/data/config")
         };
