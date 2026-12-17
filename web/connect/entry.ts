@@ -14,6 +14,11 @@ const downloadOverride =
 
 const api = createYeschoyConnect({
   downloadUrl: downloadOverride || undefined,
+  dispatchPhase: (phase) => {
+    document.dispatchEvent(
+      new CustomEvent("yeschoy-connect-phase", { detail: { phase } }),
+    );
+  },
 });
 
 window.YeschoyConnect = api;

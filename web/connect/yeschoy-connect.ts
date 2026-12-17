@@ -18,6 +18,7 @@ export type YeschoyConnectPhase =
   | "idle"
   | "issuing"
   | "opening"
+  | "handed_off"
   | "redirect_download";
 
 export class YeschoyConnectError extends Error {
@@ -166,6 +167,7 @@ export async function issueConnectCode(
 export interface NavigateDeepLinkOptions {
   missingAppTimeoutMs: number;
   onOpening?: () => void;
+  onHandoff?: () => void;
   onFallbackDownload?: () => void;
 }
 
@@ -198,6 +200,7 @@ export function navigateDeepLinkWithDownloadFallback(
     win.clearTimeout(timer);
     clearFallback();
     win.removeEventListener?.("blur", onBlur as EventListener);
+    options.onHandoff?.();
   };
 
   win.addEventListener("blur", onBlur as EventListener);
@@ -247,6 +250,7 @@ export function createYeschoyConnect(
     navigateDeepLinkWithDownloadFallback(deepLink, fallbackUrl, window, {
       missingAppTimeoutMs: timeoutMs,
       onOpening: () => dispatchPhase("opening"),
+      onHandoff: () => dispatchPhase("handed_off"),
       onFallbackDownload: () => dispatchPhase("redirect_download"),
     });
   }

@@ -97,12 +97,17 @@ fn waiting_for_renderer() -> std::sync::MutexGuard<'static, Vec<String>> {
     WAITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn has_connect_scheme(urls: &[String]) -> bool {
+    urls.iter().any(|url| url.starts_with("yeschoy://"))
+}
+
 fn deliver<R: Runtime>(app: &AppHandle<R>, urls: &[String]) {
-    if urls.is_empty() {
+    if !has_connect_scheme(urls) {
         return;
     }
-    // 窗口在轻量后台里被释放了的话先建回来：要用户在界面里点「信任并继续」。
-    if crate::native_shell::restore_released_window(app) {
+    // 收到网页回跳的 yeschoy:// 深链时，把客户端窗口带回前台（若此前收进了轻量后台则重建）；
+    // 刚重建的界面还没挂好监听，等 station-trust-sync 再处理。
+    if crate::native_shell::focus_or_restore_window(app) {
         waiting_for_renderer().extend_from_slice(urls);
         return;
     }
@@ -119,4 +124,21 @@ fn process<R: Runtime>(app: &AppHandle<R>, urls: &[String]) {
         });
     };
     station_connect::deliver_connect_urls(&TauriEvents::broadcast(app.clone()), urls, &exchange);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_connect_scheme;
+
+    #[test]
+    fn only_yeschoy_scheme_urls_trigger_window_focus() {
+        assert!(!has_connect_scheme(&[]));
+        assert!(!has_connect_scheme(&[
+            "https://yeschoy.com".into(),
+            "file:///tmp/demo".into(),
+        ]));
+        assert!(has_connect_scheme(&[
+            "yeschoy://connect?origin=https%3A%2F%2Fyeschoy.com&code=abc".into(),
+        ]));
+    }
 }

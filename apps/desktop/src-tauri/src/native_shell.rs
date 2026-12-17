@@ -221,8 +221,7 @@ pub(crate) fn prepare_main_window<R: Runtime>(webview: &WebviewWindow<R>) -> tau
     Ok(())
 }
 
-/// 按 tauri.conf.json 里的那份配置把主窗口重新建出来。`focus` 为假时不抢焦点：
-/// 用户正在别的应用里干活，网页发来的连接请求不该把他拽过来。
+/// 按 tauri.conf.json 里的那份配置把主窗口重新建出来。
 fn rebuild_main_window<R: Runtime>(app: &AppHandle<R>, focus: bool) -> Option<WebviewWindow<R>> {
     RELEASING_WINDOW.store(false, Ordering::SeqCst);
     let config = app
@@ -266,17 +265,27 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) -> Option<Webview
     Some(window)
 }
 
-/// 窗口在轻量后台里被释放了才重建，不抢焦点。给不该把窗口拉到前面、
-/// 但又需要界面在场的事件用（比如网页发来的连接请求）。
+/// 收到 `yeschoy://` 深链时把主窗口带回前台；窗口在轻量后台被释放了则先重建再置前。
+///
+/// Windows/Linux 上拉起深链会走 single-instance 并自动调 `show_main_window`；
+/// macOS 上 LaunchServices 直接把 AppleEvent 发给已运行的进程，不经 single-instance，
+/// 所以这里显式置前（`set_focus` 会触发 `activateIgnoringOtherApps`），避免授权完成后
+/// 客户端留在浏览器背后、用户以为网页一直卡在「正在打开桌面助手…」。
 /// 返回真表示这次新建了窗口，界面还在加载，发给它的事件要等它就绪。
-pub(crate) fn restore_released_window<R: Runtime>(app: &AppHandle<R>) -> bool {
-    if app.get_webview_window("main").is_some() {
+pub(crate) fn focus_or_restore_window<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if let Some(window) = app.get_webview_window("main") {
+        hide_tray(app);
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
         return false;
     }
-    let Some(_) = rebuild_main_window(app, false) else {
+    let Some(window) = rebuild_main_window(app, true) else {
         return false;
     };
     hide_tray(app);
+    let _ = window.show();
+    let _ = window.set_focus();
     true
 }
 

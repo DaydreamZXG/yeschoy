@@ -132,6 +132,7 @@
         ? {
             issuing: "正在申请连接…",
             opening: "正在打开桌面助手…",
+            handed_off: "已尝试唤起桌面助手，请切换到 YesChoy 查看；若未自动跳转，可再点一次按钮。",
             session_required: "请先登录本站，再重试。",
             connect_origin_not_https: "此页面须通过 HTTPS 访问。",
             issue_failed: "暂时无法连接，请稍后重试。",
@@ -140,6 +141,7 @@
         : {
             issuing: "Requesting connection…",
             opening: "Opening the desktop app…",
+            handed_off: "Sent to YesChoy desktop. Switch to the app to continue, or click again if it did not open.",
             session_required: "Sign in on this site first, then try again.",
             connect_origin_not_https: "This page must be served over HTTPS.",
             issue_failed: "Could not connect right now. Try again shortly.",
@@ -182,9 +184,22 @@
         setStatus(text, true);
       });
 
+      document.addEventListener("yeschoy-connect-phase", function (event) {
+        var phase = event.detail && event.detail.phase;
+        if (phase === "opening") {
+          setStatus(messages.opening, false);
+        } else if (phase === "handed_off") {
+          btn.disabled = false;
+          setStatus(messages.handed_off, false);
+        }
+      });
+
       document.addEventListener("visibilitychange", function () {
         if (document.hidden) {
           setStatus(messages.opening, false);
+        } else if (btn.disabled) {
+          btn.disabled = false;
+          setStatus(messages.handed_off, false);
         }
       });
     })();

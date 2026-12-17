@@ -219,16 +219,18 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
       clearTimeout: vi.fn(),
     };
 
+    const onHandoff = vi.fn();
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "https://yeschoy.app/download",
       asWindow(win),
-      { missingAppTimeoutMs: 100 },
+      { missingAppTimeoutMs: 100, onHandoff },
     );
 
     blurHandler?.();
     timeoutCb?.();
     expect(assign).not.toHaveBeenCalled();
+    expect(onHandoff).toHaveBeenCalledTimes(1);
   });
 
   it("replaces unsafe fallback URL with the default HTTPS download URL", () => {

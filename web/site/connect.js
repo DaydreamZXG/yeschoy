@@ -105,6 +105,7 @@
       win.clearTimeout(timer);
       clearFallback();
       win.removeEventListener?.("blur", onBlur);
+      options.onHandoff?.();
     };
     win.addEventListener("blur", onBlur);
     options.onOpening?.();
@@ -135,6 +136,7 @@
       navigateDeepLinkWithDownloadFallback(deepLink, fallbackUrl, window, {
         missingAppTimeoutMs: timeoutMs,
         onOpening: () => dispatchPhase("opening"),
+        onHandoff: () => dispatchPhase("handed_off"),
         onFallbackDownload: () => dispatchPhase("redirect_download")
       });
     }
@@ -166,7 +168,12 @@
   const scriptEl = document.currentScript;
   const downloadOverride = scriptEl instanceof HTMLScriptElement ? scriptEl.dataset.downloadUrl?.trim() : void 0;
   const api = createYeschoyConnect({
-    downloadUrl: downloadOverride || void 0
+    downloadUrl: downloadOverride || void 0,
+    dispatchPhase: (phase) => {
+      document.dispatchEvent(
+        new CustomEvent("yeschoy-connect-phase", { detail: { phase } })
+      );
+    }
   });
   window.YeschoyConnect = api;
   function shouldAutoLaunchFromDesktop() {
