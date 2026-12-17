@@ -9,7 +9,7 @@ code from the following project, used under its own license.
 
 - Source / 来源: <https://github.com/farion1231/cc-switch>
 - License / 许可: MIT, Copyright (c) 2025 Jason Young
-- Commit / 提交: `74136b06f997d59f3f5847bb4529596e30b52ba9` (tag `v4.0.52`)
+- Commit / 提交: `3580f33c0860df60035ef643aeb44f96ca0c805b` (tag `v4.0.57`)
 
 **What comes from it / 来自它的部分**
 

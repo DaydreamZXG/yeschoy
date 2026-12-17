@@ -112,7 +112,7 @@ mod tests {
         (
             "providers/codex_responses_sse.rs",
             include_str!("providers/codex_responses_sse.rs"),
-            "acc91eaa165595d5d6f9e7504fa020a310347a8bc56239ce33d1ff6085f1a301",
+            "8010bb6320e13170c5a5ac1a6bbcfb5f81aa950db0ffdac8ac728d9407e1ecc0",
         ),
         (
             "providers/inline_think.rs",
@@ -122,22 +122,22 @@ mod tests {
         (
             "providers/reasoning_bridge.rs",
             include_str!("providers/reasoning_bridge.rs"),
-            "a8fb6ac31261daf52012282c5c1b8aa822c190dd79f1dbd4cc24e0f92c5e13a6",
+            "8607e9bd5bd48f404eda3755711614293b7851b457bbca5360fd5e1c745cfb30",
         ),
         (
             "providers/streaming.rs",
             include_str!("providers/streaming.rs"),
-            "b18a73bc5bff34e0245bd1b6b1cfb2da45bdf20dd635a70f111cb58ec02e71cd",
+            "b730878b336b4780bba05435d7bee61623a00c237de3fb8fc1b755d1a624d5f1",
         ),
         (
             "providers/streaming_codex_anthropic.rs",
             include_str!("providers/streaming_codex_anthropic.rs"),
-            "247f30d51f82bb96fb310a7647c057fab60d70b9052172c56ff5666626622b97",
+            "d18396671a62e1e104b1ef87a2144d6624c72e1fd01f3ec71ea6e5f622f1bdd2",
         ),
         (
             "providers/streaming_codex_chat.rs",
             include_str!("providers/streaming_codex_chat.rs"),
-            "98a016a165c0aa2a4bd4c38e19d8d053810d867d75b84e1c5fa9aa6c89167e0c",
+            "b1c6e0a67e770fd63e8ea7749060fc011b436c6d0d140f41fd5a74cb70e6f60b",
         ),
         (
             "providers/transform.rs",
@@ -147,27 +147,27 @@ mod tests {
         (
             "providers/transform_codex_anthropic.rs",
             include_str!("providers/transform_codex_anthropic.rs"),
-            "927da4dcd7f88a8541f68e111a4fc7ed94f1956859cffb2587f93302fdb56ac5",
+            "b8e53542bec107599da3b195c41de5de864c8184d00eef5ab20f502032f37ba6",
         ),
         (
             "providers/transform_codex_chat.rs",
             include_str!("providers/transform_codex_chat.rs"),
-            "0afe55e7d9b3b865e1715ad26a5a3871a1903709a7d92ce6cd834aa296df24ac",
+            "296219082086b62a89ed1bb58779565fa7875d67a1f681e3954d11b26a410e31",
         ),
         (
             "providers/transform_codex_chat/tests.rs",
             include_str!("providers/transform_codex_chat/tests.rs"),
-            "efd96a9e1866a3216ee317c24d5f1cdd3cad6ddec88fef4a3dd34725e7d52eb7",
+            "dffeeeedba6735c38d0c05f1596aff5f6ffa61200b0a62a6f8b93d793156ef44",
         ),
         (
             "providers/transform_responses.rs",
             include_str!("providers/transform_responses.rs"),
-            "0696d4b8d5c593d3e3917f57d99442fce93a1c340e21eeda0ee0883b037ae31d",
+            "4ddde52122457cd3bb123056c37dc2deb72c3f495f2024b0fdb1d2b16437c33f",
         ),
         (
             "providers/transform_responses/tests.rs",
             include_str!("providers/transform_responses/tests.rs"),
-            "5d3b9b0ddc9b18b155ce5d27383ed1ebc48a5c156c8df60cf813627eddbf341f",
+            "eb88daa89d9c10c99b35d92ed01cd4e81ed2001a320fba8462ed8464c1b6f3bc",
         ),
         (
             "sse.rs",
@@ -182,7 +182,7 @@ mod tests {
         (
             "tool_media.rs",
             include_str!("tool_media.rs"),
-            "c9c66b2ab9b21502589d286706cef0f54ab46c09f6bf76d744394008975c2556",
+            "e0c66c3c2cd9e4e8c1fc2a15ab6eeb81b79ff22fc07be7568d9e3fb4bf41432e",
         ),
         (
             "types.rs",

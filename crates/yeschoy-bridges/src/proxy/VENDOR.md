@@ -1,7 +1,7 @@
 # vendored 自 cc-switch
 
 来源：`github.com/farion1231/cc-switch`
-提交：`74136b06f997d59f3f5847bb4529596e30b52ba9`（tag `v4.0.52`，2026-12-10）
+提交：`3580f33c0860df60035ef643aeb44f96ca0c805b`（tag `v4.0.57`，2026-12-17）
 取回日期：2026-12-17
 
 ## 规矩
@@ -65,21 +65,21 @@ shasum -a 256 $(find . -name '*.rs' ! -name mod.rs | sed 's|^\./||' | sort)
 | `providers/codex_chat_history.rs` | `4cd3ae069a8857c5073221f6d69d8e32b868677915d3771b226b12f744c6157a` |
 | `providers/codex_chat_tool_history.rs` | `31ea22a5ecb5a450a307609884f63dcaac322c0b48b2275bcc52f9797b38f31c` |
 | `providers/codex_compaction.rs` | `1a6102b612ee1fc871e0fcf4ed75d43794267e2b6c7fbe4441c917d30014add5` |
-| `providers/codex_responses_sse.rs` | `acc91eaa165595d5d6f9e7504fa020a310347a8bc56239ce33d1ff6085f1a301` |
+| `providers/codex_responses_sse.rs` | `8010bb6320e13170c5a5ac1a6bbcfb5f81aa950db0ffdac8ac728d9407e1ecc0` |
 | `providers/inline_think.rs` | `6c9da28dea48980a0334016b801926842f031b3e3bc7e35ccd7dd61e71062617` |
-| `providers/reasoning_bridge.rs` | `a8fb6ac31261daf52012282c5c1b8aa822c190dd79f1dbd4cc24e0f92c5e13a6` |
-| `providers/streaming.rs` | `b18a73bc5bff34e0245bd1b6b1cfb2da45bdf20dd635a70f111cb58ec02e71cd` |
-| `providers/streaming_codex_anthropic.rs` | `247f30d51f82bb96fb310a7647c057fab60d70b9052172c56ff5666626622b97` |
-| `providers/streaming_codex_chat.rs` | `98a016a165c0aa2a4bd4c38e19d8d053810d867d75b84e1c5fa9aa6c89167e0c` |
+| `providers/reasoning_bridge.rs` | `8607e9bd5bd48f404eda3755711614293b7851b457bbca5360fd5e1c745cfb30` |
+| `providers/streaming.rs` | `b730878b336b4780bba05435d7bee61623a00c237de3fb8fc1b755d1a624d5f1` |
+| `providers/streaming_codex_anthropic.rs` | `d18396671a62e1e104b1ef87a2144d6624c72e1fd01f3ec71ea6e5f622f1bdd2` |
+| `providers/streaming_codex_chat.rs` | `b1c6e0a67e770fd63e8ea7749060fc011b436c6d0d140f41fd5a74cb70e6f60b` |
 | `providers/transform.rs` | `53cb7051c227421deceed7b3e1cf7b6ddf942954f9a8c1356203dcb67e473ca8` |
-| `providers/transform_codex_anthropic.rs` | `927da4dcd7f88a8541f68e111a4fc7ed94f1956859cffb2587f93302fdb56ac5` |
-| `providers/transform_codex_chat.rs` | `0afe55e7d9b3b865e1715ad26a5a3871a1903709a7d92ce6cd834aa296df24ac` |
-| `providers/transform_codex_chat/tests.rs` | `efd96a9e1866a3216ee317c24d5f1cdd3cad6ddec88fef4a3dd34725e7d52eb7` |
-| `providers/transform_responses.rs` | `0696d4b8d5c593d3e3917f57d99442fce93a1c340e21eeda0ee0883b037ae31d` |
-| `providers/transform_responses/tests.rs` | `5d3b9b0ddc9b18b155ce5d27383ed1ebc48a5c156c8df60cf813627eddbf341f` |
+| `providers/transform_codex_anthropic.rs` | `b8e53542bec107599da3b195c41de5de864c8184d00eef5ab20f502032f37ba6` |
+| `providers/transform_codex_chat.rs` | `296219082086b62a89ed1bb58779565fa7875d67a1f681e3954d11b26a410e31` |
+| `providers/transform_codex_chat/tests.rs` | `dffeeeedba6735c38d0c05f1596aff5f6ffa61200b0a62a6f8b93d793156ef44` |
+| `providers/transform_responses.rs` | `4ddde52122457cd3bb123056c37dc2deb72c3f495f2024b0fdb1d2b16437c33f` |
+| `providers/transform_responses/tests.rs` | `eb88daa89d9c10c99b35d92ed01cd4e81ed2001a320fba8462ed8464c1b6f3bc` |
 | `sse.rs` | `e811d69ffeff3efb9954a23d22932a4cc6972f39c6b294f077b8dd1ab59399a3` |
 | `thinking_optimizer.rs` | `8cd8af3a7d187be86d1b716ef4300ba684b781cd5c2d8ccee044f4be98bcd075` |
-| `tool_media.rs` | `c9c66b2ab9b21502589d286706cef0f54ab46c09f6bf76d744394008975c2556` |
+| `tool_media.rs` | `e0c66c3c2cd9e4e8c1fc2a15ab6eeb81b79ff22fc07be7568d9e3fb4bf41432e` |
 | `types.rs` | `7676969e332b1a90bd4bca1cabf3043f78ef96e9ffa6e39a58714f2cb5130383` |
 | `usage/parser.rs` | `2e4494e2a5874af3908683eab3a1fdece6e25b8ca030559d3fc4a30c5bfa02b7` |
 
@@ -98,7 +98,7 @@ vendored 的文件带来了四个直接依赖。**四个的对应版本都已在
 **再 vendor 新文件时预期还会冒出依赖**。判断标准：先查
 `~/.cargo/registry/cache/` 有没有，有就只改 lock、不动网络。
 
-2026-12 同步到 `v4.0.52` 时文件从 12 个变成 24 个，没有带来新依赖，`Cargo.lock` 没动：
+2026-12 同步到 `v4.0.52`、再到 `v4.0.57` 时文件从 12 个变成 24 个，没有带来新依赖，`Cargo.lock` 没动：
 新文件用到的 `base64`、`sha2`、`tokio`、`log` 本来就在。
 
 ## 刻意没取的上游文件
@@ -148,3 +148,4 @@ NO_PROXY=127.0.0.1,localhost cargo test -p yeschoy-bridges --lib
 | --- | --- | --- |
 | 2026-09-20 | `06082e18`（main，2026-09-15） | 首次按「原样拷贝、包着调用」取回，12 个文件 |
 | 2026-12-17 | `74136b06`（`v4.0.52`，2026-12-10） | 24 个文件。`responses_to_chat_completions_with_reasoning` 多了第三个参数（`codex_responses_bridge.rs` 传 `true`，行为照旧）；`resolve_reasoning_effort` 在请求没带 `thinking` 时把档位降到最低档（`claude_bridge/chat.rs` 的 DeepSeek `max` 改成只在上游解析出 `xhigh` 时才还原，测试跟着改） |
+| 2026-12-17 | `3580f33c`（`v4.0.57`，2026-12-17） | 文件集合不变，11 个文件有更新，我们这边一行没改。带上了 `v4.0.52` 之后的修复，其中 #10650 把 Codex 的时间提醒留在历史原位、不再拼进 system —— 拼进去的话每来一条提醒，Anthropic 的缓存就从头断一次 |
