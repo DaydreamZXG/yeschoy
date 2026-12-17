@@ -2791,6 +2791,24 @@ describe("接入 Cursor++", () => {
     expect(screen.queryByTestId("kaifan-join-cursorpp-guide")).toBeNull();
   });
 
+  // 连的这一家只带得动一部分人：以前灰掉的卡片点不了，也没有去换一家的路。
+  it("这个站只有一部分同学：说清一次只能连一家，给一个去换一家厂商的按钮", async () => {
+    found([target("claude_desktop")]);
+    const { onReconnect } = setup();
+    const note = await screen.findByTestId("kaifan-join-switch-vendor");
+    expect(note).toHaveTextContent("一次只能连一家");
+    expect(note).toHaveTextContent("已经接好的应用照旧用原来那家");
+    fireEvent.click(within(note).getByRole("button", { name: /换一家厂商/ }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("一个同学都没有时只提示去授权登录，不再多一条换厂商", async () => {
+    found([target("claude_desktop")]);
+    setup({ models: [] });
+    await screen.findByTestId("kaifan-join-auth-prompt");
+    expect(screen.queryByTestId("kaifan-join-switch-vendor")).toBeNull();
+  });
+
   it("所有同学都不可选时提示用户授权登录，点按钮直达授权连接", async () => {
     found([target("claude_desktop")]);
     const { onReconnect } = setup({ models: [] });

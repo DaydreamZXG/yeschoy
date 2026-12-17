@@ -106,6 +106,8 @@ export function JoinPick({
   } = pricing;
   const { spotting, spot, pointOut } = activate;
   const nobodyHere = people.every((id) => !cast[id]);
+  // 现在连的这一家只带得动一部分人：给一条去换一家的路，不让人对着灰掉的卡片没处去。
+  const someoneMissing = !nobodyHere && people.some((id) => !cast[id]);
   return (
     <>
       <header className="join-head">
@@ -405,6 +407,22 @@ export function JoinPick({
                 );
               })}
             </div>
+            {someoneMissing && (
+              <p
+                className="mend"
+                role="note"
+                data-testid="kaifan-join-switch-vendor"
+              >
+                {t("screens.join.switchVendor")}
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={() => onReconnect()}
+                >
+                  {t("screens.join.switchVendorGo")}
+                </button>
+              </p>
+            )}
             {alongUnlocked && (
               <JoinAlong
                 pricing={pricing}

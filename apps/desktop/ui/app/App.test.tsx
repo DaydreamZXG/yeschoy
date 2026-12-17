@@ -652,6 +652,21 @@ describe("开饭首页自己会做的事", () => {
     );
   });
 
+  // 连上一家之后，首页以前只剩「接入」：想换一家厂商没有看得见的入口。
+  it("已经连着一家时首页有「换一家厂商」：打开完整连接页，不直接跳浏览器", async () => {
+    vi.mocked(openStationConnectPage).mockClear();
+    render(<App />);
+    const sheet = screen.getByTestId("kaifan-connect");
+    expect(sheet).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(await screen.findByTestId("kaifan-go-other"));
+    expect(screen.getByTestId("kaifan-go-other")).toHaveTextContent(
+      "换一家厂商",
+    );
+    expect(sheet).toHaveAttribute("aria-hidden", "false");
+    expect(sheet).toHaveAttribute("data-step", "url");
+    expect(openStationConnectPage).not.toHaveBeenCalled();
+  });
+
   it("没有新版本：不提这件事", () => {
     render(<App />);
     expect(screen.queryByTitle("有新版本")).toBeNull();
