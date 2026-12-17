@@ -57,6 +57,14 @@ pub(crate) async fn app_data_purge(
         }
         crate::claude_login_takeover::restore().map_err(|_| "claude_login_restore_failed")?;
         forget_secrets().map_err(|()| "secure_storage_unavailable")?;
+        // 登录项指着的是马上要删掉的程序。删不掉不拦卸载：留下的只是一条
+        // 登录时什么都拉不起来的登记。
+        if let Err(failure) = crate::login_item::disable() {
+            log::warn!(
+                "data_purge stage=login_item_left reason={}",
+                failure.reason_code()
+            );
+        }
         let root = crate::storage::root().ok_or("data_root_unavailable")?;
         let nonce = new_nonce().ok_or("purge_unavailable")?;
         write_marker(&root, &nonce).map_err(|()| "purge_unavailable")?;

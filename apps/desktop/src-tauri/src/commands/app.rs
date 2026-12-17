@@ -1,4 +1,4 @@
-//! 客户端自身：退出与后台、界面语言与外观、彻底卸载。
+//! 客户端自身：退出与后台、界面语言与外观、开机自启、彻底卸载。
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -10,6 +10,7 @@ const MAX_CLIPBOARD_BYTES: usize = 512 * 1024;
 
 use crate::data_purge::{self, PurgeRequest};
 use crate::exit_restore::ExitResponse;
+use crate::login_item;
 use crate::shutdown_coordinator::global as shutdown;
 use crate::ui_language::Language;
 use crate::window_appearance::Palette;
@@ -128,6 +129,58 @@ pub(crate) fn app_ui_language_set(app: AppHandle, language: Language) -> bool {
 #[tauri::command]
 pub(crate) fn app_ui_theme_set(app: AppHandle, theme: Palette) -> bool {
     crate::window_appearance::app_ui_theme_set(&app, theme)
+}
+
+/// 「开机自动启动」在系统里的真实状态。不另存一份：系统里登记着才算开着。
+/// 默认是开着的：第一次启动时登记一次（`login_item::enable_by_default`）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LoginLaunch {
+    enabled: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn app_login_launch_read() -> LoginLaunch {
+    let enabled = tokio::task::spawn_blocking(login_item::is_enabled)
+        .await
+        .unwrap_or(false);
+    LoginLaunch { enabled }
+}
+
+/// 拨开关。成了回拨完之后系统里的状态；没成回原因码，系统里什么都没变。
+#[tauri::command]
+pub(crate) async fn app_login_launch_set(enabled: bool) -> Result<LoginLaunch, String> {
+    tokio::task::spawn_blocking(move || {
+        let switched = if enabled {
+            login_item::enable()
+        } else {
+            login_item::disable()
+        };
+        match switched {
+            Ok(()) => {
+                // 用户亲手拨过了：「默认开着」从此不再插手。
+                if let Some(state) = crate::storage::state_dir() {
+                    login_item::settle_default(&state);
+                }
+                Ok(LoginLaunch {
+                    enabled: login_item::is_enabled(),
+                })
+            }
+            Err(failure) => {
+                log::warn!(
+                    "login_item stage=switch_failed reason={}",
+                    failure.reason_code()
+                );
+                Err(failure.reason_code().to_owned())
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        login_item::LoginItemFailure::WriteFailed
+            .reason_code()
+            .to_owned()
+    })?
 }
 
 #[tauri::command]

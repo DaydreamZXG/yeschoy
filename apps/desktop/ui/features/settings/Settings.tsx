@@ -7,7 +7,11 @@ import type {
 import { DESKTOP_DOWNLOAD_PAGE_URL } from "../../domain/distribution/desktopDownload";
 import { copyText } from "../../platform/clipboard";
 import { isReasonCode } from "../../platform/ipc/contract";
-import { purgeAllData } from "../../platform/ipc/desktop";
+import {
+  purgeAllData,
+  readLoginLaunch,
+  setLoginLaunch,
+} from "../../platform/ipc/desktop";
 import {
   LANGUAGE_NAME,
   SUPPORTED_LANGUAGES,
@@ -21,6 +25,7 @@ import type { CheckReport } from "../../domain/diagnostics/checkup";
 import { Drawer } from "../../shared/Drawer";
 import { FaultNote } from "../../shared/FaultNote";
 import { SettingsL10nSection } from "./SettingsL10nSection";
+import { decodeLoginLaunch } from "./loginLaunch";
 import {
   reportFault,
   type ReportedFault,
@@ -88,7 +93,7 @@ interface Props {
 type Said = { text: string; mood: Mood; fault?: ReportedFault };
 
 /**
- * 设置：换站点、体检、外观/声音/语言、把应用改回原样、更新。
+ * 设置：换站点、体检、外观/声音/语言、把应用改回原样、更新、开机自启。
  *
  * 每一行都是「左边一句人话，右边一个按钮」。会改掉东西的两件事
  * （退出登录、把应用改回原样）点第一下只是问一句，说清后果，再点才做。
@@ -121,6 +126,9 @@ export function Settings({
   const [leaving, setLeaving] = useState(false);
   const [muted, setMute] = useState(isMuted);
   const [theme, setTheme] = useState(currentTheme);
+  /** 开机自动启动：系统里现在是开是关。还没问到、或者问不出来是 `null`。 */
+  const [loginLaunch, setLoginLaunchNow] = useState<boolean | null>(null);
+  const [switchingLaunch, setSwitchingLaunch] = useState(false);
   /** 诊断信息：正在收集、收到的全文、复制成没成。 */
   const [diag, setDiag] = useState<{
     busy: boolean;
@@ -132,6 +140,26 @@ export function Settings({
     setSaid(null);
     setAsking(null);
     setDiag({ busy: false, text: "", copied: null });
+    // 关上就忘掉：下次打开重新问系统，问到之前不让拨。
+    setLoginLaunchNow(null);
+  }, [open]);
+
+  // 每次打开都问一遍系统：用户可能在系统设置或任务管理器里把它关了。
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void (async () => {
+      let enabled: boolean | null = null;
+      try {
+        enabled = decodeLoginLaunch(await readLoginLaunch());
+      } catch {
+        // 问不出来就是不知道，开关不让拨。
+      }
+      if (live && enabled !== null) setLoginLaunchNow(enabled);
+    })();
+    return () => {
+      live = false;
+    };
   }, [open]);
 
   const language = (SUPPORTED_LANGUAGES as readonly string[]).includes(
@@ -168,6 +196,40 @@ export function Settings({
       });
       setPurging(false);
     }
+  };
+
+  // 开机自启：拨完以系统里的真实状态为准，没拨成说清是哪一种。
+  const switchLoginLaunch = async () => {
+    if (loginLaunch === null || switchingLaunch) return;
+    const want = !loginLaunch;
+    setAsking(null);
+    setSwitchingLaunch(true);
+    let failure: string | null = null;
+    try {
+      const now = decodeLoginLaunch(await setLoginLaunch(want));
+      if (now === null) failure = "login_item_bad_reply";
+      else {
+        setLoginLaunchNow(now);
+        if (now !== want) failure = "login_item_not_applied";
+      }
+    } catch (error) {
+      failure = isReasonCode(error) ? error : "unknown_error";
+    }
+    setSwitchingLaunch(false);
+    setSaid(
+      failure === null
+        ? {
+            text: t(`screens.settings.loginLaunch.${want ? "on" : "off"}`),
+            mood: "happy",
+          }
+        : {
+            text: t(`screens.settings.loginLaunch.fail.${failure}`, {
+              defaultValue: t("screens.settings.loginLaunch.fail.generic"),
+            }),
+            mood: "panic",
+            fault: reportFault({ area: "autostart", code: failure }),
+          },
+    );
   };
 
   const logout = async () => {
@@ -772,6 +834,22 @@ export function Settings({
         </div>
       </section>
       <section>
+        <div className="set" data-testid="kaifan-settings-login-launch">
+          <span>
+            {t("screens.settings.loginLaunch.label")}
+            <small>{t("screens.settings.loginLaunch.note")}</small>
+          </span>
+          <button
+            type="button"
+            className="tg"
+            role="switch"
+            aria-checked={loginLaunch === true}
+            aria-label={t("screens.settings.loginLaunch.label")}
+            disabled={loginLaunch === null || switchingLaunch}
+            data-testid="kaifan-settings-login-launch-switch"
+            onClick={() => void switchLoginLaunch()}
+          />
+        </div>
         <div className="set" data-testid="kaifan-settings-quit">
           <span>
             {t("screens.settings.quit")}

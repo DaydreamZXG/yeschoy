@@ -951,6 +951,16 @@
         "apps": "Only apps you choose to connect are changed. Their earlier settings are kept so you can put them back any time.",
         "reports": "Usage records, errors and checkup results are never uploaded on their own."
       },
+      "loginLaunch": {
+        "label": "Start at login",
+        "note": "Starts quietly in the background after a restart, with no window, so connected apps keep working without reopening the app.",
+        "on": "Done. I'll start quietly in the background when you sign in.",
+        "off": "Done. I won't start at login. After a restart, open me so connected apps can connect.",
+        "fail": {
+          "generic": "That switch didn't change. The system didn't let me. Try again.",
+          "login_item_not_installed": "Move YesChoy into the Applications folder and open it from there first. Then this switch will work."
+        }
+      },
       "quit": "Quit the app",
       "quitNote": "Closing the window only sends it to the background, so connected apps keep working. Quit here to exit fully; you will be asked what to do with app settings first.",
       "purge": {

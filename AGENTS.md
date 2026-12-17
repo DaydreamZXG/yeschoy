@@ -119,12 +119,12 @@ apps/desktop/ui/         React 渲染进程（Vite root = apps/desktop/ui，入�
 apps/desktop/src-tauri/  Tauri 应用壳（crate yeschoy-desktop，lib 名 yeschoy_desktop_lib）
   src/main.rs            12 行：先拦截 credential-helper、purge-after-exit 两个子命令，再 run()
   src/lib.rs             组合根：Builder、插件、state、启动时恢复本地转发、关闭/退出流程
-  src/commands/          全部 43 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
+  src/commands/          全部 47 条 Tauri IPC 命令（按领域分文件），commands/mod.rs 是唯一 generate_handler!
   src/                   其余 10 个 app 层模块：app_update、data_purge、deep_link、exit_restore_guards、feedback、ipc_contract、linux_renderer、native_shell、station_upstream、tauri_events、update_channel、window_appearance
   tauri.conf.json 及 overlay、capabilities/default.json、update-channels.json、community-updater.pub、windows/、wix/
 crates/                  11 个零 tauri 依赖的领域 crate
   yeschoy-registry/      13 个接入应用的唯一清单（ToolId + TOOLS + 前端派生 4 字段），快照在 contracts/tool-registry.golden.json
-  yeschoy-platform/      legacy、logging、log_digest（排障摘要：ui_fault 错误行、警告合并、脱敏）、platform、shutdown_coordinator、storage、ui_language、origin_rules、events（EventSink）
+  yeschoy-platform/      legacy、logging、log_digest（排障摘要：ui_fault 错误行、警告合并、脱敏）、login_item（开机自启的登录项）、platform、shutdown_coordinator、storage、ui_language、origin_rules、events（EventSink）
   yeschoy-net/           net_route（系统代理与不重发路由）
   yeschoy-catalog/       model_catalog、provider_presets、tool_model_profile（include_str! 编入 contracts/model-catalog.json）
   yeschoy-station/       account_v2（含 neutral、app_token、key_session）、connectivity*、probe_marks、request_diagnostics、station_*、upstream_auth
@@ -189,6 +189,7 @@ docs/                    协议、契约、站长指南、发布说明；docs/ar
 - **关闭与退出**：
   - `CloseRequested` 一律被拦下，不会直接退出。关窗（窗口自带的关闭按钮、⌘W、Alt+F4）默认进轻量后台：托盘图标（macOS 是菜单栏图标）出来，主窗口整个销毁，本地转发照常在线；点托盘、程序坞图标、第二次启动或网页发来连接请求时，按 `tauri.conf.json` 的配置重建窗口。窗口的释放和重建在 `native_shell.rs`（`release_to_tray`、`show_main_window`；深链用不抢焦点的 `restore_released_window`，重建后收到的链接等界面发来 `station-trust-sync` 再处理）。重建失败时托盘保留，销毁最后一个窗口引起的那次 `ExitRequested` 由 `take_window_release` 认出来并拦住。托盘建不出来时退回最小化。
   - 要退出走托盘菜单的「退出…」、系统退出（⌘Q、任务栏）或设置里的「退出客户端」：Windows 弹原生 MessageBox，其他平台向前端发 `yeschoy://close-choice`，界面里是 `Shutdown.tsx` 的对话框。还原失败后再关窗也会问，不会直接释放界面。
+  - **开机自启**（设置里的开关，默认开：第一次启动时由 `login_item::enable_by_default` 登记一次，在 `state/login-item-default-settled` 留记号，之后不再替用户拨；用户自己拨过也留这个记号，关掉的不会又被打开；开发构建不登记）：`yeschoy_platform::login_item` 在系统里登记「这个可执行文件 + `--launched-at-login`」，不引第三方库。macOS 是 `~/Library/LaunchAgents/com.yeschoy.desktop.login-item.plist`，Windows 是 `HKCU\…\CurrentVersion\Run` 下名为 `YesChoy` 的值，Linux 是 `$XDG_CONFIG_HOME/autostart/yeschoy.desktop`。带着这个参数起来的进程不建窗口（`lib.rs` 把窗口配置的 `create` 关掉），直接待在托盘里，和轻量后台是同一个状态；已经开着时登录项再拉一次，第二实例的回调不把窗口拽出来。「开着」指登记在、而且指向现在这个可执行文件；挪了位置由启动时的 `follow_executable` 改过来（开发构建不跟，免得 `target/` 下的程序把正式安装的登记抢走）。要清掉它的地方有三处，值名改了都要跟着改：`data_purge.rs`（彻底卸载）、`windows/installer-hooks.nsh` 和 `windows/installer.nsi`（真卸载时删，升级时不删）。界面语言顺带落了盘（`state/ui-language`），因为登录时带起来的那一次没有界面，托盘的字只能照上次记下的写。
   - 平常的选择只有「恢复原设置并退出」「后台运行」「取消」，没有「直接退出」：不还原就退出的话，靠本机转发的 Codex 和 Claude 桌面版会指向一个没人运行的转发。
   - 退出时只有用户选「恢复原设置并退出」才会还原设置（`begin_user_shutdown(…, true)`）。应用内更新只做 `request_shutdown` 和 `drain_desktop_runtimes`；Windows 安装器要求关闭时走 `begin_user_shutdown(…, false)`。这两条路**永远不还原用户设置**，有测试守着（`exit_restore.rs`）。
   - 还原失败时应用保持运行，可以重试，也可以选「保留剩余设置并退出」（只有这时才出现这个选项）。

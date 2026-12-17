@@ -52,6 +52,32 @@ describe("Windows installer localization", () => {
     expect(build).toContain("-DWEBVIEW2_BOOTSTRAPPER=");
   });
 
+  it("removes the launch-at-login entry on a real uninstall, under the name the app registered", () => {
+    const hook = readSource(
+      "apps/desktop/src-tauri/windows/installer-hooks.nsh",
+    );
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
+    const native = readSource("crates/yeschoy-platform/src/login_item.rs");
+
+    // 值名只在客户端里定一次；安装器删的必须是同一个。
+    const name = /pub\(super\) const NAME: &str = "([^"]+)";/.exec(native)?.[1];
+    expect(name).toBe("YesChoy");
+    const run = `DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${name}"`;
+    const approved = `DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "${name}"`;
+    for (const source of [hook, standalone]) {
+      expect(source).toContain(run);
+      expect(source).toContain(approved);
+    }
+    // 升级也会跑卸载钩子：那时不能删，不然用户开着的开关每升一次级就关一次。
+    const guarded = hook.slice(
+      hook.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"),
+      hook.indexOf(run),
+    );
+    expect(guarded.trimEnd().endsWith("${If} $UpdateMode <> 1")).toBe(true);
+  });
+
   it("stops every supported installed executable before an upgrade writes files", () => {
     const hook = readSource(
       "apps/desktop/src-tauri/windows/installer-hooks.nsh",

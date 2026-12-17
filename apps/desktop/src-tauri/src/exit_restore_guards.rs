@@ -52,6 +52,33 @@ fn exit_restore_updater_and_native_windows_entries_remain_distinct() {
     assert!(normal.contains("blocking_normal_quit"));
 }
 
+/// 关窗口（macOS 左上角的红色按钮、⌘W，Windows 的关闭按钮、Alt+F4）进轻量后台：
+/// 界面释放，托盘出来，本地转发照常在线。它不是退出，也不问设置怎么办 ——
+/// 只有上一次还原失败、用户还欠一个回答时才问。
+#[test]
+fn closing_the_window_releases_it_to_the_lightweight_background() {
+    let lib = include_str!("lib.rs");
+    let handler = function_body(lib, ".on_window_event(|window, event|");
+    assert!(handler.contains("WindowEvent::CloseRequested"));
+    assert!(handler.contains("api.prevent_close();"));
+    // 提问只出现在「正在退出」那一支里，而且在进后台之前就 return 了。
+    let (before, otherwise) = handler
+        .split_once("if shutdown().is_shutting_down()")
+        .expect("the close handler distinguishes a shutdown in progress");
+    assert!(!before.contains("request_close_choice"));
+    let background = otherwise
+        .rfind("background_desktop_window(window)")
+        .expect("closing the window goes to the lightweight background");
+    assert!(otherwise[..background].contains("return;"));
+    assert!(!otherwise[background..].contains("request_close_choice"));
+    for quits in ["begin_user_shutdown", "app.exit(", "restore_connection"] {
+        assert!(!handler.contains(quits), "{quits}");
+    }
+    // 进后台就是把窗口交给托盘，别的什么都不动。
+    let background = function_body(lib, "pub(crate) fn background_desktop_window");
+    assert!(background.contains("native_shell::release_to_tray(window)"));
+}
+
 #[test]
 fn exit_restore_fixture_binary_matches_current_sources() {
     // The isolated verifier may run this already-built test executable.

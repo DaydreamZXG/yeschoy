@@ -380,6 +380,13 @@ FunctionEnd
 ; 还有应用没恢复（connection-recovery 里有 .sealed）时，~/.yeschoy 和凭据都不动，只删日志：
 ; 那些应用的设置还是改过的样子，重装后要靠这些备份恢复，并收回站点发的密钥。
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; 「开机自动启动」登记的是刚删掉的这个程序（值名和客户端 login_item.rs 里的一致）。
+  ; 真卸载时不管勾没勾「删除应用数据」都拿掉；升级时不动，不然用户开着的开关
+  ; 每升一次级就被悄悄关掉一次。
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "YesChoy"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "YesChoy"
+  ${EndIf}
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     SetShellVarContext current

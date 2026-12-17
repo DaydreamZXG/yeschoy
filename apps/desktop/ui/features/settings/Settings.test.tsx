@@ -154,6 +154,98 @@ describe("Settings", () => {
     setMuted(false);
   });
 
+  describe("开机自动启动", () => {
+    const launchSwitch = () =>
+      screen.getByTestId("kaifan-settings-login-launch-switch");
+    /** 原生侧的假实现：`read` 回现在的状态，`set` 照 `answer` 回。 */
+    const native = (
+      enabled: boolean | undefined,
+      answer?: (wanted: boolean) => unknown,
+    ) =>
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "app_login_launch_read")
+          return enabled === undefined ? undefined : { enabled };
+        if (command === "app_login_launch_set") {
+          const wanted = (args as { enabled: boolean }).enabled;
+          return answer ? answer(wanted) : { enabled: wanted };
+        }
+        return undefined;
+      });
+
+    it("打开设置时问系统现在是开是关，问到之前不让拨", async () => {
+      native(true);
+      show();
+      expect(launchSwitch()).toBeDisabled();
+      await waitFor(() =>
+        expect(launchSwitch()).toHaveAttribute("aria-checked", "true"),
+      );
+      expect(launchSwitch()).toBeEnabled();
+      expect(invoke).toHaveBeenCalledWith("app_login_launch_read");
+    });
+
+    it("问不出来：开关留在关的样子，而且拨不动", async () => {
+      native(undefined);
+      show();
+      await act(async () => {});
+      expect(launchSwitch()).toHaveAttribute("aria-checked", "false");
+      expect(launchSwitch()).toBeDisabled();
+    });
+
+    it("拨开：告诉原生侧，以它回的状态为准，再说一句", async () => {
+      native(false);
+      show();
+      await waitFor(() => expect(launchSwitch()).toBeEnabled());
+      await act(async () => {
+        fireEvent.click(launchSwitch());
+      });
+      expect(invoke).toHaveBeenCalledWith("app_login_launch_set", {
+        enabled: true,
+      });
+      expect(launchSwitch()).toHaveAttribute("aria-checked", "true");
+      await said("以后开机我自己在后台待命");
+
+      await act(async () => {
+        fireEvent.click(launchSwitch());
+      });
+      expect(invoke).toHaveBeenLastCalledWith("app_login_launch_set", {
+        enabled: false,
+      });
+      expect(launchSwitch()).toHaveAttribute("aria-checked", "false");
+      await said("开机不再自动启动");
+    });
+
+    it("没拨成：开关不动，说清原因，记一个错误", async () => {
+      native(false, () => Promise.reject("login_item_not_installed"));
+      show();
+      await waitFor(() => expect(launchSwitch()).toBeEnabled());
+      await act(async () => {
+        fireEvent.click(launchSwitch());
+      });
+      expect(launchSwitch()).toHaveAttribute("aria-checked", "false");
+      await said("先把 YesChoy 拖进「应用程序」文件夹");
+      expect(invoke).toHaveBeenCalledWith(
+        "diagnostics_fault_record",
+        expect.objectContaining({
+          fault: expect.objectContaining({
+            area: "autostart",
+            code: "login_item_not_installed",
+          }),
+        }),
+      );
+    });
+
+    it("原生侧说拨了却没变：照它说的画，不当成拨成了", async () => {
+      native(false, () => ({ enabled: false }));
+      show();
+      await waitFor(() => expect(launchSwitch()).toBeEnabled());
+      await act(async () => {
+        fireEvent.click(launchSwitch());
+      });
+      expect(launchSwitch()).toHaveAttribute("aria-checked", "false");
+      await said("这个开关没拨成");
+    });
+  });
+
   it("外观三档：点哪个就换成哪种，记在本机，也告诉原生侧", async () => {
     show();
     const row = screen.getByTestId("kaifan-settings-theme");
