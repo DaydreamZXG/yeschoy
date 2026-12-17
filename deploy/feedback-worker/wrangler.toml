@@ -1,0 +1,35 @@
+# YesChoy 反馈中转。部署步骤见 README.md。
+name = "yeschoy-feedback"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# issue 开在哪个仓库，写成 "所有者/仓库名"。
+# 公开仓库里用户写的内容所有人都看得到；想先筛一遍就填一个私有仓库。
+GITHUB_REPO = "DaydreamZXG/yeschoy"
+
+# GitHub 令牌不写在这里，用 `npx wrangler secret put GITHUB_TOKEN` 存。
+
+# 同一个来源（IP）每分钟最多 3 次。
+[[ratelimits]]
+name = "PER_SOURCE"
+namespace_id = "2001"
+
+  [ratelimits.simple]
+  limit = 3
+  period = 60
+
+# 全部来源加起来每分钟最多 20 次：有人换着 IP 刷，也刷不爆 GitHub 那边的额度。
+[[ratelimits]]
+name = "OVERALL"
+namespace_id = "2002"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+# 绑自己的域名时取消下面三行的注释（域名要已经托管在同一个 Cloudflare 账号下）。
+# workers.dev 的默认网址在国内经常打不开，正式用建议绑。
+# [[routes]]
+# pattern = "feedback.yeschoy.app"
+# custom_domain = true
