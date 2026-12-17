@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ROSTER, chibiOf } from "../../domain/roster/roster";
 import { hostOf } from "../../domain/station/station";
+import { isDismissKey } from "../../shared/dismiss";
 import { useTyped } from "../../shared/useTyped";
 
 interface Props {
@@ -42,7 +43,8 @@ export function TrustAsk({ origin, onAnswer }: Props) {
       data-testid="kaifan-trust"
       aria-hidden={!origin}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && origin && !busy) void answer(false);
+        if (isDismissKey(event.nativeEvent) && origin && !busy)
+          void answer(false);
       }}
     >
       <div

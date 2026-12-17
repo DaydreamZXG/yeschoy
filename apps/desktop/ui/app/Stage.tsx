@@ -219,6 +219,7 @@ export function Stage({
             sub: t("screens.home.unknownSub"),
             says: `${money}${t("screens.home.unknownSays")}`,
             go: t("screens.home.startGo"),
+            go2: t("screens.home.changeVendor"),
           };
         if (count > 0)
           return {
@@ -238,12 +239,14 @@ export function Stage({
               { count },
             )}`,
             go: t("screens.home.moreGo"),
+            go2: t("screens.home.changeVendor"),
           };
         return {
           hero: t("screens.home.startHero"),
           sub: t("screens.home.startSub"),
           says: `${money}${t("screens.home.startSays")}`,
           go: t("screens.home.startGo"),
+          go2: t("screens.home.changeVendor"),
         };
     }
   }, [
@@ -600,7 +603,12 @@ export function Stage({
               )}
               <i />
               {copy.go2 && (
-                <button type="button" className="go alt" onClick={onConnect}>
+                <button
+                  type="button"
+                  className="go alt"
+                  data-testid="kaifan-go-other"
+                  onClick={onConnect}
+                >
                   {copy.go2}
                 </button>
               )}

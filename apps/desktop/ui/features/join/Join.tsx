@@ -18,6 +18,7 @@ import { useJoinScan } from "./joinScan";
 import type { ProviderPreset } from "../../domain/station/providers";
 import { ROSTER, type RosterId } from "../../domain/roster/roster";
 import { stationKind } from "../../domain/diagnostics/report";
+import { isDismissKey, useBackdropDismiss } from "../../shared/dismiss";
 
 export type { Joined };
 
@@ -145,8 +146,8 @@ export function Join({
     if (open) panel.current?.focus();
   }, [open, stage]);
 
-  // 只有鼠标按下和抬起都落在弹窗外侧遮罩上时才关闭，避免在面板里拖选文字松手到外面时误关。
-  const backdropDown = useRef(false);
+  // 按下和松开都在面板外面才收起；把窗口点回前台的那一下也不算（见 `shared/dismiss`）。
+  const backdrop = useBackdropDismiss(onClose, !working);
 
   return (
     <div
@@ -154,16 +155,7 @@ export function Join({
       data-testid="kaifan-join"
       data-stage={stage}
       {...(open ? {} : { inert: "" })}
-      onMouseDown={(event) => {
-        backdropDown.current = event.target === event.currentTarget;
-      }}
-      onClick={(event) => {
-        const fromBackdrop = backdropDown.current;
-        backdropDown.current = false;
-        if (fromBackdrop && event.target === event.currentTarget && !working) {
-          onClose();
-        }
-      }}
+      {...backdrop}
     >
       <section
         className="panel glass jn"
@@ -174,7 +166,7 @@ export function Join({
         ref={panel}
         tabIndex={-1}
         onKeyDown={(event) => {
-          if (event.key === "Escape" && !working) onClose();
+          if (isDismissKey(event.nativeEvent) && !working) onClose();
         }}
       >
         {!working && (

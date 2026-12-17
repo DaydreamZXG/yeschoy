@@ -54,6 +54,18 @@ describe("openStationConnectPage", () => {
     });
     expect(invoke).toHaveBeenCalledWith("station_connect_page_open", {
       origin: "https://ai.example.com",
+      manual: false,
+    });
+  });
+
+  it("asks for the click-to-open page on a retry", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+
+    await openStationConnectPage("ai.example.com", { manual: true });
+
+    expect(invoke).toHaveBeenCalledWith("station_connect_page_open", {
+      origin: "https://ai.example.com",
+      manual: true,
     });
   });
 

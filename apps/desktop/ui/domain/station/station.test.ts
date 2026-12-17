@@ -14,6 +14,11 @@ describe("用户贴进来的网址", () => {
     ["example.com", "https://example.com"],
     ["  https://Example.com/console/token?x=1 ", "https://example.com"],
     ["EXAMPLE.com/", "https://example.com"],
+    // 中文输入法打出来的全角冒号、斜杠、句号、字母。
+    ["https：//example.com", "https://example.com"],
+    ["https：／／example．com／v1", "https://example.com"],
+    ["example。com", "https://example.com"],
+    ["ｅｘａｍｐｌｅ.com", "https://example.com"],
   ])("%s → %s", (raw, origin) => {
     expect(normalizeStationInput(raw)).toBe(origin);
   });

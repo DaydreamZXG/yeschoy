@@ -1,9 +1,14 @@
 import { canonicalStationHttpsOrigin } from "../../../../../web/connect/stationConnectPage";
 import { probeStation, type StationProbeResult } from "./stationProbe";
 
-/** 用户常常只贴域名、或者带着路径贴过来；只留下站点本身。 */
+/**
+ * 用户常常只贴域名、或者带着路径贴过来；只留下站点本身。
+ *
+ * 中文输入法开着的时候（Windows 上输入框默认就是），冒号、斜杠会打成全角的：
+ * 看着是个网址，却解析不出来。先把全角字符折回半角再认。
+ */
 export function normalizeStationInput(raw: string): string | null {
-  const text = raw.trim();
+  const text = raw.normalize("NFKC").trim();
   if (!text) return null;
   const withScheme = /^[a-z]+:\/\//i.test(text) ? text : `https://${text}`;
   try {
