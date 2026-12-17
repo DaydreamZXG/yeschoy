@@ -577,6 +577,8 @@
 }
 .jn .cd {
   height: 178px;
+  /* 只摆站上有的同学：人少的时候卡片不跟着拉满一整行。 */
+  max-width: 220px;
   padding-bottom: 8px;
 }
 .jn .cd img {
@@ -946,6 +948,15 @@
   color: #fff;
   background: rgba(255, 255, 255, 0.12);
   border-color: rgba(255, 255, 255, 0.28);
+}
+.strategy-pill.is-cheap[aria-pressed="true"] {
+  color: #9fd9ff;
+  background: rgba(79, 184, 255, 0.14);
+  border-color: rgba(79, 184, 255, 0.56);
+  box-shadow: 0 0 18px -8px rgba(79, 184, 255, 0.7);
+}
+.strategy-pill.is-cheap[aria-pressed="true"] small {
+  color: rgba(159, 217, 255, 0.85);
 }
 .strategy-pill.is-value[aria-pressed="true"] {
   color: #8dffcf;

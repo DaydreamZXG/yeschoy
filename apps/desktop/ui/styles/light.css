@@ -392,19 +392,31 @@
 [data-theme="light"] .jn .mend button {
   color: color-mix(in srgb, var(--c) 58%, #14204a);
 }
+/*
+ * 角色色拿来描边、铺底时用 --tint：别人的就是她自己的颜色；小黑的几乎是白的，
+ * 铺在浅底上选没选中看不出来，换成压暗的一档。
+ */
+[data-theme="light"] .cd,
+[data-theme="light"] .selected-pill,
+[data-theme="light"] .along-group {
+  --tint: var(--c);
+}
+[data-theme="light"] [data-who="grk"] {
+  --tint: color-mix(in srgb, var(--c) 42%, #14204a);
+}
 [data-theme="light"] .cd[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--c) 16%, #fff);
-  border-color: var(--c);
-  box-shadow: 0 10px 28px -12px var(--c);
+  background: color-mix(in srgb, var(--tint) 16%, #fff);
+  border-color: var(--tint);
+  box-shadow: 0 10px 28px -12px var(--tint);
 }
 [data-theme="light"] .cd[data-brought]:not([aria-pressed="true"]) {
-  background: color-mix(in srgb, var(--c) 10%, #fff);
-  border-color: color-mix(in srgb, var(--c) 55%, rgba(20, 32, 74, 0.16));
+  background: color-mix(in srgb, var(--tint) 10%, #fff);
+  border-color: color-mix(in srgb, var(--tint) 55%, rgba(20, 32, 74, 0.16));
 }
 [data-theme="light"] .cd .card-extra {
-  background: color-mix(in srgb, var(--c) 24%, #fff);
+  background: color-mix(in srgb, var(--tint) 24%, #fff);
   color: var(--ink);
-  border-color: color-mix(in srgb, var(--c) 55%, rgba(20, 32, 74, 0.18));
+  border-color: color-mix(in srgb, var(--tint) 55%, rgba(20, 32, 74, 0.18));
 }
 [data-theme="light"] .along-single {
   background: rgba(20, 32, 74, 0.03);
@@ -444,12 +456,15 @@
   border-color: var(--solid);
 }
 [data-theme="light"] .selected-pill {
-  background: color-mix(in srgb, var(--c) 14%, #fff);
-  border-color: color-mix(in srgb, var(--c) 45%, rgba(20, 32, 74, 0.16));
+  background: color-mix(in srgb, var(--tint) 14%, #fff);
+  border-color: color-mix(in srgb, var(--tint) 45%, rgba(20, 32, 74, 0.16));
 }
 [data-theme="light"] .selected-pill.is-primary {
-  background: color-mix(in srgb, var(--c) 22%, #fff);
-  border-color: var(--c);
+  background: color-mix(in srgb, var(--tint) 22%, #fff);
+  border-color: var(--tint);
+}
+[data-theme="light"] .along-dot {
+  background: var(--tint);
 }
 [data-theme="light"] .selected-tray-more {
   color: var(--dim);
@@ -476,7 +491,7 @@
 }
 [data-theme="light"] .along-group-count[data-active] {
   color: var(--ink);
-  background: color-mix(in srgb, var(--c) 24%, #fff);
+  background: color-mix(in srgb, var(--tint) 24%, #fff);
 }
 [data-theme="light"] .along-role-expand:hover {
   color: var(--ink);
@@ -496,8 +511,11 @@
   border-color: rgba(20, 32, 74, 0.1);
 }
 [data-theme="light"] .model-chip[data-checked] {
-  background: color-mix(in srgb, var(--c) 12%, #fff);
-  border-color: color-mix(in srgb, var(--c) 50%, rgba(20, 32, 74, 0.16));
+  background: color-mix(in srgb, var(--tint) 12%, #fff);
+  border-color: color-mix(in srgb, var(--tint) 50%, rgba(20, 32, 74, 0.16));
+}
+[data-theme="light"] .model-chip input[type="checkbox"] {
+  accent-color: var(--tint);
 }
 [data-theme="light"] .model-chip label {
   color: var(--dim);
@@ -538,6 +556,15 @@
   background: #fff;
   border-color: rgba(20, 32, 74, 0.28);
 }
+[data-theme="light"] .strategy-pill.is-cheap[aria-pressed="true"] {
+  color: #1c66b0;
+  background: rgba(28, 102, 176, 0.1);
+  border-color: rgba(28, 102, 176, 0.42);
+  box-shadow: none;
+}
+[data-theme="light"] .strategy-pill.is-cheap[aria-pressed="true"] small {
+  color: #1c66b0;
+}
 [data-theme="light"] .strategy-pill.is-value[aria-pressed="true"] {
   color: var(--ok-ink);
   background: rgba(17, 136, 90, 0.12);
@@ -566,8 +593,8 @@
 }
 [data-theme="light"] .role-plan-pill[aria-checked="true"] {
   color: var(--ink);
-  background: color-mix(in srgb, var(--c) 22%, #fff);
-  border-color: color-mix(in srgb, var(--c) 65%, rgba(20, 32, 74, 0.15));
+  background: color-mix(in srgb, var(--tint) 22%, #fff);
+  border-color: color-mix(in srgb, var(--tint) 65%, rgba(20, 32, 74, 0.15));
 }
 [data-theme="light"] .jn select.inp.join-select {
   background-color: rgba(255, 255, 255, 0.85);

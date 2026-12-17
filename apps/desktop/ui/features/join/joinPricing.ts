@@ -16,11 +16,13 @@ import {
   modelDisplayName,
 } from "../../domain/model-profiles/profile";
 import {
+  DEFAULT_PRICING_STRATEGY,
   bestSavingLabel,
   effectiveRatioOf,
   joinModel,
   modelRoom,
   pickPlanByStrategy,
+  pickTierByStrategy,
   pickedPlan,
   planLabelOf,
   plansForApp,
@@ -94,10 +96,14 @@ export function useJoinPricing({
   const [rolePlans, setRolePlans] = useState<Partial<Record<RosterId, string>>>(
     {},
   );
-  /** 选路策略：性价比优先（自动选低价）或质量优先（自动选高价）。 */
-  const [strategy, setStrategy] = useState<PricingStrategy | null>(null);
-  /** 步骤 1（选策略）与步骤 2（多选模型厂商）；多模型应用需先选策略和至少一家厂商后才展示下方区域。 */
+  /** 选路策略：没点过时亮着默认的性价比优先；用户亲手换过方案后是 null（哪个都不亮）。 */
+  const [strategy, setStrategy] = useState<PricingStrategy | null>(
+    DEFAULT_PRICING_STRATEGY,
+  );
+  /** 策略是用户亲手点的才盖过挑过、存过的方案；默认的那个只给还没定过方案的型号兜底。 */
   const [strategyPicked, setStrategyPicked] = useState(false);
+  const pickedStrategy = strategyPicked ? strategy : null;
+  /** 步骤 2（多选模型厂商）：多模型应用至少选一家厂商后才展示下方区域。 */
   const [pickedVendors, setPickedVendors] = useState<RosterId[]>([]);
   /** 用户点过就照他的；没点过时，有型号的方案被换了就先摊开给他看。 */
   const [showAlong, setShowAlong] = useState<boolean | null>(null);
@@ -108,7 +114,7 @@ export function useJoinPricing({
   useEffect(() => {
     setExtras({});
     setRolePlans({});
-    setStrategy(null);
+    setStrategy(DEFAULT_PRICING_STRATEGY);
     setStrategyPicked(false);
     setPickedVendors([]);
     setShowAlong(null);
@@ -149,19 +155,22 @@ export function useJoinPricing({
   const approval = `${app}\n${modelId}`;
   // 名片上挑的方案是用户自己定的，排在存过的前面；站点不再提供的不算。
   const wanted = pickedPlan(model, picks);
-  const strategyPrimary =
-    strategy && model
-      ? pickPlanByStrategy(plansForApp(app, model), strategy, modelId)
+  /** 这个型号按策略走哪个方案：每个型号各按它自己能用的分组挑。 */
+  const planByStrategy = (id: string, mode: PricingStrategy | null) => {
+    const item = usable.find((entry) => entry.id === id);
+    return mode && item
+      ? pickPlanByStrategy(plansForApp(app, item), mode, id)
       : undefined;
-  // 这次在接入面板里亲手换的方案，排在最前面；其次是刚选的全局策略。
+  };
+  // 这次在接入面板里亲手换的方案，排在最前面；其次是亲手点的全局策略。
+  // 没点过策略时按默认的那个（性价比优先）挑，但它排在挑过、存过的方案后面。
   const billingGroup =
     (offered.includes(chosenPlan) ? chosenPlan : undefined) ??
-    (strategyPrimary && offered.includes(strategyPrimary)
-      ? strategyPrimary
-      : undefined) ??
+    planByStrategy(modelId, pickedStrategy) ??
     approved[approval] ??
     fits(wanted) ??
     savedGroup ??
+    planByStrategy(modelId, DEFAULT_PRICING_STRATEGY) ??
     fits(chooseBillingGroup(model, "")) ??
     offered[0] ??
     DEFAULT_BILLING_GROUP;
@@ -222,16 +231,13 @@ export function useJoinPricing({
         : undefined;
     const item = usable.find((entry) => entry.id === id);
     const owner = characterOfModel(id);
-    const strategyPlan =
-      strategy && item
-        ? pickPlanByStrategy(plansForApp(app, item), strategy, id)
-        : undefined;
     return (
       ok(extras[id]?.plan) ??
+      ok(planByStrategy(id, pickedStrategy)) ??
       ok(rolePlans[owner]) ??
-      ok(strategyPlan) ??
       ok(remembered.find((entry) => entry.modelId === id)?.billingGroup) ??
       ok(pickedPlan(item, picks)) ??
+      ok(planByStrategy(id, DEFAULT_PRICING_STRATEGY)) ??
       ok(chooseBillingGroup(item, "")) ??
       offer[0] ??
       DEFAULT_BILLING_GROUP
@@ -245,23 +251,15 @@ export function useJoinPricing({
     person: RosterId,
     mode: PricingStrategy,
   ): string | undefined => {
-    let bestId: string | undefined;
-    let bestRatio: number | null = null;
+    const rated: { id: string; ratio: number }[] = [];
     for (const id of cast[person] ?? []) {
       const item = usable.find((entry) => entry.id === id);
       for (const group of plansForApp(app, item)) {
         const ratio = effectiveRatioOf(group.ratio, id, !!group.plan);
-        if (ratio === null) continue;
-        if (
-          bestRatio === null ||
-          (mode === "value" ? ratio < bestRatio : ratio > bestRatio)
-        ) {
-          bestRatio = ratio;
-          bestId = group.id;
-        }
+        if (ratio !== null) rated.push({ id: group.id, ratio });
       }
     }
-    return bestId;
+    return pickTierByStrategy(rated, mode);
   };
   const rolePlansOf = (person: RosterId): string[] => {
     const seen = new Set<string>();
@@ -414,7 +412,7 @@ export function useJoinPricing({
     setApproved({});
     setChosenPlan("");
     setRolePlans({});
-    setStrategy(null);
+    setStrategy(DEFAULT_PRICING_STRATEGY);
     setStrategyPicked(false);
     setPickedVendors([]);
     setRefused([]);
@@ -478,16 +476,7 @@ export function useJoinPricing({
       if (id === who && next.length > 0) {
         setWho(nextPrimaryWho);
         setChosenModel("");
-        const nextItem = usable.find((entry) => entry.id === nextPrimaryModel);
-        const strategyPlan =
-          strategy && nextItem
-            ? pickPlanByStrategy(
-                plansForApp(app, nextItem),
-                strategy,
-                nextPrimaryModel,
-              )
-            : undefined;
-        setChosenPlan(strategyPlan ?? "");
+        setChosenPlan(planByStrategy(nextPrimaryModel, pickedStrategy) ?? "");
       }
       return;
     }
@@ -496,30 +485,18 @@ export function useJoinPricing({
     const nextPrimaryModel = switchingPrimary
       ? joinModel(id, cast[id], undefined, picks)
       : modelId;
-    const nextPrimaryItem = usable.find(
-      (entry) => entry.id === nextPrimaryModel,
-    );
     const nextPrimaryPlan =
-      switchingPrimary && strategy && nextPrimaryItem
-        ? (pickPlanByStrategy(
-            plansForApp(app, nextPrimaryItem),
-            strategy,
+      switchingPrimary && nextPrimaryModel !== modelId
+        ? (planByStrategy(
             nextPrimaryModel,
+            pickedStrategy ?? DEFAULT_PRICING_STRATEGY,
           ) ?? billingGroup)
         : billingGroup;
     setPickedVendors(next);
     if (switchingPrimary) {
       setWho(id);
       setChosenModel("");
-      setChosenPlan(
-        strategy && nextPrimaryItem
-          ? (pickPlanByStrategy(
-              plansForApp(app, nextPrimaryItem),
-              strategy,
-              nextPrimaryModel,
-            ) ?? "")
-          : "",
-      );
+      setChosenPlan(planByStrategy(nextPrimaryModel, pickedStrategy) ?? "");
     }
     setExtras((map) => {
       const updated = { ...map };
@@ -536,13 +513,9 @@ export function useJoinPricing({
         }
         if (updated[mid]?.on) continue;
         if (activeCount >= MAX_EXTRA_MODELS) break;
-        const item = usable.find((entry) => entry.id === mid);
         const plan =
           room === "many"
-            ? (rolePlans[id] ??
-              (strategy
-                ? pickPlanByStrategy(plansForApp(app, item), strategy, mid)
-                : undefined))
+            ? (planByStrategy(mid, pickedStrategy) ?? rolePlans[id])
             : undefined;
         updated[mid] = plan ? { on: true, plan } : { on: true };
         activeCount += 1;
@@ -600,9 +573,7 @@ export function useJoinPricing({
   const applyStrategy = (mode: PricingStrategy) => {
     setStrategy(mode);
     setStrategyPicked(true);
-    const primaryPlan = model
-      ? pickPlanByStrategy(plansForApp(app, model), mode, modelId)
-      : undefined;
+    const primaryPlan = planByStrategy(modelId, mode);
     setChosenPlan(primaryPlan ?? "");
     const nextRolePlans: Partial<Record<RosterId, string>> = {};
     for (const person of people) {
@@ -620,11 +591,8 @@ export function useJoinPricing({
           }
           continue;
         }
-        const item = usable.find((entry) => entry.id === id);
         const picked =
-          room === "sameKey"
-            ? primaryPlan
-            : pickPlanByStrategy(plansForApp(app, item), mode, id);
+          room === "sameKey" ? primaryPlan : planByStrategy(id, mode);
         next[id] = picked ? { on: true, plan: picked } : { on: true };
       }
       return next;
@@ -722,10 +690,7 @@ export function useJoinPricing({
     setChosenPlan(room === "many" ? nextPlan : billingGroup);
   };
 
-  const alongUnlocked =
-    room === "one" ||
-    brought.length > 0 ||
-    ((!hasPriceChoices || strategyPicked) && vendorPicked);
+  const alongUnlocked = room === "one" || brought.length > 0 || vendorPicked;
 
   return {
     usable,
@@ -765,7 +730,6 @@ export function useJoinPricing({
     onlySaving,
     plan,
     strategy,
-    strategyPicked,
     selectedVendors,
     vendorPicked,
     alongUnlocked,

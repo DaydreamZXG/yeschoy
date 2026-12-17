@@ -130,13 +130,41 @@ export function bestSavingLabel(
   return "";
 }
 
-/** 选路策略：性价比优先（低价）或质量优先（高价）。 */
-export type PricingStrategy = "value" | "quality";
+/** 选路策略：低价优先（最低价）、性价比优先（中间档）或质量优先（最高价）。 */
+export type PricingStrategy = "cheap" | "value" | "quality";
+
+/** 没点过策略时用的那一个。 */
+export const DEFAULT_PRICING_STRATEGY: PricingStrategy = "value";
 
 /**
- * 按策略在可用计费分组里挑一档：
- * - `value`（性价比优先）：挑有效倍率最低（最便宜）的分组；
- * - `quality`（质量优先）：挑有效倍率最高（高价/高质）的分组。
+ * 按策略在一串（分组，有效倍率）里挑一档。有效倍率相同的算同一档，同档取排在前面的分组：
+ * - `cheap`（低价优先）：最便宜的那一档；
+ * - `value`（性价比优先）：中间那一档；档数是偶数、中间有两档时取偏贵的那档；
+ *   一共只有两档时没有中间档，取便宜的那档；
+ * - `quality`（质量优先）：最贵的那一档。
+ */
+export function pickTierByStrategy(
+  rated: readonly { id: string; ratio: number }[],
+  strategy: PricingStrategy,
+): string | undefined {
+  const tiers = [...new Set(rated.map((entry) => entry.ratio))].sort(
+    (a, b) => a - b,
+  );
+  const tier =
+    tiers[
+      strategy === "cheap"
+        ? 0
+        : strategy === "quality"
+          ? tiers.length - 1
+          : tiers.length === 2
+            ? 0
+            : Math.floor(tiers.length / 2)
+    ];
+  return rated.find((entry) => entry.ratio === tier)?.id;
+}
+
+/**
+ * 按策略在可用计费分组里挑一档（规则见 `pickTierByStrategy`）。
  * 没有任何有效倍率数据时返回 undefined，由调用方按默认分组兜底。
  */
 export function pickPlanByStrategy(
@@ -144,20 +172,12 @@ export function pickPlanByStrategy(
   strategy: PricingStrategy,
   modelId?: string,
 ): string | undefined {
-  let bestId: string | undefined;
-  let bestRatio: number | null = null;
+  const rated: { id: string; ratio: number }[] = [];
   for (const group of groups) {
     const ratio = effectiveRatioOf(group.ratio, modelId, !!group.plan);
-    if (ratio === null) continue;
-    if (
-      bestRatio === null ||
-      (strategy === "value" ? ratio < bestRatio : ratio > bestRatio)
-    ) {
-      bestRatio = ratio;
-      bestId = group.id;
-    }
+    if (ratio !== null) rated.push({ id: group.id, ratio });
   }
-  return bestId;
+  return pickTierByStrategy(rated, strategy);
 }
 
 /** 站点给方案起的名字；只有按中立约定接入的站才有，别的站方案名就是 id。 */

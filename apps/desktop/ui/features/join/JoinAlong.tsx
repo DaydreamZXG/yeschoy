@@ -144,6 +144,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
         <div className="selected-tray" data-testid="kaifan-join-selected-tray">
           <span
             className="selected-pill is-primary"
+            data-who={who}
             style={{ ["--c" as string]: ROSTER[who].color }}
           >
             <em>{t("screens.join.defaultBadge")}</em>
@@ -157,6 +158,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
               <span
                 key={id}
                 className="selected-pill"
+                data-who={owner}
                 style={{ ["--c" as string]: ROSTER[owner].color }}
               >
                 <button
@@ -236,6 +238,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
               key={group.who}
               className="along-group"
               data-open={isOpen ? "" : undefined}
+              data-who={group.who}
               style={{ ["--c" as string]: ROSTER[group.who].color }}
             >
               <div className="along-group-head">

@@ -92,7 +92,6 @@ export function JoinPick({
     withSaving,
     onlySaving,
     strategy,
-    strategyPicked,
     selectedVendors,
     vendorPicked,
     alongUnlocked,
@@ -109,6 +108,8 @@ export function JoinPick({
     people.some((id) => cast[id]) && people.some((id) => !cast[id]);
   const { spotting, spot, pointOut } = activate;
   const nobodyHere = people.every((id) => !cast[id]);
+  // 这个站没有的同学不摆出来；一个都没有时照旧全摆着，旁边那句话带用户去授权。
+  const shown = nobodyHere ? people : people.filter((id) => cast[id]);
   return (
     <>
       <header className="join-head">
@@ -202,7 +203,7 @@ export function JoinPick({
                 <b className="join-strategy-label">
                   <span
                     className="join-step-num"
-                    data-done={strategyPicked ? "" : undefined}
+                    data-done=""
                     aria-hidden="true"
                   >
                     1
@@ -210,6 +211,19 @@ export function JoinPick({
                   {t("screens.join.strategyTitle")}
                 </b>
                 <div className="join-strategy-pills">
+                  <button
+                    type="button"
+                    className="strategy-pill is-cheap"
+                    data-testid="kaifan-join-strategy-cheap"
+                    aria-pressed={strategy === "cheap"}
+                    onClick={() => {
+                      sound.tick();
+                      applyStrategy("cheap");
+                    }}
+                  >
+                    <span>{t("screens.join.strategyCheap")}</span>
+                    <small>{t("screens.join.strategyCheapHint")}</small>
+                  </button>
                   <button
                     type="button"
                     className="strategy-pill is-value"
@@ -358,7 +372,7 @@ export function JoinPick({
               </p>
             )}
             <div className="cards">
-              {people.map((id, index) => {
+              {shown.map((id, index) => {
                 const here = !!cast[id];
                 const on =
                   room === "one" ? id === who : selectedVendors.includes(id);
@@ -369,6 +383,7 @@ export function JoinPick({
                     key={id}
                     type="button"
                     className="cd"
+                    data-who={id}
                     style={{ ["--c" as string]: ROSTER[id].color }}
                     aria-pressed={on}
                     data-brought={extraCount > 0 ? "" : undefined}

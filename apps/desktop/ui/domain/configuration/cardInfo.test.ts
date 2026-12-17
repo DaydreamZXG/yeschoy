@@ -339,13 +339,14 @@ describe("card picks", () => {
     );
   });
 
-  it("picks lowest ratio for value strategy and highest ratio for quality strategy", () => {
+  it("picks the cheapest tier for cheap, the middle tier for value and the priciest tier for quality", () => {
     const groups = [
       { id: "default", ratio: 0.6 },
       { id: "budget", ratio: 0.25 },
       { id: "official", ratio: 1.5 },
     ];
-    expect(pickPlanByStrategy(groups, "value", "deepseek-v4")).toBe("budget");
+    expect(pickPlanByStrategy(groups, "cheap", "deepseek-v4")).toBe("budget");
+    expect(pickPlanByStrategy(groups, "value", "deepseek-v4")).toBe("default");
     expect(pickPlanByStrategy(groups, "quality", "deepseek-v4")).toBe(
       "official",
     );
@@ -358,5 +359,39 @@ describe("card picks", () => {
         "value",
       ),
     ).toBeUndefined();
+  });
+
+  it("value strategy leans to the pricier one when two tiers sit in the middle", () => {
+    const tiers = (...ratios: (number | null)[]) =>
+      ratios.map((ratio, index) => ({ id: `g${index}`, ratio }));
+    expect(pickPlanByStrategy(tiers(0.2, 0.5, 0.8, 1.5), "value")).toBe("g2");
+    expect(pickPlanByStrategy(tiers(1.5, 0.2, 1.2, 0.5, 0.8), "value")).toBe(
+      "g4",
+    );
+    expect(pickPlanByStrategy(tiers(0.5), "value")).toBe("g0");
+  });
+
+  it("value strategy takes the cheaper one when there are only two tiers", () => {
+    const groups = [
+      { id: "default", ratio: 0.8 },
+      { id: "promo", ratio: 0.2 },
+    ];
+    expect(pickPlanByStrategy(groups, "value")).toBe("promo");
+    expect(pickPlanByStrategy(groups, "cheap")).toBe("promo");
+    expect(pickPlanByStrategy(groups, "quality")).toBe("default");
+  });
+
+  it("counts equal ratios as one tier and skips groups with no ratio", () => {
+    const groups = [
+      { id: "top", ratio: 1.5 },
+      { id: "unknown", ratio: null },
+      { id: "mid", ratio: 0.6 },
+      { id: "top-again", ratio: 1.5 },
+      { id: "low", ratio: 0.2 },
+      { id: "low-again", ratio: 0.2 },
+    ];
+    expect(pickPlanByStrategy(groups, "cheap")).toBe("low");
+    expect(pickPlanByStrategy(groups, "value")).toBe("mid");
+    expect(pickPlanByStrategy(groups, "quality")).toBe("top");
   });
 });
