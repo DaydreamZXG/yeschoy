@@ -488,8 +488,8 @@ function targets(requestId: string) {
 }
 
 let keyLine: string | null = null;
-/** 预览里的「开机自动启动」：只记在这一页，刷新就回到关。 */
-let loginLaunch = false;
+/** 预览里的「开机自动启动」：默认开着，只记在这一页，刷新就回到开。 */
+let loginLaunch = true;
 
 const handlers: Record<string, (a: Args) => unknown> = {
   account_session_read: () => ({

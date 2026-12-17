@@ -20,6 +20,10 @@
 //! 之后，旧登记指向一个不存在的路径，登录时什么都不会发生 —— 那不算开着，
 //! [`follow_executable`] 负责把它改过来。
 //!
+//! **默认开着**：第一次启动时登记一次（[`enable_by_default`]），做过了就在 `state/`
+//! 下留一个记号，之后再也不替用户拨。用户自己拨过开关也留同一个记号 ——
+//! 关掉的东西不会在下次启动时又被打开。
+//!
 //! 不引第三方库：三处都是几行文件读写或注册表读写，自己写能把落点、名字和清理
 //! 都攥在手里，「彻底卸载」时才删得干净。
 
@@ -143,6 +147,56 @@ pub fn follow_executable() {
                 failure.reason_code()
             ),
         }
+    }
+}
+
+/// 「默认开着」已经办过、或者用户自己拨过开关的记号。只看在不在，内容是空的。
+const DEFAULT_SETTLED: &str = "login-item-default-settled";
+
+fn default_is_settled(state_directory: &Path) -> bool {
+    state_directory
+        .join(DEFAULT_SETTLED)
+        .symlink_metadata()
+        .is_ok()
+}
+
+/// 留下记号：从此「默认开着」不再插手。用户每次拨开关都调一次。记不下来回 false。
+pub fn settle_default(state_directory: &Path) -> bool {
+    default_is_settled(state_directory)
+        || std::fs::create_dir_all(state_directory)
+            .and_then(|()| std::fs::write(state_directory.join(DEFAULT_SETTLED), b""))
+            .is_ok()
+}
+
+/// 默认开着：第一次启动时登记一次，以后不再替用户拨。
+///
+/// 这次登记不了的（客户端还没放到固定的位置、系统没让写）不留记号，下次启动再试。
+pub fn enable_by_default(state_directory: &Path) {
+    enable_by_default_with(state_directory, enable, disable);
+}
+
+fn enable_by_default_with(
+    state_directory: &Path,
+    enable: impl FnOnce() -> Result<(), LoginItemFailure>,
+    disable: impl FnOnce() -> Result<(), LoginItemFailure>,
+) {
+    if default_is_settled(state_directory) {
+        return;
+    }
+    match enable() {
+        Ok(()) if settle_default(state_directory) => {
+            log::info!("login_item stage=enabled_by_default");
+        }
+        // 开了却记不下来：下次启动还会再开一遍，用户这期间关掉的就白关了。
+        // 宁可这次不开。
+        Ok(()) => {
+            let _ = disable();
+            log::warn!("login_item stage=default_not_remembered");
+        }
+        Err(failure) => log::info!(
+            "login_item stage=default_deferred reason={}",
+            failure.reason_code()
+        ),
     }
 }
 
@@ -725,6 +779,96 @@ mod tests {
             run_value::command(r#"C:\a"b\YesChoy.exe"#),
             Err(LoginItemFailure::ExecutableUnknown)
         );
+    }
+
+    /// 记下「开过几次、关过几次」的假系统，给默认开着那几条用。
+    #[derive(Default)]
+    struct Switches {
+        enabled: std::cell::Cell<u8>,
+        disabled: std::cell::Cell<u8>,
+    }
+
+    impl Switches {
+        fn apply_default(&self, state: &Path, outcome: Result<(), LoginItemFailure>) {
+            enable_by_default_with(
+                state,
+                || {
+                    self.enabled.set(self.enabled.get() + 1);
+                    outcome
+                },
+                || {
+                    self.disabled.set(self.disabled.get() + 1);
+                    Ok(())
+                },
+            );
+        }
+    }
+
+    /// 默认开着只办一次：第一次启动登记，之后的启动不再碰。
+    #[test]
+    fn the_default_is_applied_on_the_first_start_and_never_again() {
+        let state = scratch("default").join("state");
+        let system = Switches::default();
+
+        system.apply_default(&state, Ok(()));
+        assert_eq!(system.enabled.get(), 1);
+        assert!(default_is_settled(&state));
+
+        system.apply_default(&state, Ok(()));
+        system.apply_default(&state, Ok(()));
+        assert_eq!(system.enabled.get(), 1, "之后的启动不该再登记");
+        assert_eq!(system.disabled.get(), 0);
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    /// 用户自己关掉的，下次启动不能又被打开 —— 哪怕默认那一次当时没办成。
+    #[test]
+    fn a_switch_the_user_touched_is_never_overridden_by_the_default() {
+        let state = scratch("touched").join("state");
+        let system = Switches::default();
+
+        // 第一次启动：客户端还在下载文件夹里，登记不了，不留记号。
+        system.apply_default(&state, Err(LoginItemFailure::NotInstalled));
+        assert_eq!(system.enabled.get(), 1);
+        assert!(!default_is_settled(&state));
+
+        // 用户在设置里拨了一下（开还是关都一样）。
+        assert!(settle_default(&state));
+
+        system.apply_default(&state, Ok(()));
+        assert_eq!(system.enabled.get(), 1, "用户拨过之后默认不再插手");
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    /// 这次登记不了就下次再试，直到办成一次。
+    #[test]
+    fn a_default_that_could_not_be_applied_is_tried_again_next_start() {
+        let state = scratch("deferred").join("state");
+        let system = Switches::default();
+
+        system.apply_default(&state, Err(LoginItemFailure::WriteFailed));
+        system.apply_default(&state, Err(LoginItemFailure::NotInstalled));
+        assert!(!default_is_settled(&state));
+        system.apply_default(&state, Ok(()));
+        assert_eq!(system.enabled.get(), 3);
+        assert!(default_is_settled(&state));
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    /// 开了却留不下记号：撤掉，不留一个下次启动会被再开一遍的状态。
+    #[test]
+    fn a_default_that_cannot_be_remembered_is_undone() {
+        let base = scratch("unwritable");
+        // `state` 是个文件，里面建不了记号。
+        let state = base.join("state");
+        std::fs::write(&state, b"not a directory").unwrap();
+        let system = Switches::default();
+
+        system.apply_default(&state, Ok(()));
+        assert_eq!(system.enabled.get(), 1);
+        assert_eq!(system.disabled.get(), 1);
+        assert!(!default_is_settled(&state));
+        let _ = std::fs::remove_dir_all(base);
     }
 
     /// 任务管理器里关掉一项，留下的标记第一个字节是奇数。

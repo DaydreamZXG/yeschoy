@@ -132,6 +132,7 @@ pub(crate) fn app_ui_theme_set(app: AppHandle, theme: Palette) -> bool {
 }
 
 /// 「开机自动启动」在系统里的真实状态。不另存一份：系统里登记着才算开着。
+/// 默认是开着的：第一次启动时登记一次（`login_item::enable_by_default`）。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LoginLaunch {
@@ -156,9 +157,15 @@ pub(crate) async fn app_login_launch_set(enabled: bool) -> Result<LoginLaunch, S
             login_item::disable()
         };
         match switched {
-            Ok(()) => Ok(LoginLaunch {
-                enabled: login_item::is_enabled(),
-            }),
+            Ok(()) => {
+                // 用户亲手拨过了：「默认开着」从此不再插手。
+                if let Some(state) = crate::storage::state_dir() {
+                    login_item::settle_default(&state);
+                }
+                Ok(LoginLaunch {
+                    enabled: login_item::is_enabled(),
+                })
+            }
             Err(failure) => {
                 log::warn!(
                     "login_item stage=switch_failed reason={}",

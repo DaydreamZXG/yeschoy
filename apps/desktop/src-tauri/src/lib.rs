@@ -181,11 +181,17 @@ pub fn run() {
                     connection_recovery::follow_client_location,
                 )
                 .await;
-                // 登录项里记的也是程序的位置，一样要跟着改。开发时跑的是 target/ 下的
-                // 程序，不能让它把正式安装的那份登记抢过去。
+                // 登录项里记的也是程序的位置，一样要跟着改；开机自启默认开着，第一次
+                // 启动时登记一次。开发时跑的是 target/ 下的程序，不能让它把正式安装的
+                // 那份登记抢过去，也不该替开发机登记。
                 if !cfg!(debug_assertions) {
-                    let _ =
-                        tauri::async_runtime::spawn_blocking(login_item::follow_executable).await;
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        login_item::follow_executable();
+                        if let Some(state) = storage::state_dir() {
+                            login_item::enable_by_default(&state);
+                        }
+                    })
+                    .await;
                 }
                 // 型号目录更新过的话，已接好应用里的型号能力（能不能看图、思考档位、
                 // 上下文长度）跟着改，不用用户重新接。
