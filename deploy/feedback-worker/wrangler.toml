@@ -4,9 +4,10 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 
 [vars]
-# issue 开在哪个仓库，写成 "所有者/仓库名"。
-# 公开仓库里用户写的内容所有人都看得到；想先筛一遍就填一个私有仓库。
-GITHUB_REPO = "DaydreamZXG/yeschoy"
+# issue 开在哪个仓库，写成 "所有者/仓库名"。必填：空着时接口回 503 not_configured。
+# 建议单独建一个私有仓库，不要填客户端的代码仓库：应用里提交是匿名的，
+# 用户写的内容进了公开仓库所有人都看得到。
+GITHUB_REPO = ""
 
 # GitHub 令牌不写在这里，用 `npx wrangler secret put GITHUB_TOKEN` 存。
 
