@@ -854,19 +854,42 @@
 [data-theme="light"] .wc button:focus-visible {
   outline-color: var(--acc);
 }
-[data-theme="light"] .fb > a[aria-expanded="true"] {
+[data-theme="light"] .feedback-kind {
+  color: var(--dim);
+  background: rgba(20, 32, 74, 0.04);
+  border-color: rgba(20, 32, 74, 0.12);
+}
+[data-theme="light"]
+  .feedback-kind:hover:not(:disabled):not([aria-pressed="true"]) {
+  color: var(--ink);
+  background: rgba(20, 32, 74, 0.08);
+}
+[data-theme="light"] .feedback-kind[aria-pressed="true"] {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--hc, var(--acc)) 14%, #fff);
+  border-color: color-mix(in srgb, var(--hc, var(--acc)) 65%, #14204a);
+}
+[data-theme="light"] .feedback-input,
+[data-theme="light"] .feedback-textarea {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(20, 32, 74, 0.16);
+}
+[data-theme="light"] .feedback-textarea {
+  scrollbar-color: rgba(20, 32, 74, 0.25) transparent;
+}
+[data-theme="light"] .feedback-bad {
+  color: var(--bad-ink);
+}
+[data-theme="light"] .feedback-done {
+  background: rgba(17, 136, 90, 0.08);
+  border-color: rgba(17, 136, 90, 0.26);
+}
+[data-theme="light"] .feedback-done-head b {
   color: var(--ink);
 }
-[data-theme="light"] .fb-pop {
-  background: #fff;
-  box-shadow: 0 18px 50px -14px rgba(20, 32, 74, 0.35);
-}
-[data-theme="light"] .fb-pop button:hover,
-[data-theme="light"] .fb-pop button:focus-visible {
-  background: rgba(20, 32, 74, 0.06);
-}
-[data-theme="light"] .fb-pop p.bad {
-  color: var(--bad-ink);
+[data-theme="light"] .feedback-done-head small {
+  color: var(--ok-ink);
 }
 /* ===== localization ===== */
 [data-theme="light"] .l10n-progress {

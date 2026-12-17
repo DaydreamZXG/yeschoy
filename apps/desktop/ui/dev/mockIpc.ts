@@ -689,6 +689,13 @@ const handlers: Record<string, (a: Args) => unknown> = {
   ],
   provider_key_page_open: () => null,
   feedback_open: () => null,
+  feedback_submit: (args) => ({
+    schemaVersion: 1,
+    requestId:
+      (args as { request?: { requestId?: string } } | undefined)?.request
+        ?.requestId ?? "feedback-mock",
+    issueNumber: 42,
+  }),
   // 诊断：记错误时回出错前的几行日志；读诊断时给一份像样的环境、错误和警告。
   diagnostics_fault_record: () => [
     {

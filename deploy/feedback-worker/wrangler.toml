@@ -7,7 +7,7 @@ compatibility_date = "2026-12-01"
 # issue 开在哪个仓库，写成 "所有者/仓库名"。必填：空着时接口回 503 not_configured。
 # 建议单独建一个私有仓库，不要填客户端的代码仓库：应用里提交是匿名的，
 # 用户写的内容进了公开仓库所有人都看得到。
-GITHUB_REPO = ""
+GITHUB_REPO = "yeschoy/yeschoy-feedback"
 
 # GitHub 令牌不写在这里，用 `npx wrangler secret put GITHUB_TOKEN` 存。
 
@@ -31,6 +31,6 @@ namespace_id = "2002"
 
 # 绑自己的域名时取消下面三行的注释（域名要已经托管在同一个 Cloudflare 账号下）。
 # workers.dev 的默认网址在国内经常打不开，正式用建议绑。
-# [[routes]]
-# pattern = "feedback.yeschoy.app"
-# custom_domain = true
+ [[routes]]
+ pattern = "feedback.yeschoy.com"
+ custom_domain = true

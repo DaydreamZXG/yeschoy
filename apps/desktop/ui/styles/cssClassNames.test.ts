@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 const STYLES = resolve(process.cwd(), "apps/desktop/ui/styles");
 
 const SHORT_CLASSES = `alt app ask b2 bad bar big br cd chk cl cnp cta
-db df dh dot dr drw fb fl ft go go2 grp hop hot in inp jn kv kv1 lbl lnk
+db df dh dot dr drw fl ft go go2 grp hop hot in inp jn kv kv1 lbl lnk
 mdl mid mk n na new now nt nw nws off ok on op oth pa pet pf pg rin
 row rw sb seg set sl sm sp sr sv tag tg top txs ui vd vds vh wc web
 who x`.split(/\s+/);

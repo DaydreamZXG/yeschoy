@@ -21,6 +21,8 @@ interface Props {
   says: string;
   children: ReactNode;
   foot?: ReactNode;
+  /** 带输入内容时传 false，点外面不误关抽屉。 */
+  dismissOnBackdrop?: boolean;
   onClose: () => void;
 }
 
@@ -42,6 +44,7 @@ export function Drawer({
   says,
   children,
   foot,
+  dismissOnBackdrop = true,
   onClose,
 }: Props) {
   const { t } = useTranslation();
@@ -78,7 +81,7 @@ export function Drawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  const backdrop = useBackdropDismiss(onClose);
+  const backdrop = useBackdropDismiss(onClose, dismissOnBackdrop);
 
   return (
     <div

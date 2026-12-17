@@ -24,8 +24,10 @@ describe("首页叠放的规矩", () => {
 
   it("面板之间一下换过去，不经过关闭", () => {
     const ledger = reduce(CLOSED, { type: "panel", panel: "ledger" });
-    expect(reduce(ledger, { type: "panel", panel: "settings" }).panel).toBe(
-      "settings",
+    const settings = reduce(ledger, { type: "panel", panel: "settings" });
+    expect(settings.panel).toBe("settings");
+    expect(reduce(settings, { type: "panel", panel: "feedback" }).panel).toBe(
+      "feedback",
     );
   });
 

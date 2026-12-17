@@ -2,7 +2,7 @@ import type { ActivationToolId } from "../domain/configuration/activation";
 import type { Joined } from "../domain/configuration/joined";
 
 /** 右边滑出的那一格。 */
-export type Panel = "ledger" | "news" | "settings";
+export type Panel = "ledger" | "news" | "settings" | "feedback";
 
 /**
  * 首页上叠着的东西：连接站点、接入、登场是整屏的纸，名片和三个面板是同一格抽屉。

@@ -55,6 +55,7 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         discovery::discovery_desktop_apps_scan,
         discovery::discovery_tools_scan,
         feedback::feedback_open,
+        feedback::feedback_submit,
         install::install_manage,
         localization::localization_manage,
         location::location_clear,

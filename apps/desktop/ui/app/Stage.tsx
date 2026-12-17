@@ -14,6 +14,7 @@ import {
   type RosterId,
 } from "../domain/roster/roster";
 import { prefersCalm, sound } from "../platform/sound/sound";
+import type { Panel } from "./overlay";
 import type { StageState } from "./stageState";
 import { useTyped } from "../shared/useTyped";
 
@@ -63,11 +64,12 @@ interface Props {
   /** 还有几条公告没看；「公告」那一项上写个数。 */
   unread?: number;
   /** 右边开着哪块面板：左边对应的那一项亮着，不再亮「首页」。 */
-  panel?: "ledger" | "news" | "settings" | null;
+  panel?: Panel | null;
   /** 点「首页」：收起开着的面板。 */
   onHome: () => void;
   onLedger: () => void;
   onNews: () => void;
+  onFeedback: () => void;
   onSettings: () => void;
 }
 
@@ -80,6 +82,7 @@ const ICONS = {
   home: "M4 11l8-7 8 7v9H4z",
   ledger: "M4 20V10M10 20V4M16 20v-8M22 20H2",
   news: "M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0",
+  feedback: "M4 5h16v11H9l-5 4z",
 };
 
 /**
@@ -110,6 +113,7 @@ export function Stage({
   onHome,
   onLedger,
   onNews,
+  onFeedback,
   onSettings,
 }: Props) {
   const { t } = useTranslation();
@@ -486,6 +490,20 @@ export function Stage({
                 </span>
               </span>
             )}
+          </a>
+          <a
+            href="#feedback"
+            aria-current={panel === "feedback" ? "page" : undefined}
+            onClick={(event) => {
+              event.preventDefault();
+              onFeedback();
+            }}
+            data-testid="kaifan-nav-feedback"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d={ICONS.feedback} />
+            </svg>
+            {t("screens.feedback.nav")}
           </a>
           <span className="sp" />
           {connected && (

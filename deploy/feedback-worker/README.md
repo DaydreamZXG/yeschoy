@@ -6,8 +6,8 @@
 为什么要有这一层：开 issue 要 GitHub 令牌。令牌放进客户端，任何人都能从安装包里
 取出来；放在 Worker 里，客户端只知道一个网址。
 
-> 现状：Worker 的代码和测试在这里，**客户端还没有接上它**（客户端现在仍然是在
-> 浏览器里打开预填好的 GitHub 页面）。先把 Worker 部署好、拿到网址，再接客户端。
+> 现状：客户端已接入本 Worker（默认发往 `https://feedback.yeschoy.com/feedback`，
+> 构建时可用 `YESCHOY_FEEDBACK_ENDPOINT` 覆盖），并在界面里保留了去 GitHub 公开提 issue 的退路。
 
 ## 部署（第一次，约 10 分钟）
 

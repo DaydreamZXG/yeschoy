@@ -70,6 +70,7 @@ import {
 } from "../domain/diagnostics/checkup";
 import type { AccountStatus } from "../domain/account/session";
 import { collectDiagnostics } from "../domain/diagnostics/report";
+import { Feedback } from "../features/feedback/Feedback";
 import { Settings } from "../features/settings/Settings";
 import {
   presetOfLine,
@@ -648,6 +649,10 @@ export function App() {
               sound.whoosh();
               show({ type: "panel", panel: "news" });
             }}
+            onFeedback={() => {
+              sound.whoosh();
+              show({ type: "panel", panel: "feedback" });
+            }}
             onSettings={() => {
               sound.whoosh();
               show({ type: "panel", panel: "settings" });
@@ -747,6 +752,22 @@ export function App() {
             onRestore={(toolId) => connections.restore(toolId)}
             onRepair={setup}
             onJoin={() => setup()}
+            onDiagnose={() =>
+              collectDiagnostics({
+                lineId,
+                preset: presetOfLine(lineId, presets),
+                language: i18n.language,
+                update: update.projection,
+                account: projection ?? null,
+                connections: connections.connections,
+                connectionsFailed: !!connections.error,
+              })
+            }
+            onClose={home}
+          />
+          <Feedback
+            open={panel === "feedback"}
+            who={state.current}
             onDiagnose={() =>
               collectDiagnostics({
                 lineId,

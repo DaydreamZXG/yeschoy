@@ -41,6 +41,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=YESCHOY_MODEL_CATALOG_URLS");
     println!("cargo:rerun-if-env-changed=YESCHOY_MODEL_CATALOG_PUBKEY");
     println!("cargo:rerun-if-env-changed=YESCHOY_COMMUNITY_UPDATER_PUBKEY");
+    if let Ok(endpoint) = std::env::var("YESCHOY_FEEDBACK_ENDPOINT") {
+        let trimmed = endpoint.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("https://") {
+            panic!("YESCHOY_FEEDBACK_ENDPOINT must start with https://");
+        }
+    }
+    println!("cargo:rerun-if-env-changed=YESCHOY_FEEDBACK_ENDPOINT");
     println!("cargo:rerun-if-changed=update-channels.json");
     println!("cargo:rustc-env=YESCHOY_DISTRIBUTION={distribution}");
     println!("cargo:rustc-env=YESCHOY_GITHUB_REPO={repo}");

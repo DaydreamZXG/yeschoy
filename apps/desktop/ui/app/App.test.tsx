@@ -305,6 +305,7 @@ describe("开饭首页自己会做的事", () => {
     render(<App />);
     const ledger = screen.getByTestId("kaifan-ledger");
     const news = screen.getByTestId("kaifan-news");
+    const feedback = screen.getByTestId("kaifan-feedback");
     const settings = screen.getByTestId("kaifan-settings");
     fireEvent.click(screen.getByTestId("kaifan-nav-ledger"));
     await waitFor(() => expect(ledger).not.toHaveAttribute("inert"));
@@ -317,9 +318,17 @@ describe("开饭首页自己会做的事", () => {
       "page",
     );
 
+    fireEvent.click(screen.getByTestId("kaifan-nav-feedback"));
+    await waitFor(() => expect(feedback).not.toHaveAttribute("inert"));
+    expect(news).toHaveAttribute("inert");
+    expect(screen.getByTestId("kaifan-nav-feedback")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
     fireEvent.click(screen.getByTestId("kaifan-nav-settings"));
     await waitFor(() => expect(settings).not.toHaveAttribute("inert"));
-    expect(news).toHaveAttribute("inert");
+    expect(feedback).toHaveAttribute("inert");
 
     fireEvent.click(screen.getByTestId("kaifan-nav-home"));
     await waitFor(() => expect(settings).toHaveAttribute("inert"));
