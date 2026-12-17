@@ -16,6 +16,8 @@ pub(crate) struct Channel {
     pub(crate) endpoint: String,
     pub(crate) public_key: String,
     #[serde(skip)]
+    pub(crate) fallback_endpoints: Vec<String>,
+    #[serde(skip)]
     pub(crate) variant: &'static str,
 }
 
@@ -23,6 +25,8 @@ const DISTRIBUTION: &str = env!("YESCHOY_DISTRIBUTION");
 const GITHUB_REPO: &str = env!("YESCHOY_GITHUB_REPO");
 const COMMUNITY_PUBKEY: &str = env!("YESCHOY_COMMUNITY_UPDATER_PUBKEY");
 const CHANNELS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/update-channels.json"));
+const OFFICIAL_COMMUNITY_REPO: &str = "DaydreamZXG/yeschoy";
+const COMMUNITY_R2_BASE: &str = "https://dl.yeschoy.app/releases";
 
 /// 编译时定的发行身份：community、official 或 partner。
 pub(crate) fn distribution() -> &'static str {
@@ -42,7 +46,7 @@ pub(crate) fn compiled_channel() -> Result<Channel, &'static str> {
     }
 }
 
-/// 公开构建：从 GitHub Releases 的 `latest.json` 检查更新。
+/// 公开构建：官方仓库优先走 Cloudflare R2 镜像，失败时回退 GitHub Releases。
 /// 没有在构建时提供更新公钥时，更新功能整体不可用（而不是不验签）。
 fn community_channel(repo: &str, public_key: &str) -> Result<Channel, &'static str> {
     let valid_repo = repo.split('/').count() == 2
@@ -55,10 +59,20 @@ fn community_channel(repo: &str, public_key: &str) -> Result<Channel, &'static s
     if public_key.is_empty() {
         return Err("updater_not_configured");
     }
+    let github_endpoint = format!("https://github.com/{repo}/releases/latest/download/latest.json");
+    let (endpoint, fallback_endpoints) = if repo == OFFICIAL_COMMUNITY_REPO {
+        (
+            format!("{COMMUNITY_R2_BASE}/latest/latest.json"),
+            vec![github_endpoint],
+        )
+    } else {
+        (github_endpoint, Vec::new())
+    };
     Ok(Channel {
         authorization_origin: String::new(),
-        endpoint: format!("https://github.com/{repo}/releases/latest/download/latest.json"),
+        endpoint,
         public_key: public_key.to_owned(),
+        fallback_endpoints,
         variant: "community",
     })
 }
@@ -87,6 +101,33 @@ fn channel_for_origin(json: &str, origin: &str) -> Result<Channel, &'static str>
 }
 
 impl Channel {
+    pub(crate) fn endpoints(&self) -> Vec<&str> {
+        let mut list = Vec::with_capacity(1 + self.fallback_endpoints.len());
+        list.push(self.endpoint.as_str());
+        for fallback in &self.fallback_endpoints {
+            list.push(fallback.as_str());
+        }
+        list
+    }
+
+    fn expected_url_for(&self, endpoint: &str, version: &str, filename: &str) -> Option<String> {
+        if self.variant == "community" {
+            if let Some(base) = endpoint.strip_suffix("/latest/download/latest.json") {
+                return Some(format!("{base}/download/v{version}/{filename}"));
+            }
+            if let Some(base) = endpoint.strip_suffix("/latest/latest.json") {
+                return Some(format!("{base}/v{version}/{filename}"));
+            }
+            return None;
+        }
+        // 官方源：与 endpoint 同主机的 /updates/releases/<variant>/<version>/<file>
+        let base = endpoint.strip_suffix(&format!("/updates/{}/stable.json", self.variant))?;
+        Some(format!(
+            "{base}/updates/releases/{}/{version}/{filename}",
+            self.variant
+        ))
+    }
+
     pub(crate) fn accepts(&self, manifest: &serde_json::Value, url: &str, version: &str) -> bool {
         let filename = if cfg!(target_os = "windows") {
             format!(
@@ -101,27 +142,14 @@ impl Channel {
                 self.variant
             )
         };
-        let expected_url = if self.variant == "community" {
-            // https://github.com/<repo>/releases/latest/download/latest.json
-            // → https://github.com/<repo>/releases/download/v<version>/<file>
-            let base = self
-                .endpoint
-                .trim_end_matches("/latest/download/latest.json");
-            format!("{base}/download/v{version}/{filename}")
-        } else {
-            // 官方源：与 endpoint 同主机的 /updates/releases/<variant>/<version>/<file>
-            let base = self
-                .endpoint
-                .trim_end_matches(&format!("/updates/{}/stable.json", self.variant));
-            format!(
-                "{base}/updates/releases/{}/{version}/{filename}",
-                self.variant
-            )
-        };
+        let url_matches = self.endpoints().into_iter().any(|endpoint| {
+            self.expected_url_for(endpoint, version, &filename)
+                .is_some_and(|expected| url == expected)
+        });
         manifest.get("schemaVersion").and_then(|v| v.as_u64()) == Some(2)
             && manifest.get("variant").and_then(|v| v.as_str()) == Some(self.variant)
             && manifest.get("version").and_then(|v| v.as_str()) == Some(version)
-            && url == expected_url
+            && url_matches
     }
 }
 
@@ -166,6 +194,45 @@ mod tests {
         let manifest = json!({"schemaVersion": 2, "variant": "community", "version": "1.2.3"});
         assert!(channel.accepts(&manifest, &url, "1.2.3"));
         assert!(!channel.accepts(&manifest, &url.replace("o/r", "evil/r"), "1.2.3"));
+        assert!(!channel.accepts(
+            &manifest,
+            &format!("https://dl.yeschoy.app/releases/v1.2.3/yeschoy-1.2.3-community-{suffix}"),
+            "1.2.3"
+        ));
+    }
+
+    #[test]
+    fn official_community_repo_prefers_r2_and_falls_back_to_github() {
+        let channel = community_channel(OFFICIAL_COMMUNITY_REPO, "k").unwrap();
+        assert_eq!(
+            channel.endpoints(),
+            vec![
+                "https://dl.yeschoy.app/releases/latest/latest.json",
+                "https://github.com/DaydreamZXG/yeschoy/releases/latest/download/latest.json",
+            ]
+        );
+        let suffix = if cfg!(target_os = "windows") {
+            "windows-x86_64-installer.exe"
+        } else if cfg!(target_os = "linux") {
+            "linux-x86_64.AppImage"
+        } else {
+            "macos-universal.app.tar.gz"
+        };
+        let manifest = json!({"schemaVersion": 2, "variant": "community", "version": "0.5.12"});
+        let r2_url =
+            format!("https://dl.yeschoy.app/releases/v0.5.12/yeschoy-0.5.12-community-{suffix}");
+        let gh_url = format!(
+            "https://github.com/DaydreamZXG/yeschoy/releases/download/v0.5.12/yeschoy-0.5.12-community-{suffix}"
+        );
+        assert!(channel.accepts(&manifest, &r2_url, "0.5.12"));
+        assert!(channel.accepts(&manifest, &gh_url, "0.5.12"));
+        assert!(!channel.accepts(&manifest, &r2_url.replace("https:", "http:"), "0.5.12"));
+        assert!(!channel.accepts(&manifest, &format!("{r2_url}?x=1"), "0.5.12"));
+        assert!(!channel.accepts(
+            &manifest,
+            &r2_url.replace("dl.yeschoy.app", "evil.example"),
+            "0.5.12"
+        ));
     }
 
     #[test]

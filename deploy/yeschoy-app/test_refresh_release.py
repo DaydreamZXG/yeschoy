@@ -19,6 +19,7 @@ snippet = refresh["snippet"]
 attachment_size = refresh["attachment_size"]
 attachment_sha256 = refresh["attachment_sha256"]
 GITHUB = "https://github.com/DaydreamZXG/yeschoy/releases"
+R2 = "https://dl.yeschoy.app/releases"
 GITEE = "https://gitee.com/kevincatcat/yeschoy/releases"
 WINDOWS = "yeschoy-1.2.3-community-windows-x86_64-installer.exe"
 MAC = "yeschoy-1.2.3-community-macos-universal-installer.dmg"
@@ -33,6 +34,9 @@ class DownloadRoutingTest(unittest.TestCase):
         sleep = patch("time.sleep")
         self.sleep = sleep.start()
         self.addCleanup(sleep.stop)
+        r2_off = patch.dict(latest_release.__globals__, {"R2_BASE": ""})
+        r2_off.start()
+        self.addCleanup(r2_off.stop)
 
     def fetch(self, url):
         return {
@@ -365,6 +369,104 @@ class DownloadRoutingTest(unittest.TestCase):
             with self.subTest(release=bad_release):
                 with self.assertRaises(ValueError):
                     snippet(bad_release)
+
+
+class R2RoutingTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache = Path(directory.name) / ".gitee-verified.json"
+        sleep = patch("time.sleep")
+        self.sleep = sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def fetch(self, url):
+        return {
+            f"{GITHUB}/latest/download/latest.json": '{"version":"1.2.3"}',
+            f"{GITHUB}/download/v1.2.3/SHA256SUMS.txt": SUMS,
+        }[url]
+
+    def test_prefers_verified_r2_over_gitee_and_renders_cacheable_redirect(self):
+        r2_win = f"{R2}/v1.2.3/{WINDOWS}"
+        r2_mac = f"{R2}/v1.2.3/{MAC}"
+        gitee_mac = f"{GITEE}/download/v1.2.3/{MAC}"
+
+        def size(url, **_):
+            if url == r2_mac:
+                raise HTTPError(url, 404, "not found", None, None)
+            if url.startswith(GITEE) and url != gitee_mac:
+                raise AssertionError("should not probe Gitee when R2 verified")
+            return 100
+
+        def sha(url, _size, **_):
+            return "a" * 64 if url == r2_win else "b" * 64
+
+        with patch.dict(latest_release.__globals__, {
+            "fetch": self.fetch,
+            "attachment_size": size,
+            "attachment_sha256": sha,
+        }):
+            release = latest_release(self.cache)
+
+        self.assertEqual(
+            release["installers"]["windows"],
+            {"url": r2_win, "githubUrl": f"{GITHUB}/download/v1.2.3/{WINDOWS}", "sha256": "a" * 64},
+        )
+        self.assertEqual(release["installers"]["mac"]["url"], gitee_mac)
+
+        rendered = snippet(release)
+        self.assertIn(
+            f'location = /dl/windows {{ add_header Cache-Control "no-store" always; '
+            f'add_header X-Download-Source "r2" always; '
+            f'return 302 {r2_win}; }}',
+            rendered,
+        )
+        self.assertNotIn(f"{r2_win}?t=$msec", rendered)
+        self.assertIn(f"return 302 {gitee_mac}?t=$msec;", rendered)
+
+    def test_r2_wrong_sha256_falls_back_to_verified_gitee(self):
+        r2_win = f"{R2}/v1.2.3/{WINDOWS}"
+        gitee_win = f"{GITEE}/download/v1.2.3/{WINDOWS}"
+
+        def size(url, **_):
+            if url in (f"{R2}/v1.2.3/{MAC}", f"{GITEE}/download/v1.2.3/{MAC}"):
+                return None
+            return 100
+
+        def sha(url, _size, **_):
+            return "0" * 64 if url == r2_win else "a" * 64
+
+        with patch.dict(latest_release.__globals__, {
+            "fetch": self.fetch,
+            "attachment_size": size,
+            "attachment_sha256": sha,
+        }):
+            result = latest_release(self.cache)["installers"]
+
+        self.assertEqual(result["windows"]["url"], gitee_win)
+        self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
+
+    def test_transient_r2_error_keeps_verified_r2_cache(self):
+        r2_win = f"{R2}/v1.2.3/{WINDOWS}"
+        records = {"windows": ["1.2.3", WINDOWS, r2_win, 100, "a" * 64]}
+        self.cache.write_text(json.dumps(records))
+
+        def size(url, **_):
+            if url == r2_win:
+                raise HTTPError(url, 503, "unavailable", None, None)
+            if url.startswith(R2) or url.startswith(GITEE):
+                return None
+            return 100
+
+        with patch.dict(latest_release.__globals__, {
+            "fetch": self.fetch,
+            "attachment_size": size,
+            "attachment_sha256": Mock(side_effect=AssertionError("unexpected download")),
+        }):
+            result = latest_release(self.cache)["installers"]
+
+        self.assertEqual(result["windows"]["url"], r2_win)
+        self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
 
 
 if __name__ == "__main__":

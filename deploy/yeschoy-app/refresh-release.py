@@ -21,6 +21,7 @@ import urllib.request
 
 REPO = "DaydreamZXG/yeschoy"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+R2_BASE = "https://dl.yeschoy.app/releases"
 GITEE_REPO = "kevincatcat/yeschoy"
 WEB_ROOT = pathlib.Path("/var/www/yeschoy-app")
 VERIFIED_CACHE = WEB_ROOT / "api" / ".gitee-verified.json"
@@ -35,7 +36,7 @@ VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
 SAFE_DOWNLOAD_URL_RE = re.compile(
-    r"^https://(github\.com|gitee\.com)/[A-Za-z0-9._/-]+$"
+    r"^https://(dl\.yeschoy\.app|github\.com|gitee\.com)/[A-Za-z0-9._/-]+$"
 )
 
 
@@ -136,50 +137,82 @@ def write_verified_cache(path, records):
             temp.unlink(missing_ok=True)
 
 
-def prefer_gitee_installers(version, installers, cache_path):
+def mirror_candidates(version, filename):
+    candidates = []
+    if R2_BASE:
+        candidates.append(("R2", f"{R2_BASE.rstrip('/')}/v{version}/{filename}"))
+    candidates.append(
+        ("Gitee", f"https://gitee.com/{GITEE_REPO}/releases/download/v{version}/{filename}")
+    )
+    return candidates
+
+
+def prefer_mirror_installers(version, installers, cache_path):
     previous = read_verified_cache(cache_path)
     verified = {}
     for platform, installer in installers.items():
         filename = installer["url"].rsplit("/", 1)[-1]
-        mirror = f"https://gitee.com/{GITEE_REPO}/releases/download/v{version}/{filename}"
         expected = installer["sha256"].lower()
-        identity = [version, filename, mirror]
         cached = previous.get(platform)
-        record = None
+        candidates = mirror_candidates(version, filename)
         try:
             size = attachment_size(installer["url"])
             if size is None:
                 raise ValueError("GitHub attachment size unavailable")
-            record = [*identity, size, expected]
-            mirror_size = gitee_request(attachment_size, mirror, timeout=12)
-            if mirror_size is None:
-                raise ValueError("Gitee attachment size unavailable")
-            if mirror_size != size:
-                raise ValueError("attachment size mismatch")
-            if cached != record and gitee_request(
-                attachment_sha256, mirror, size, deadline=time.monotonic() + 120,
-            ) != expected:
-                raise ValueError("SHA-256 mismatch")
         except (OSError, ValueError, HTTPException) as error:
             reason = str(error) or type(error).__name__
-            if record is None:
-                if (isinstance(cached, list) and len(cached) == 5
-                        and cached[:3] == identity and cached[4] == expected):
-                    verified[platform] = cached
-                print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
-                continue
-            if cached != record or not is_transient_gitee_error(error):
-                print(f"refresh-release: Gitee {filename}: {reason}; using GitHub", file=sys.stderr)
-                continue
-            print(f"refresh-release: Gitee {filename}: {reason}; keeping verified mirror", file=sys.stderr)
-        installer["githubUrl"] = installer["url"]
-        installer["url"] = mirror
-        verified[platform] = record
+            if (
+                isinstance(cached, list)
+                and len(cached) == 5
+                and cached[0] == version
+                and cached[1] == filename
+                and any(cached[2] == url for _, url in candidates)
+                and cached[4] == expected
+            ):
+                verified[platform] = cached
+            print(f"refresh-release: GitHub {filename}: {reason}; using GitHub", file=sys.stderr)
+            continue
+
+        selected = None
+        for label, mirror in candidates:
+            identity = [version, filename, mirror]
+            record = [*identity, size, expected]
+            try:
+                mirror_size = gitee_request(attachment_size, mirror, timeout=12)
+                if mirror_size is None:
+                    raise ValueError(f"{label} attachment size unavailable")
+                if mirror_size != size:
+                    raise ValueError("attachment size mismatch")
+                if cached != record and gitee_request(
+                    attachment_sha256, mirror, size, deadline=time.monotonic() + 120,
+                ) != expected:
+                    raise ValueError("SHA-256 mismatch")
+                selected = (mirror, record)
+                break
+            except (OSError, ValueError, HTTPException) as error:
+                reason = str(error) or type(error).__name__
+                if cached == record and is_transient_gitee_error(error):
+                    print(
+                        f"refresh-release: {label} {filename}: {reason}; keeping verified mirror",
+                        file=sys.stderr,
+                    )
+                    selected = (mirror, record)
+                    break
+                fallback = "trying next mirror" if mirror != candidates[-1][1] else "using GitHub"
+                print(
+                    f"refresh-release: {label} {filename}: {reason}; {fallback}",
+                    file=sys.stderr,
+                )
+        if selected is not None:
+            mirror, record = selected
+            installer["githubUrl"] = installer["url"]
+            installer["url"] = mirror
+            verified[platform] = record
     if verified != previous:
         try:
             write_verified_cache(cache_path, verified)
         except OSError as error:
-            print(f"refresh-release: could not save Gitee verification cache: {error}", file=sys.stderr)
+            print(f"refresh-release: could not save mirror verification cache: {error}", file=sys.stderr)
 
 
 def latest_release(cache_path=VERIFIED_CACHE):
@@ -203,7 +236,7 @@ def latest_release(cache_path=VERIFIED_CACHE):
                     "sha256": parts[0].lower(),
                 }
                 break
-    prefer_gitee_installers(version, installers, cache_path)
+    prefer_mirror_installers(version, installers, cache_path)
     return {
         "version": version,
         "publishedAt": manifest.get("pub_date"),
@@ -230,7 +263,15 @@ def snippet(release):
         url = validate_download_url(str(item.get("url") or ""), platform)
         github_raw = item.get("githubUrl")
         github_url = validate_download_url(str(github_raw), platform) if github_raw else None
-        if github_url and github_url != url:
+        if url.startswith("https://dl.yeschoy.app/"):
+            # R2 版本化对象路径不可变，不附带 ?t=$msec 以最大化命中 Cloudflare 边缘缓存。
+            lines.append(
+                f"location = /dl/{platform} {{ "
+                f"add_header Cache-Control \"no-store\" always; "
+                f"add_header X-Download-Source \"r2\" always; "
+                f"return 302 {url}; }}"
+            )
+        elif github_url and github_url != url:
             lines.append(
                 f"location = /dl/{platform} {{ "
                 f"add_header Cache-Control \"no-store\" always; "

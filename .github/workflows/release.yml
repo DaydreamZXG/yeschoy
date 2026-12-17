@@ -472,6 +472,23 @@ jobs:
           fi
           gh release create "v$RELEASE_VERSION" "$OUT"/release/* --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "YesChoy $RELEASE_VERSION" --notes-file "$NOTES_FILE" --latest
+      - name: Mirror the release to Cloudflare R2
+        if: inputs.mode == 'publish' && github.repository == 'DaydreamZXG/yeschoy'
+        continue-on-error: true
+        timeout-minutes: 45
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$R2_ENDPOINT" ] || [ -z "$R2_BUCKET" ] || [ -z "$R2_PUBLIC_URL" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo "::notice::R2 secrets are not fully configured; skipping the Cloudflare R2 mirror."
+            exit 0
+          fi
+          python3 scripts/ci/mirror-r2-release.py "v$RELEASE_VERSION" "$OUT/release"
       - name: Mirror the release to Gitee
         if: inputs.mode == 'publish' && github.repository == 'DaydreamZXG/yeschoy'
         continue-on-error: true

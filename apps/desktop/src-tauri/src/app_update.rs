@@ -77,6 +77,24 @@ async fn check_on_routes(
     unreachable!("routes_for always returns at least one route")
 }
 
+/// 按渠道优先级（例如 R2 镜像优先、GitHub 兜底）检查更新；前一条源站不可达时自动回退下一条。
+async fn check_channel(
+    app: &tauri::AppHandle,
+    channel: &crate::update_channel::Channel,
+) -> Result<Option<Update>, UpdaterError> {
+    let endpoints = channel.endpoints();
+    let last = endpoints.len().saturating_sub(1);
+    for (index, endpoint) in endpoints.into_iter().enumerate() {
+        match check_on_routes(app, endpoint, &channel.public_key).await {
+            Err(error) if index < last && network_error(&error) => {
+                log::warn!("desktop_update stage=endpoint_fallback index={index}");
+            }
+            other => return other,
+        }
+    }
+    Err(UpdaterError::EmptyEndpoints)
+}
+
 #[derive(Default)]
 pub(crate) struct AppUpdateState {
     gate: tokio::sync::Mutex<()>,
@@ -252,9 +270,7 @@ async fn check_update(
             );
         }
     };
-    let checked = permit
-        .cancel_safe(check_on_routes(app, &channel.endpoint, &channel.public_key))
-        .await;
+    let checked = permit.cancel_safe(check_channel(app, &channel)).await;
     let response = match checked {
         Err(_) => AppUpdateResponse::new(
             request_id,
