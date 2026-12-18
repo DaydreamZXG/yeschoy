@@ -14,9 +14,18 @@ const downloadOverride =
 
 const api = createYeschoyConnect({
   downloadUrl: downloadOverride || undefined,
-  dispatchPhase: (phase) => {
+  dispatchPhase: (phase, detail) => {
+    if (phase === "handed_off" || phase === "missing_app") {
+      const button = document.querySelector<HTMLElement>("[data-yeschoy-connect]");
+      if (button) {
+        button.hidden = false;
+        button.removeAttribute("aria-hidden");
+      }
+    }
     document.dispatchEvent(
-      new CustomEvent("yeschoy-connect-phase", { detail: { phase } }),
+      new CustomEvent("yeschoy-connect-phase", {
+        detail: { phase, ...detail },
+      }),
     );
   },
 });

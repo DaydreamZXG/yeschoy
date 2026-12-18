@@ -91,25 +91,28 @@
     return { code: record.code, origin: record.origin };
   }
   function navigateDeepLinkWithDownloadFallback(deepLink, downloadUrl, win, options) {
-    let fallbackScheduled = true;
-    const clearFallback = () => {
-      fallbackScheduled = false;
-    };
+    let handedOff = false;
+    let cancelled = false;
     const safeFallbackUrl = safeDownloadUrl(downloadUrl);
     const timer = win.setTimeout(() => {
-      if (!fallbackScheduled) return;
-      options.onFallbackDownload?.();
-      win.location.assign(safeFallbackUrl);
+      if (handedOff || cancelled) return;
+      options.onFallbackDownload?.(safeFallbackUrl);
     }, options.missingAppTimeoutMs);
     const onBlur = () => {
+      if (handedOff || cancelled) return;
+      handedOff = true;
       win.clearTimeout(timer);
-      clearFallback();
       win.removeEventListener?.("blur", onBlur);
       options.onHandoff?.();
     };
     win.addEventListener("blur", onBlur);
     options.onOpening?.();
     win.location.href = deepLink;
+    return () => {
+      cancelled = true;
+      win.clearTimeout(timer);
+      win.removeEventListener?.("blur", onBlur);
+    };
   }
   function createYeschoyConnect(defaults = {}) {
     const issuePath = defaults.issuePath ?? CONNECT_CODES_ISSUE_PATH;
@@ -118,6 +121,7 @@
     const getOrigin = defaults.getOrigin ?? (() => typeof window !== "undefined" ? pageHttpsOrigin(window.location) : null);
     const dispatchPhase = defaults.dispatchPhase ?? (() => {
     });
+    let cancelPendingNavigation = null;
     async function open(options = {}) {
       const fetchImpl = options.fetchImpl ?? fetch;
       const origin = options.origin ?? getOrigin();
@@ -127,18 +131,28 @@
       const path = options.issuePath ?? issuePath;
       const fallbackUrl = safeDownloadUrl(options.downloadUrl, downloadUrl);
       const timeoutMs = options.missingAppTimeoutMs ?? missingAppTimeoutMs;
+      cancelPendingNavigation?.();
+      cancelPendingNavigation = null;
       dispatchPhase("issuing");
       const issued = await issueConnectCode(fetchImpl, origin, path);
       const deepLink = buildConnectDeepLink(issued.origin, issued.code);
       if (typeof window === "undefined") {
         throw new YeschoyConnectError("browser_only");
       }
-      navigateDeepLinkWithDownloadFallback(deepLink, fallbackUrl, window, {
-        missingAppTimeoutMs: timeoutMs,
-        onOpening: () => dispatchPhase("opening"),
-        onHandoff: () => dispatchPhase("handed_off"),
-        onFallbackDownload: () => dispatchPhase("redirect_download")
-      });
+      cancelPendingNavigation = navigateDeepLinkWithDownloadFallback(
+        deepLink,
+        fallbackUrl,
+        window,
+        {
+          missingAppTimeoutMs: timeoutMs,
+          onOpening: () => dispatchPhase("opening"),
+          onHandoff: () => {
+            cancelPendingNavigation = null;
+            dispatchPhase("handed_off");
+          },
+          onFallbackDownload: (safeUrl) => dispatchPhase("missing_app", { downloadUrl: safeUrl })
+        }
+      );
     }
     function bindAuto(root = document) {
       const nodes = root.querySelectorAll("[data-yeschoy-connect]");
@@ -169,9 +183,18 @@
   const downloadOverride = scriptEl instanceof HTMLScriptElement ? scriptEl.dataset.downloadUrl?.trim() : void 0;
   const api = createYeschoyConnect({
     downloadUrl: downloadOverride || void 0,
-    dispatchPhase: (phase) => {
+    dispatchPhase: (phase, detail) => {
+      if (phase === "handed_off" || phase === "missing_app") {
+        const button = document.querySelector("[data-yeschoy-connect]");
+        if (button) {
+          button.hidden = false;
+          button.removeAttribute("aria-hidden");
+        }
+      }
       document.dispatchEvent(
-        new CustomEvent("yeschoy-connect-phase", { detail: { phase } })
+        new CustomEvent("yeschoy-connect-phase", {
+          detail: { phase, ...detail }
+        })
       );
     }
   });

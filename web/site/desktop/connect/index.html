@@ -133,6 +133,7 @@
             issuing: "正在申请连接…",
             opening: "正在打开桌面助手…",
             handed_off: "已尝试唤起桌面助手，请切换到 YesChoy 查看；若未自动跳转，可再点一次按钮。",
+            missing_app: "如果浏览器弹出了确认框，请点击「打开」；如果没有弹出或尚未安装桌面端，可点击下方「下载安装」，或再点一次按钮重试。",
             session_required: "请先登录本站，再重试。",
             connect_origin_not_https: "此页面须通过 HTTPS 访问。",
             issue_failed: "暂时无法连接，请稍后重试。",
@@ -142,6 +143,7 @@
             issuing: "Requesting connection…",
             opening: "Opening the desktop app…",
             handed_off: "Sent to YesChoy desktop. Switch to the app to continue, or click again if it did not open.",
+            missing_app: "If your browser asks for confirmation, click Open. If nothing popped up or you have not installed the app yet, use the download link below or try again.",
             session_required: "Sign in on this site first, then try again.",
             connect_origin_not_https: "This page must be served over HTTPS.",
             issue_failed: "Could not connect right now. Try again shortly.",
@@ -191,6 +193,9 @@
         } else if (phase === "handed_off") {
           btn.disabled = false;
           setStatus(messages.handed_off, false);
+        } else if (phase === "missing_app") {
+          btn.disabled = false;
+          setStatus(messages.missing_app, false);
         }
       });
 

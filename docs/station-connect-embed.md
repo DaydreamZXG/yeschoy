@@ -80,9 +80,13 @@ document.querySelector("[data-yeschoy-connect]").addEventListener(
    include` (session cookie).
 3. Navigates to `yeschoy://connect?origin=…&code=…` (one-time code only — **no**
    long-lived tokens in the URL).
-4. If the desktop app is probably not installed (page stays focused), redirects to
-   [`https://yeschoy.app/download`](https://yeschoy.app/download) or
-   [GitHub Releases](https://github.com/DaydreamZXG/yeschoy/releases).
+4. If the page stays focused after the timeout (for example, while a Windows
+   browser confirmation dialog is open or when the app is not installed), it stays
+   on the page and dispatches `yeschoy-connect-phase` with `phase: "missing_app"`
+   and the validated download URL (defaulting to
+   [`https://yeschoy.app/download`](https://yeschoy.app/download); users may also use
+   [GitHub Releases](https://github.com/DaydreamZXG/yeschoy/releases)) instead of
+   auto-redirecting away.
 
 ## Station backend requirements
 

@@ -19,7 +19,11 @@ export type YeschoyConnectPhase =
   | "issuing"
   | "opening"
   | "handed_off"
-  | "redirect_download";
+  | "missing_app";
+
+export interface YeschoyConnectPhaseDetail {
+  downloadUrl?: string;
+}
 
 export class YeschoyConnectError extends Error {
   readonly reasonCode: string;
@@ -168,11 +172,17 @@ export interface NavigateDeepLinkOptions {
   missingAppTimeoutMs: number;
   onOpening?: () => void;
   onHandoff?: () => void;
-  onFallbackDownload?: () => void;
+  onFallbackDownload?: (downloadUrl: string) => void;
 }
 
 /**
- * Navigate to a custom-scheme deep link; if the page stays focused, open the download URL.
+ * Navigate to a custom-scheme deep link without auto-redirecting away on timeout.
+ *
+ * On Windows Chrome/Edge, the native external-protocol confirmation dialog often
+ * keeps the page focused while the user reads and clicks "Open", so a timed
+ * `location.assign` hijacks the tab mid-confirmation. Instead, surface a
+ * non-navigating hint via `onFallbackDownload` and keep listening for `blur`
+ * so a delayed confirmation still transitions to `handed_off`.
  */
 export function navigateDeepLinkWithDownloadFallback(
   deepLink: string,
@@ -183,22 +193,20 @@ export function navigateDeepLinkWithDownloadFallback(
   > &
     Partial<Pick<Window, "removeEventListener">>,
   options: NavigateDeepLinkOptions,
-): void {
-  let fallbackScheduled = true;
-  const clearFallback = () => {
-    fallbackScheduled = false;
-  };
+): () => void {
+  let handedOff = false;
+  let cancelled = false;
 
   const safeFallbackUrl = safeDownloadUrl(downloadUrl);
   const timer = win.setTimeout(() => {
-    if (!fallbackScheduled) return;
-    options.onFallbackDownload?.();
-    win.location.assign(safeFallbackUrl);
+    if (handedOff || cancelled) return;
+    options.onFallbackDownload?.(safeFallbackUrl);
   }, options.missingAppTimeoutMs);
 
   const onBlur = () => {
+    if (handedOff || cancelled) return;
+    handedOff = true;
     win.clearTimeout(timer);
-    clearFallback();
     win.removeEventListener?.("blur", onBlur as EventListener);
     options.onHandoff?.();
   };
@@ -206,6 +214,12 @@ export function navigateDeepLinkWithDownloadFallback(
   win.addEventListener("blur", onBlur as EventListener);
   options.onOpening?.();
   win.location.href = deepLink;
+
+  return () => {
+    cancelled = true;
+    win.clearTimeout(timer);
+    win.removeEventListener?.("blur", onBlur as EventListener);
+  };
 }
 
 export function createYeschoyConnect(
@@ -214,7 +228,10 @@ export function createYeschoyConnect(
     downloadUrl?: string;
     missingAppTimeoutMs?: number;
     getOrigin?: () => string | null;
-    dispatchPhase?: (phase: YeschoyConnectPhase) => void;
+    dispatchPhase?: (
+      phase: YeschoyConnectPhase,
+      detail?: YeschoyConnectPhaseDetail,
+    ) => void;
   } = {},
 ): YeschoyConnectApi {
   const issuePath = defaults.issuePath ?? CONNECT_CODES_ISSUE_PATH;
@@ -227,6 +244,7 @@ export function createYeschoyConnect(
         ? pageHttpsOrigin(window.location)
         : null);
   const dispatchPhase = defaults.dispatchPhase ?? (() => {});
+  let cancelPendingNavigation: (() => void) | null = null;
 
   async function open(options: YeschoyConnectOptions = {}): Promise<void> {
     const fetchImpl = options.fetchImpl ?? fetch;
@@ -239,6 +257,9 @@ export function createYeschoyConnect(
     const fallbackUrl = safeDownloadUrl(options.downloadUrl, downloadUrl);
     const timeoutMs = options.missingAppTimeoutMs ?? missingAppTimeoutMs;
 
+    cancelPendingNavigation?.();
+    cancelPendingNavigation = null;
+
     dispatchPhase("issuing");
     const issued = await issueConnectCode(fetchImpl, origin, path);
     const deepLink = buildConnectDeepLink(issued.origin, issued.code);
@@ -247,12 +268,21 @@ export function createYeschoyConnect(
       throw new YeschoyConnectError("browser_only");
     }
 
-    navigateDeepLinkWithDownloadFallback(deepLink, fallbackUrl, window, {
-      missingAppTimeoutMs: timeoutMs,
-      onOpening: () => dispatchPhase("opening"),
-      onHandoff: () => dispatchPhase("handed_off"),
-      onFallbackDownload: () => dispatchPhase("redirect_download"),
-    });
+    cancelPendingNavigation = navigateDeepLinkWithDownloadFallback(
+      deepLink,
+      fallbackUrl,
+      window,
+      {
+        missingAppTimeoutMs: timeoutMs,
+        onOpening: () => dispatchPhase("opening"),
+        onHandoff: () => {
+          cancelPendingNavigation = null;
+          dispatchPhase("handed_off");
+        },
+        onFallbackDownload: (safeUrl) =>
+          dispatchPhase("missing_app", { downloadUrl: safeUrl }),
+      },
+    );
   }
 
   function bindAuto(root: ParentNode = document): void {

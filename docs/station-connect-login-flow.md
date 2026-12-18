@@ -38,7 +38,7 @@ Draft origin is stored in `localStorage` key **`yeschoy.stationConnectOriginDraf
 |------|------|
 | Page | **`public/desktop/connect.html`** loads **`https://yeschoy.com/connect.js`** (built from **`connect/yeschoy-connect.ts`** via `pnpm build:connect`). Button **`data-yeschoy-connect`** → **`createYeschoyConnect().bindAuto`**. |
 | Issue code | **`issueConnectCode`**: `POST /api/desktop/v2/connect-codes` with `credentials: "include"`. Errors → **`YeschoyConnectError`** with **`reasonCode`** (normalized in PR #46). |
-| Deep link | **`buildConnectDeepLink`** → `yeschoy://connect?origin=…&code=…`; **`navigateDeepLinkWithDownloadFallback`** opens scheme, else download URL. |
+| Deep link | **`buildConnectDeepLink`** → `yeschoy://connect?origin=…&code=…`; **`navigateDeepLinkWithDownloadFallback`** opens scheme and emits a non-navigating `missing_app` hint with the download URL on timeout instead of auto-redirecting. |
 | Desktop receive | **`parse_station_connect_from_argv`** / deep-link plugin (`src-tauri/src/station_connect.rs`) → **`run_station_connect_exchange`**. |
 | Exchange | **`exchange_connect_code`** (`station_connect_exchange.rs`) `POST …/connect-codes/exchange` on the station origin. |
 | Install session | **`install_station_connect_session`** (`account_v2.rs`) writes keyring + runtime; **`account_project_line_after_connect`** runs inspect for UI. |

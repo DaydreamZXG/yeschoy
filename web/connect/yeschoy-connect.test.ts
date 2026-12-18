@@ -176,13 +176,18 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
     expect(location.href).toContain("yeschoy://connect");
   });
 
-  it("falls back to download when blur never fires", () => {
+  it("notifies fallback without redirecting when blur has not fired yet, and still accepts a later blur", () => {
     const assign = vi.fn();
     const location = { href: "", assign };
+    let blurHandler: (() => void) | undefined;
     let timeoutCb: (() => void) | undefined;
+    const removeEventListener = vi.fn();
     const win = {
       location,
-      addEventListener: vi.fn(),
+      addEventListener: vi.fn((_ev: string, handler: () => void) => {
+        blurHandler = handler;
+      }),
+      removeEventListener,
       setTimeout: vi.fn((cb: () => void) => {
         timeoutCb = cb;
         return 1;
@@ -190,16 +195,24 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
       clearTimeout: vi.fn(),
     };
 
+    const onFallbackDownload = vi.fn();
+    const onHandoff = vi.fn();
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "https://yeschoy.app/download",
       asWindow(win),
-      { missingAppTimeoutMs: 100 },
+      { missingAppTimeoutMs: 100, onFallbackDownload, onHandoff },
     );
 
     timeoutCb?.();
-    expect(assign).toHaveBeenCalledWith("https://yeschoy.app/download");
-    expect(assign.mock.calls[0][0]).not.toContain("ergou");
+    expect(assign).not.toHaveBeenCalled();
+    expect(onFallbackDownload).toHaveBeenCalledWith("https://yeschoy.app/download");
+    expect(onFallbackDownload.mock.calls[0][0]).not.toContain("ergou");
+
+    // Windows user clicks "Open" in browser dialog after the timeout elapsed
+    blurHandler?.();
+    expect(onHandoff).toHaveBeenCalledTimes(1);
+    expect(removeEventListener).toHaveBeenCalledWith("blur", blurHandler);
   });
 
   it("cancels fallback on blur", () => {
@@ -220,20 +233,22 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
     };
 
     const onHandoff = vi.fn();
+    const onFallbackDownload = vi.fn();
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "https://yeschoy.app/download",
       asWindow(win),
-      { missingAppTimeoutMs: 100, onHandoff },
+      { missingAppTimeoutMs: 100, onHandoff, onFallbackDownload },
     );
 
     blurHandler?.();
     timeoutCb?.();
     expect(assign).not.toHaveBeenCalled();
+    expect(onFallbackDownload).not.toHaveBeenCalled();
     expect(onHandoff).toHaveBeenCalledTimes(1);
   });
 
-  it("replaces unsafe fallback URL with the default HTTPS download URL", () => {
+  it("replaces unsafe fallback URL with the default HTTPS download URL without redirecting", () => {
     const assign = vi.fn();
     const location = { href: "", assign };
     let timeoutCb: (() => void) | undefined;
@@ -247,15 +262,54 @@ describe("navigateDeepLinkWithDownloadFallback", () => {
       clearTimeout: vi.fn(),
     };
 
+    const onFallbackDownload = vi.fn();
     navigateDeepLinkWithDownloadFallback(
       "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
       "javascript:alert(1)",
       asWindow(win),
-      { missingAppTimeoutMs: 100 },
+      { missingAppTimeoutMs: 100, onFallbackDownload },
     );
 
     timeoutCb?.();
-    expect(assign).toHaveBeenCalledWith(DEFAULT_DOWNLOAD_URL);
+    expect(assign).not.toHaveBeenCalled();
+    expect(onFallbackDownload).toHaveBeenCalledWith(DEFAULT_DOWNLOAD_URL);
+  });
+
+  it("cleanup cancels pending timer and blur listener", () => {
+    const location = { href: "", assign: vi.fn() };
+    let blurHandler: (() => void) | undefined;
+    let timeoutCb: (() => void) | undefined;
+    const removeEventListener = vi.fn();
+    const clearTimeout = vi.fn();
+    const win = {
+      location,
+      addEventListener: vi.fn((_ev: string, handler: () => void) => {
+        blurHandler = handler;
+      }),
+      removeEventListener,
+      setTimeout: vi.fn((cb: () => void) => {
+        timeoutCb = cb;
+        return 42;
+      }),
+      clearTimeout,
+    };
+
+    const onHandoff = vi.fn();
+    const onFallbackDownload = vi.fn();
+    const cancel = navigateDeepLinkWithDownloadFallback(
+      "yeschoy://connect?origin=https%3A%2F%2Fa.com&code=x",
+      "https://yeschoy.app/download",
+      asWindow(win),
+      { missingAppTimeoutMs: 100, onHandoff, onFallbackDownload },
+    );
+
+    cancel();
+    timeoutCb?.();
+    blurHandler?.();
+    expect(clearTimeout).toHaveBeenCalledWith(42);
+    expect(removeEventListener).toHaveBeenCalledWith("blur", blurHandler);
+    expect(onFallbackDownload).not.toHaveBeenCalled();
+    expect(onHandoff).not.toHaveBeenCalled();
   });
 });
 
