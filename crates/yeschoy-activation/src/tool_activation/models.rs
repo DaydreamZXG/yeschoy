@@ -26,7 +26,7 @@ pub(super) async fn validate_models(
     access_token: &str,
     models: &[ModelBinding],
     tool_id: &str,
-) -> Result<Vec<Option<ModelTransport>>, ActivationFailure> {
+) -> Result<Vec<protocol::ResolvedTransport>, ActivationFailure> {
     let (status, value) = native_account_json(
         Method::GET,
         &format!("{origin}/api/user/models"),
@@ -70,7 +70,6 @@ pub(super) async fn validate_models(
     models
         .iter()
         .map(|binding| {
-            let model_id = binding.model_id.as_str();
             // The billing group is no longer checked against the catalogue.
             // `/api/pricing` only lists models it has priced, so a model the
             // account can use may have no groups here at all -- and refusing
@@ -79,25 +78,14 @@ pub(super) async fn validate_models(
             // decides whether a group is valid, and says so plainly when it
             // is not. Same reasoning as the model gate; see
             // docs/model-gate-withdrawn.md.
-            if tool_id == "codex_desktop" {
-                codex_transport(&pricing, model_id)
-                    .map(ModelTransport::Codex)
-                    .map(Some)
-                    .ok_or(ActivationFailure::UnsupportedModel)
-            } else if matches!(tool_id, "claude_code" | "claude_desktop") {
-                claude_transport(&pricing, model_id)
-                    .map(ModelTransport::Claude)
-                    .map(Some)
-                    .ok_or(ActivationFailure::UnsupportedModel)
-            } else if tool_id == "cursorpp" {
-                Ok(Some(ModelTransport::Claude(
-                    pasted_key::cursorpp_starting_transport(model_id),
-                )))
-            } else if model_supports_tool(&pricing, model_id, tool_id) {
-                Ok(None)
-            } else {
-                Err(ActivationFailure::UnsupportedModel)
+            if !model_supports_tool(&pricing, &binding.model_id, tool_id) {
+                return Err(ActivationFailure::UnsupportedModel);
             }
+            Ok(protocol::resolve_initial(
+                origin,
+                tool_id,
+                &binding.model_id,
+            ))
         })
         .collect()
 }
@@ -121,41 +109,7 @@ pub(super) fn model_supports_tool(_pricing: &Value, _model_id: &str, tool_id: &s
     ToolId::from_slug(tool_id).is_some()
 }
 
-/// The transport is still chosen per model, because it decides what gets
-/// written into the app's configuration. It is no longer a veto: both arms
-/// are usable, and the choice only records which wire format the app will
-/// speak to the relay.
-pub(super) fn claude_transport(pricing: &Value, model_id: &str) -> Option<ClaudeTransport> {
-    // 和 `codex_transport` 一样只是起点：接入时真探一次才知道
-    // （`pasted_key::apply_claude_probes`），价格表里的声明不算数。
-    let _ = (pricing, model_id);
-    Some(ClaudeTransport::DirectAnthropic)
-}
-
-pub(super) fn codex_transport(
-    pricing: &Value,
-    model_id: &str,
-) -> Option<tool_credentials::CodexTransport> {
-    // 接入时真探一次才知道（见 `probe_codex_transport`）。这里给的是保守
-    // 起点：直连，也就是今天的行为。探测拿不到结论时就停在这个值上。
-    let _ = (pricing, model_id);
-    Some(tool_credentials::CodexTransport::DirectResponses)
-}
-
-/// 一次探测请求的结论。
-///
-/// 分三档而不是「成/败」两档，是因为**只有中间那档才该改变路由**：
-/// 网络抖动、超时、5xx 说明的是「这次没问到」，不是「这个协议不行」。
-/// 拿它们去翻转传输方式，用户会在网不好的时候被永久切到桥上。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProbeOutcome {
-    /// 端点受理了这个模型。
-    Accepted,
-    /// 端点明确拒绝（4xx，429/408 除外）—— 路由不认、渠道没配、协议没实现。
-    Rejected,
-    /// 没问出结论：超时、网络错误、5xx、429、408。
-    Inconclusive,
-}
+pub(super) use super::protocol::ProbeOutcome;
 
 /// 一个状态码归到哪一档。
 ///
@@ -323,7 +277,67 @@ pub(super) async fn probed_within<T>(
         .await
 }
 
-/// 把探测结果写回这一批模型的传输方式。
+/// 查跨应用本地协议缓存；未命中才发最小实探，并只把明确结论（`Accepted`/`Rejected`）
+/// 写回缓存。返回值里的 `(outcome, tries, used_network)` 中 `used_network` 标明本次是否
+/// 真的发起了网络请求（缓存命中时为 `false`，且不记入 `probe_marks`）。
+pub(super) async fn resolve_endpoint(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    billing_group: &str,
+    key: &str,
+    model: &str,
+    endpoint: crate::protocol_cache::EndpointKind,
+) -> (ProbeOutcome, u8, bool) {
+    use crate::protocol_cache::{CachedVerdict, EndpointKind};
+
+    if let Some(verdict) = cache.lookup(origin, billing_group, model).get(endpoint) {
+        let outcome = match verdict {
+            CachedVerdict::Accepted => ProbeOutcome::Accepted,
+            CachedVerdict::Rejected => ProbeOutcome::Rejected,
+        };
+        return (outcome, 0, false);
+    }
+
+    let (outcome, tries) = match endpoint {
+        EndpointKind::AnthropicApiKey => {
+            pasted_key::probe_messages_with_bearer(client, origin, key, model, false).await
+        }
+        EndpointKind::AnthropicBearer => {
+            pasted_key::probe_messages_with_bearer(client, origin, key, model, true).await
+        }
+        EndpointKind::OpenAiResponses => {
+            probe_until_conclusive(client, origin, key, model, true).await
+        }
+        EndpointKind::OpenAiChat => probe_until_conclusive(client, origin, key, model, false).await,
+    };
+
+    match outcome {
+        ProbeOutcome::Accepted => {
+            cache.record(
+                origin,
+                billing_group,
+                model,
+                endpoint,
+                CachedVerdict::Accepted,
+            );
+        }
+        ProbeOutcome::Rejected => {
+            cache.record(
+                origin,
+                billing_group,
+                model,
+                endpoint,
+                CachedVerdict::Rejected,
+            );
+        }
+        ProbeOutcome::Inconclusive => {}
+    }
+
+    (outcome, tries, true)
+}
+
+/// 把探测结果写回这一批模型的传输方式，返回实际发起了网络探测请求的模型 ID 列表。
 ///
 /// Claude 的那一半在 `pasted_key::apply_claude_probes`。
 ///
@@ -335,14 +349,23 @@ pub(super) async fn apply_codex_probes(
     bindings: &[ModelBinding],
     leases: &[(String, TokenLease)],
     transports: &mut [Option<ModelTransport>],
-) {
+) -> Vec<String> {
     let Ok(client) = crate::account_v2::shared_http_client() else {
-        return;
+        return Vec::new();
     };
-    apply_codex_probes_with(client, origin, bindings, leases, transports).await
+    apply_codex_probes_with_cache(
+        crate::protocol_cache::global(),
+        client,
+        origin,
+        bindings,
+        leases,
+        transports,
+    )
+    .await
 }
 
-/// `apply_codex_probes` 去掉取共享客户端那一步：测试要把它指向本地桩。
+/// `apply_codex_probes` 去掉取共享客户端与全局缓存那一步：测试要把它指向本地桩。
+#[cfg(test)]
 pub(super) async fn apply_codex_probes_with(
     client: &reqwest::Client,
     origin: &str,
@@ -350,6 +373,19 @@ pub(super) async fn apply_codex_probes_with(
     leases: &[(String, TokenLease)],
     transports: &mut [Option<ModelTransport>],
 ) {
+    let cache = crate::protocol_cache::ProtocolCache::in_memory();
+    let _ =
+        apply_codex_probes_with_cache(&cache, client, origin, bindings, leases, transports).await;
+}
+
+pub(super) async fn apply_codex_probes_with_cache(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) -> Vec<String> {
     // 带着下标探、按下标写回。
     //
     // 第一版是「筛出要探的 → join_all → 再遍历一遍按同样的条件写回」，
@@ -376,7 +412,15 @@ pub(super) async fn apply_codex_probes_with(
             Some(async move {
                 (
                     index,
-                    probe_codex_transport(client, origin, &lease.1.key, &binding.model_id).await,
+                    probe_codex_transport_cached(
+                        cache,
+                        client,
+                        origin,
+                        &binding.billing_group,
+                        &lease.1.key,
+                        &binding.model_id,
+                    )
+                    .await,
                 )
             })
         })
@@ -387,11 +431,18 @@ pub(super) async fn apply_codex_probes_with(
     // 串行会把接入时间拖成十几倍；全放开又会撞上中转的限流，让探测自己
     // 制造出它要判读的错误。
     let probed = probed_within(probes, PROBE_BATCH_BUDGET).await;
-    for (index, probed) in probed {
+    let mut network_probed = Vec::new();
+    for (index, (transport, used_network)) in probed {
         if let Some(slot) = transports.get_mut(index) {
-            *slot = Some(ModelTransport::Codex(probed));
+            *slot = Some(ModelTransport::Codex(transport));
+        }
+        if used_network {
+            if let Some(binding) = bindings.get(index) {
+                network_probed.push(binding.model_id.clone());
+            }
         }
     }
+    network_probed
 }
 
 /// 接入时对一个模型探一次：中转的 `/v1/responses` 到底能不能用。
@@ -415,30 +466,81 @@ pub(super) async fn apply_codex_probes_with(
 ///
 /// 只有**明确受理**才改路；被拒、问不出结论都照旧往下问 Responses，
 /// 和这条规矩出现之前一模一样。
+#[cfg(test)]
 pub(super) async fn probe_codex_transport(
     client: &reqwest::Client,
     origin: &str,
     key: &str,
     model: &str,
 ) -> tool_credentials::CodexTransport {
-    if pasted_key::is_claude_model(model) {
+    let cache = crate::protocol_cache::ProtocolCache::in_memory();
+    probe_codex_transport_cached(&cache, client, origin, "", key, model)
+        .await
+        .0
+}
+
+async fn probe_codex_transport_cached(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    billing_group: &str,
+    key: &str,
+    model: &str,
+) -> (tool_credentials::CodexTransport, bool) {
+    use crate::protocol_cache::EndpointKind;
+
+    let mut used_network = false;
+    if protocol::is_claude_model(model) {
         // 认证方式跟着应用走：Codex 的桥发 Messages 时用的也是这一种。
-        let messages =
-            pasted_key::probe_messages(client, origin, key, model, "codex_desktop").await;
+        let (messages, _, messages_network) = resolve_endpoint(
+            cache,
+            client,
+            origin,
+            billing_group,
+            key,
+            model,
+            protocol::anthropic_endpoint(origin, "codex_desktop"),
+        )
+        .await;
+        used_network |= messages_network;
         if messages == ProbeOutcome::Accepted {
             let transport = tool_credentials::CodexTransport::MessagesBridge;
             log::info!(
-                "codex_probe model={model} messages={messages:?} transport={}",
+                "codex_probe model={model} messages={messages:?} cached={} transport={}",
+                !used_network,
                 transport.credential_value()
             );
-            return transport;
+            return (transport, used_network);
         }
-        log::info!("codex_probe model={model} messages={messages:?} next=responses");
+        log::info!(
+            "codex_probe model={model} messages={messages:?} cached={} next=responses",
+            !messages_network
+        );
     }
-    let (responses, responses_tries) =
-        probe_until_conclusive(client, origin, key, model, true).await;
+    let (responses, responses_tries, responses_network) = resolve_endpoint(
+        cache,
+        client,
+        origin,
+        billing_group,
+        key,
+        model,
+        EndpointKind::OpenAiResponses,
+    )
+    .await;
+    used_network |= responses_network;
     let chat = if responses == ProbeOutcome::Rejected {
-        Some(probe_until_conclusive(client, origin, key, model, false).await)
+        let (outcome, tries, chat_network) = resolve_endpoint(
+            cache,
+            client,
+            origin,
+            billing_group,
+            key,
+            model,
+            EndpointKind::OpenAiChat,
+        )
+        .await;
+        used_network |= chat_network;
+        Some((outcome, tries))
     } else {
         None
     };
@@ -449,8 +551,9 @@ pub(super) async fn probe_codex_transport(
     // 「一问就知道」和「问了三遍还是不知道」。
     log::info!(
         "codex_probe model={model} responses={responses:?} tries={responses_tries} \
-         chat={chat_outcome:?} chat_tries={} transport={}",
+         chat={chat_outcome:?} chat_tries={} cached={} transport={}",
         chat.map(|(_, tries)| tries).unwrap_or(0),
+        !used_network,
         transport.credential_value()
     );
     // 问了三遍仍然没有结论 ⇒ 这个模型停在直连**不是因为它适合直连**，
@@ -471,5 +574,5 @@ pub(super) async fn probe_codex_transport(
     if responses == ProbeOutcome::Rejected && chat_outcome == Some(ProbeOutcome::Rejected) {
         log::warn!("codex_probe model={model} result=unusable_on_both_endpoints");
     }
-    transport
+    (transport, used_network)
 }

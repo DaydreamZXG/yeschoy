@@ -96,7 +96,7 @@ fn model_entry(id: &str) -> Value {
     model.insert("displayName".into(), name.into());
     model.insert("defaultOn".into(), true.into());
     if let Some(profile) = &profile {
-        if let Some(value) = profile.context_window {
+        if let Some(value) = profile.effective_context_window() {
             model.insert("contextTokenLimit".into(), value.into());
         }
         if let Some(value) = profile.max_output_tokens {
@@ -491,6 +491,7 @@ mod tests {
             origin: "https://yeschoy.com".into(),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
         })
         .collect::<Vec<_>>();
         ToolCredential {
@@ -501,6 +502,7 @@ mod tests {
             local_gateway_token: None,
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
             models: routes,
         }
     }
@@ -605,6 +607,7 @@ mod tests {
                 origin: "https://relay.example.com".into(),
                 claude_transport: Some("direct_anthropic".into()),
                 codex_transport: None,
+                workbuddy_transport: None,
             },
             ToolModelRoute {
                 model_id: "gpt-5".into(),
@@ -613,6 +616,7 @@ mod tests {
                 origin: "https://relay.example.com".into(),
                 claude_transport: Some("chat_bridge".into()),
                 codex_transport: None,
+                workbuddy_transport: None,
             },
         ];
         let cred = ToolCredential {
@@ -623,6 +627,7 @@ mod tests {
             local_gateway_token: None,
             claude_transport: routes[0].claude_transport.clone(),
             codex_transport: None,
+            workbuddy_transport: None,
             models: routes,
         };
         let mut prepared = prepare(&home, &cred).unwrap();
@@ -673,6 +678,7 @@ mod tests {
                 local_gateway_token: None,
                 claude_transport: Some("direct_anthropic".into()),
                 codex_transport: None,
+                workbuddy_transport: None,
                 models: vec![],
             };
             let providers = owned_providers(&cred).unwrap();

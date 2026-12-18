@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use crate::local_bridge::{
     pipeline::{
         add_session_mark, app_headers, credential_for, locally_authorized, post_upstream,
-        read_body, relay, KeyHeader,
+        read_body, relay, BodyFailure, KeyHeader,
     },
     BridgeState, LocalBridgeRuntime, SharedState,
 };
@@ -106,8 +106,14 @@ fn models(state: &BridgeState) -> Response {
 
 async fn chat(state: &BridgeState, request: Request<Body>) -> Response {
     let mut headers = app_headers(request.headers());
-    let Ok(bytes) = read_body(request.into_body()).await else {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+    let bytes = match read_body("chat_bridge", request).await {
+        Ok(bytes) => bytes,
+        Err(BodyFailure::TooLarge) => {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large")
+        }
+        Err(BodyFailure::Unreadable) => {
+            return error(StatusCode::BAD_REQUEST, "request body unreadable")
+        }
     };
     let Ok(mut body) = serde_json::from_slice::<Value>(&bytes) else {
         return error(StatusCode::BAD_REQUEST, "request body must be JSON");

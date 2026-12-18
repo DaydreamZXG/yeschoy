@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { canStartInstall, shouldCheckAfterReturning } from "./scheduling";
+import {
+  canRetryInstall,
+  canStartInstall,
+  shouldCheckAfterReturning,
+} from "./scheduling";
 
 describe("foreground update checks", () => {
   it("rechecks a visible app only after the bounded cooldown", () => {
@@ -20,5 +24,24 @@ describe("foreground update checks", () => {
     const changedPhase: "downloading" = "downloading";
     expect(canStartInstall(changedPhase, "0.4.16")).toBe(false);
     expect(canStartInstall(phase, "")).toBe(false);
+  });
+
+  it("allows one-click install retry after download errors but rechecks stale candidates", () => {
+    expect(canRetryInstall("available", "0.6.0", "update_available")).toBe(
+      true,
+    );
+    expect(canRetryInstall("failed", "0.6.0", "download_failed")).toBe(true);
+    expect(canRetryInstall("failed", "0.6.0", "signature_invalid")).toBe(true);
+    expect(canRetryInstall("failed", "0.6.0", "stale_version")).toBe(false);
+    expect(canRetryInstall("failed", "0.6.0", "update_not_checked")).toBe(
+      false,
+    );
+    expect(canRetryInstall("failed", "0.6.0", "install_failed_restarted")).toBe(
+      false,
+    );
+    expect(canRetryInstall("unavailable", "0.6.0", "channel_unavailable")).toBe(
+      false,
+    );
+    expect(canRetryInstall("failed", "", "download_failed")).toBe(false);
   });
 });

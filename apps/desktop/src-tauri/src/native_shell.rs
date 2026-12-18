@@ -4,17 +4,125 @@
 //! 界面语言在 `state/` 下落一个小文件：登录时带起来的那一次没有界面，托盘的字
 //! 只能照上次记下的语言写。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Window};
 
 use crate::ui_language::{self, Language};
 
 const TRAY_ID: &str = "main";
+const TRAY_UPDATE: &str = "tray-update";
 const TRAY_OPEN: &str = "tray-open";
 const TRAY_QUIT: &str = "tray-quit";
+
+/// 后台检查已发现需要强制更新的目标版本；有值时在托盘菜单和悬停提示里高亮。
+static MANDATORY_UPDATE: Mutex<Option<String>> = Mutex::new(None);
+
+fn mandatory_update_version() -> Option<String> {
+    MANDATORY_UPDATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn tray_tooltip(language: Language, mandatory_version: Option<&str>) -> String {
+    match mandatory_version {
+        Some(version) => format!(
+            "YesChoy — {} v{version}",
+            language.pick("必须更新至", "Required update:")
+        ),
+        None => "YesChoy".to_string(),
+    }
+}
+
+fn tray_update_label(language: Language, version: &str) -> String {
+    format!(
+        "● {} v{version}",
+        language.pick("必须更新至", "Required update:")
+    )
+}
+
+fn build_tray_menu<R: Runtime>(
+    app: &AppHandle<R>,
+    language: Language,
+    mandatory_version: Option<&str>,
+) -> tauri::Result<Menu<R>> {
+    let open = MenuItem::with_id(
+        app,
+        TRAY_OPEN,
+        language.pick("打开 YesChoy", "Open YesChoy"),
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        TRAY_QUIT,
+        language.pick("退出…", "Quit…"),
+        true,
+        None::<&str>,
+    )?;
+    if let Some(version) = mandatory_version {
+        let update = MenuItem::with_id(
+            app,
+            TRAY_UPDATE,
+            tray_update_label(language, version),
+            true,
+            None::<&str>,
+        )?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        Menu::with_items(app, &[&update, &separator, &open, &quit])
+    } else {
+        Menu::with_items(app, &[&open, &quit])
+    }
+}
+
+fn apply_tray_indicator<R: Runtime>(
+    app: &AppHandle<R>,
+    tray: &TrayIcon<R>,
+    mandatory_version: Option<&str>,
+) {
+    let language = ui_language::current();
+    if let Ok(menu) = build_tray_menu(app, language, mandatory_version) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    let _ = tray.set_tooltip(Some(tray_tooltip(language, mandatory_version)));
+    #[cfg(target_os = "macos")]
+    let _ = tray.set_title(mandatory_version.map(|_| "●"));
+}
+
+/// 刷新现有托盘的菜单、悬停提示和（macOS 菜单栏的）更新圆点，不重建托盘也不抢焦点。
+pub(crate) fn refresh_tray<R: Runtime>(app: &AppHandle<R>) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let version = mandatory_update_version();
+    apply_tray_indicator(app, &tray, version.as_deref());
+}
+
+/// 记录当前是否处于待强制更新状态；变化时同步刷新托盘提示，绝不主动把窗口抢到前台。
+pub(crate) fn set_mandatory_update<R: Runtime>(app: &AppHandle<R>, version: Option<&str>) {
+    let next = version
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let changed = {
+        let mut slot = MANDATORY_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot == next {
+            false
+        } else {
+            *slot = next;
+            true
+        }
+    };
+    if changed {
+        refresh_tray(app);
+    }
+}
 
 /// Tauri 自带的 macOS 菜单只有英文（File / Edit / View）。这里照着系统惯例自己搭一份。
 /// 编辑菜单必须在：没有它，macOS 上 ⌘C / ⌘V 在输入框里不起作用。
@@ -120,6 +228,7 @@ pub(crate) fn app_ui_language_set<R: Runtime>(app: &AppHandle<R>, language: Lang
     remember_language(language);
     ui_language::set(language);
     refresh_menu(app);
+    refresh_tray(app);
     true
 }
 
@@ -147,26 +256,14 @@ pub(crate) fn show_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         return tray.set_visible(true);
     }
     let language = ui_language::current();
-    let open = MenuItem::with_id(
-        app,
-        TRAY_OPEN,
-        language.pick("打开 YesChoy", "Open YesChoy"),
-        true,
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(
-        app,
-        TRAY_QUIT,
-        language.pick("退出…", "Quit…"),
-        true,
-        None::<&str>,
-    )?;
+    let mandatory = mandatory_update_version();
+    let menu = build_tray_menu(app, language, mandatory.as_deref())?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("YesChoy")
-        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .tooltip(tray_tooltip(language, mandatory.as_deref()))
+        .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            TRAY_OPEN => crate::focus_main_webview(app),
+            TRAY_UPDATE | TRAY_OPEN => crate::focus_main_webview(app),
             TRAY_QUIT => crate::ask_how_to_close(app),
             _ => {}
         })
@@ -180,6 +277,10 @@ pub(crate) fn show_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 crate::focus_main_webview(tray.app_handle());
             }
         });
+    #[cfg(target_os = "macos")]
+    if mandatory.is_some() {
+        tray = tray.title("●");
+    }
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
@@ -395,6 +496,31 @@ mod tests {
         let _ = super::app_menu::<tauri::Wry>;
         let _ = super::show_tray::<tauri::Wry>;
         let _ = super::start_in_tray::<tauri::Wry>;
+        let _ = super::refresh_tray::<tauri::Wry>;
+        let _ = super::set_mandatory_update::<tauri::Wry>;
+    }
+
+    #[test]
+    fn tray_mandatory_update_labels_follow_language() {
+        use super::{tray_tooltip, tray_update_label, Language};
+        assert_eq!(tray_tooltip(Language::Zh, None), "YesChoy");
+        assert_eq!(tray_tooltip(Language::En, None), "YesChoy");
+        assert_eq!(
+            tray_tooltip(Language::Zh, Some("0.6.0")),
+            "YesChoy — 必须更新至 v0.6.0"
+        );
+        assert_eq!(
+            tray_tooltip(Language::En, Some("0.6.0")),
+            "YesChoy — Required update: v0.6.0"
+        );
+        assert_eq!(
+            tray_update_label(Language::Zh, "0.6.0"),
+            "● 必须更新至 v0.6.0"
+        );
+        assert_eq!(
+            tray_update_label(Language::En, "0.6.0"),
+            "● Required update: v0.6.0"
+        );
     }
 
     /// 落盘的语言只认我们自己写的两个词：文件被改坏了就当没记过，不猜。

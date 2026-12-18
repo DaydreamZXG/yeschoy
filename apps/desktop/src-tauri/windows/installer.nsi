@@ -191,6 +191,7 @@ Section "安装 YesChoy" SEC_MAIN
   CreateShortcut "$SMPROGRAMS\YesChoy\卸载 YesChoy.lnk" "$INSTDIR\卸载 YesChoy.exe"
   CreateShortcut "$DESKTOP\YesChoy.lnk" "$INSTDIR\YesChoy.exe" "" "$INSTDIR\YesChoy.exe" 0
   Call KaifanEnsureWebView2
+  Call KaifanFollowLoginItem
   Call KaifanRetireOldName
 SectionEnd
 

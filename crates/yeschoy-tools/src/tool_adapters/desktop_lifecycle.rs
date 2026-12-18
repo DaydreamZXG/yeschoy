@@ -208,8 +208,9 @@ mod platform {
 
     use super::AdapterFailure;
 
-    fn bundle_identifier(tool_id: &str) -> Option<&'static str> {
-        crate::tool_registry::ToolId::from_slug(tool_id)?.macos_bundle_id()
+    fn bundle_identifiers(tool_id: &str) -> Option<Vec<&'static str>> {
+        let spec = super::super::desktop_spec(tool_id)?;
+        Some(spec.macos_bundle_ids().collect())
     }
 
     fn normalized(path: &Path) -> PathBuf {
@@ -224,36 +225,48 @@ mod platform {
     }
 
     pub(super) fn is_running(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
-        let identifier = bundle_identifier(tool_id).ok_or(AdapterFailure::UnsupportedProfile)?;
-        let identifier = NSString::from_str(identifier);
-        let applications =
-            NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
-        Ok(applications.iter().any(|app| matches_path(&app, path)))
+        let identifiers = bundle_identifiers(tool_id).ok_or(AdapterFailure::UnsupportedProfile)?;
+        for identifier in identifiers {
+            let identifier = NSString::from_str(identifier);
+            let applications =
+                NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
+            if applications.iter().any(|app| matches_path(&app, path)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn request_normal_quit(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
-        let identifier = bundle_identifier(tool_id).ok_or(AdapterFailure::UnsupportedProfile)?;
-        let identifier = NSString::from_str(identifier);
-        let applications =
-            NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
+        let identifiers = bundle_identifiers(tool_id).ok_or(AdapterFailure::UnsupportedProfile)?;
         let mut matched = false;
-        for application in applications.iter().filter(|app| matches_path(app, path)) {
-            matched = true;
-            if !application.terminate() {
-                return Err(AdapterFailure::LaunchError("graceful_restart_required"));
+        for identifier in identifiers {
+            let identifier = NSString::from_str(identifier);
+            let applications =
+                NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier);
+            for application in applications.iter().filter(|app| matches_path(app, path)) {
+                matched = true;
+                if !application.terminate() {
+                    return Err(AdapterFailure::LaunchError("graceful_restart_required"));
+                }
             }
         }
         Ok(matched)
     }
 
     pub(super) fn startup_observed(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
-        let identifier = bundle_identifier(tool_id).ok_or(AdapterFailure::UnsupportedProfile)?;
-        let applications = NSRunningApplication::runningApplicationsWithBundleIdentifier(
-            &NSString::from_str(identifier),
-        );
-        Ok(applications.iter().any(|app| {
-            matches_path(&app, path) && !app.isTerminated() && app.isFinishedLaunching()
-        }))
+        let identifiers = bundle_identifiers(tool_id).ok_or(AdapterFailure::UnsupportedProfile)?;
+        for identifier in identifiers {
+            let applications = NSRunningApplication::runningApplicationsWithBundleIdentifier(
+                &NSString::from_str(identifier),
+            );
+            if applications.iter().any(|app| {
+                matches_path(&app, path) && !app.isTerminated() && app.isFinishedLaunching()
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn force_quit(_tool_id: &str, _path: &Path) -> Result<bool, AdapterFailure> {

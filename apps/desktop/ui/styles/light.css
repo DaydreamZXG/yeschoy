@@ -898,3 +898,11 @@
 [data-theme="light"] .l10n-error {
   color: var(--bad-ink);
 }
+/* ===== force update ===== */
+[data-theme="light"] .force-update-badge {
+  color: var(--warn-ink);
+  background: rgba(255, 196, 92, 0.34);
+}
+[data-theme="light"] .force-update-notes {
+  color: var(--ink);
+}

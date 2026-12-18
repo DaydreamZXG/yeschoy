@@ -143,5 +143,9 @@ describe("盖住首页的程度", () => {
     expect(coverage(panel, { ...idle, trusting: true }).drawer).toBe(false);
     expect(coverage(CLOSED, { ...idle, booting: true }).covered).toBe(true);
     expect(coverage(CLOSED, { ...idle, trusting: true }).covered).toBe(true);
+    expect(coverage(panel, { ...idle, mandatoryUpdate: true })).toEqual({
+      covered: true,
+      drawer: false,
+    });
   });
 });

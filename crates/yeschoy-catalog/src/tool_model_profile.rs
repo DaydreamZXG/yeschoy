@@ -230,6 +230,33 @@ pub struct ModelProfile {
     pub tool_use: Option<bool>,
 }
 
+/// GPT 系型号一律按这个上下文窗口写给各个应用，不看目录里的原值。
+///
+/// 图片按 base64 内联在请求里，几乎不占 token，应用按 token 算的「什么时候压缩」
+/// 迟迟等不到；窗口给大一点、压缩阈值统一，各应用行为一致，也和 CC Switch 写给
+/// Codex 的数一样。
+pub const GPT_CONTEXT_WINDOW: u64 = 1_000_000;
+/// 能单独配置压缩阈值的应用（目前只有 Codex 的 `model_auto_compact_token_limit`）
+/// 按这个值写。
+pub const GPT_AUTO_COMPACT_TOKEN_LIMIT: u64 = 900_000;
+
+/// 型号名去掉厂商命名空间后以 `gpt-` 开头（不分大小写）。
+pub fn is_gpt_model(id: &str) -> bool {
+    let bare = id.trim().rsplit('/').next().unwrap_or_default();
+    bare.get(..4)
+        .is_some_and(|head| head.eq_ignore_ascii_case("gpt-"))
+}
+
+impl ModelProfile {
+    /// 写给应用的上下文窗口：GPT 系一律 [`GPT_CONTEXT_WINDOW`]，其余照目录。
+    pub fn effective_context_window(&self) -> Option<u64> {
+        if is_gpt_model(&self.id) {
+            Some(GPT_CONTEXT_WINDOW)
+        } else {
+            self.context_window
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Catalog {
@@ -736,7 +763,7 @@ pub(crate) fn native_chat_model(id: &str, consumer: ModelConsumer) -> Value {
     if let Some(input) = &p.input {
         model["input"] = json!(input);
     }
-    if let Some(context) = p.context_window {
+    if let Some(context) = p.effective_context_window() {
         model["contextWindow"] = json!(context);
     }
     // maxTokens is also the per-request budget in Pi and DSH, so it is never
@@ -1073,6 +1100,35 @@ mod tests {
         ] {
             assert!(!supports_one_m_context(id), "{id}");
         }
+    }
+
+    #[test]
+    fn gpt_models_get_the_unified_context_window_and_others_keep_the_catalog_value() {
+        for id in ["gpt-5.4", "gpt-5.3-codex-spark", "gpt-5.5"] {
+            let profile = capability_profile(id).unwrap();
+            assert_ne!(profile.context_window, None, "{id}");
+            assert_eq!(
+                profile.effective_context_window(),
+                Some(GPT_CONTEXT_WINDOW),
+                "{id}"
+            );
+        }
+        for id in ["claude-fable-5", "deepseek-v4-flash"] {
+            let profile = capability_profile(id).unwrap();
+            assert_eq!(
+                profile.effective_context_window(),
+                profile.context_window,
+                "{id}"
+            );
+        }
+        assert!(is_gpt_model("GPT-5.4"));
+        assert!(is_gpt_model("openai/gpt-5.5"));
+        assert!(!is_gpt_model("chatgpt-4o"));
+        assert!(!is_gpt_model("gpt"));
+        assert!(!is_gpt_model("claude-fable-5"));
+        // 1M 选项是能力声明，仍按目录原值：GPT 统一窗口不让它冒出来。
+        assert!(!supports_one_m_context("gpt-5.4"));
+        assert_eq!(GPT_AUTO_COMPACT_TOKEN_LIMIT, 900_000);
     }
 
     #[test]

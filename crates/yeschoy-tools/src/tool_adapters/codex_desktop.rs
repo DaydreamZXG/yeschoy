@@ -21,6 +21,7 @@ use crate::{
         AdapterFailure,
     },
     tool_credentials::{self, CodexTransport},
+    tool_model_profile::is_gpt_model,
 };
 
 /// 旧版 Codex 本地网关（127.0.0.1:15722，已删除）的地址。只用来认出、清掉旧版写进
@@ -167,6 +168,15 @@ fn takeover_provider_id(document: &DocumentMut, preferred: Option<&str>) -> Stri
         .unwrap_or_else(|| "yeschoy".into())
 }
 
+/// GPT 系型号在 Codex 里的上下文窗口和自动压缩阈值（写进 `config.toml`）。
+///
+/// Codex 按 token 数决定什么时候压缩。不写这两项时，它按自己内置的默认值算，
+/// 对中转上的 GPT 型号偏小或对不上；和 CC Switch 的「1M 上下文窗口 / 压缩阈值」
+/// 保持一致。数值和别的应用共用 `tool_model_profile` 里那一份。
+const GPT_CONTEXT_WINDOW: i64 = crate::tool_model_profile::GPT_CONTEXT_WINDOW as i64;
+const GPT_AUTO_COMPACT_TOKEN_LIMIT: i64 =
+    crate::tool_model_profile::GPT_AUTO_COMPACT_TOKEN_LIMIT as i64;
+
 fn render_with_provider(
     existing: Option<&[u8]>,
     base_url: &str,
@@ -196,6 +206,12 @@ fn render_with_provider(
     document["model_catalog_json"] = value(OWNED_CATALOG);
     // Codex 默认带上托管的 `web_search` 工具，中转大多不认，整轮请求直接被拒。
     document["web_search"] = value("disabled");
+    // 这两项在 Codex 里对所有型号生效，只按接入时的默认型号决定写不写。
+    // 别的型号不写也不删：用户自己配的值留着，还原时三方合并只撤我们写的。
+    if is_gpt_model(model) {
+        document["model_context_window"] = value(GPT_CONTEXT_WINDOW);
+        document["model_auto_compact_token_limit"] = value(GPT_AUTO_COMPACT_TOKEN_LIMIT);
+    }
 
     if document.get("model_providers").is_none() {
         let mut table = Table::new();
@@ -279,6 +295,49 @@ fn ensure_desktop_conversation_detail_mode(
     Ok(())
 }
 
+const CODEX_ULTRA_DESCRIPTION: &str = "Maximum reasoning with automatic task delegation";
+
+/// Codex 客户端独有的 `ultra` 档位（自动任务委派 + 最高推理）。
+///
+/// 只在写入 Codex 自定义目录时追加，不写进全局 `contracts/model-catalog.json`，
+/// 避免 OpenCode / OpenClaw / ZCode 把 `"ultra"` 当成原生 `reasoning_effort` 发给
+/// 中转站或上游 API 触发 400。对齐 Codex 内置目录：仅覆盖支持 `max` 的 GPT-5.6+ /
+/// GPT-6+ 主力与旗舰型号（排除 luna / pro / mini / nano / spark）。
+fn supports_codex_ultra(model: &str) -> bool {
+    let bare = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    if bare
+        .split('-')
+        .any(|part| matches!(part, "luna" | "pro" | "mini" | "nano" | "spark"))
+    {
+        return false;
+    }
+    let Some(rest) = bare.strip_prefix("gpt-") else {
+        return false;
+    };
+    if rest.starts_with("daybreak-") {
+        return true;
+    }
+    let version = rest.split('-').next().unwrap_or("");
+    let mut parts = version.split('.');
+    let Ok(major) = parts.next().unwrap_or("").parse::<u32>() else {
+        return false;
+    };
+    if major >= 6 {
+        return true;
+    }
+    if major == 5 {
+        return parts
+            .next()
+            .and_then(|minor| minor.parse::<u32>().ok())
+            .is_some_and(|minor| minor >= 6);
+    }
+    false
+}
+
 fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, AdapterFailure> {
     let template = match transport {
         // 过 Messages 桥的型号在 Codex 眼里和直连的一样：它说的都是 Responses。
@@ -303,7 +362,7 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
     object.insert("description".into(), serde_json::json!(model));
     object.insert("priority".into(), serde_json::json!(0));
     let effort_entry = |effort: &str| json!({"effort":effort,"description":effort});
-    let (levels, fallback_default): (Vec<_>, Option<&str>) = match profile {
+    let (mut levels, fallback_default): (Vec<_>, Option<&str>) = match profile {
         Some(profile) => (
             profile
                 .reasoning_levels
@@ -321,6 +380,12 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
             )
         }
     };
+    if levels.iter().any(|level| level["effort"] == "max")
+        && !levels.iter().any(|level| level["effort"] == "ultra")
+        && supports_codex_ultra(model)
+    {
+        levels.push(json!({"effort": "ultra", "description": CODEX_ULTRA_DESCRIPTION}));
+    }
     let default_level = profile
         .and_then(|p| p.default_reasoning.as_deref())
         .or(fallback_default)
@@ -343,11 +408,11 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
     );
     object.insert(
         "context_window".into(),
-        json!(profile.and_then(|p| p.context_window)),
+        json!(profile.and_then(|p| p.effective_context_window())),
     );
     object.insert(
         "max_context_window".into(),
-        json!(profile.and_then(|p| p.context_window)),
+        json!(profile.and_then(|p| p.effective_context_window())),
     );
     object.insert(
         "input_modalities".into(),
@@ -946,6 +1011,7 @@ pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
         requires_reload: true,
         loopback_no_proxy: true,
         macos_app_names: &["ChatGPT.app", "Codex.app"],
+        macos_extra_bundle_ids: &[],
         windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
             executables: &["codex.exe", "chatgpt.exe"],
             picker_filter: "Codex.exe;ChatGPT.exe",
@@ -1238,14 +1304,30 @@ mod tests {
         for (model, expected) in [
             (
                 "gpt-99.1-future",
-                &["low", "medium", "high", "xhigh", "max"][..],
+                &["low", "medium", "high", "xhigh", "max", "ultra"][..],
             ),
             (
                 "openai/GPT-99-future",
-                &["low", "medium", "high", "xhigh", "max"],
+                &["low", "medium", "high", "xhigh", "max", "ultra"],
             ),
             ("o99-future", &["low", "medium", "high", "xhigh", "max"]),
-            ("gpt-99-preview", &["low", "medium", "high", "xhigh", "max"]),
+            (
+                "gpt-99-preview",
+                &["low", "medium", "high", "xhigh", "max", "ultra"],
+            ),
+            ("gpt-99-luna", &["low", "medium", "high", "xhigh", "max"]),
+            (
+                "gpt-6-luna",
+                &["none", "low", "medium", "high", "xhigh", "max"],
+            ),
+            (
+                "gpt-5.6-luna",
+                &["none", "low", "medium", "high", "xhigh", "max"],
+            ),
+            (
+                "gpt-5.6-sol",
+                &["none", "low", "medium", "high", "xhigh", "max", "ultra"],
+            ),
             ("gpt-5-pro", &[]),
             ("openai/GPT-5-PRO-2025-10-06", &[]),
             ("o3-pro", &[]),
@@ -1309,14 +1391,20 @@ mod tests {
         let gpt = &catalog["models"][0];
         assert_eq!(gpt["slug"], "gpt-6-astra");
         assert_eq!(gpt["display_name"], "GPT-6 Astra");
-        assert_eq!(gpt["context_window"], 1_050_000);
+        // GPT 系不看目录原值（1_050_000），一律按统一的 1M 写。
+        assert_eq!(gpt["context_window"], 1_000_000);
+        assert_eq!(gpt["max_context_window"], 1_000_000);
         let levels: Vec<_> = gpt["supported_reasoning_levels"]
             .as_array()
             .unwrap()
             .iter()
             .map(|v| v["effort"].as_str().unwrap())
             .collect();
-        assert_eq!(levels, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(levels, ["low", "medium", "high", "xhigh", "max", "ultra"]);
+        assert_eq!(
+            gpt["supported_reasoning_levels"][5]["description"],
+            CODEX_ULTRA_DESCRIPTION
+        );
         let ds = &catalog["models"][1];
         assert_eq!(ds["default_reasoning_level"], "high");
         assert_eq!(ds["input_modalities"], json!(["text"]));
@@ -1331,7 +1419,10 @@ mod tests {
             .iter()
             .map(|v| v["effort"].as_str().unwrap())
             .collect();
-        assert_eq!(sol_levels, ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(
+            sol_levels,
+            ["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
         assert_eq!(sol["models"][0]["default_reasoning_level"], "medium");
         let grok = bridge_catalog_models(&["grok-4.7".into()]).unwrap();
         let grok_levels: Vec<_> = grok["models"][0]["supported_reasoning_levels"]
@@ -1504,6 +1595,80 @@ base_url = "https://example.invalid/v1"
         assert_eq!(
             document["model_providers"]["other"]["base_url"].as_str(),
             Some("https://example.invalid/v1")
+        );
+    }
+
+    #[test]
+    fn a_gpt_default_model_gets_the_1m_window_and_900k_compaction() {
+        for model in ["gpt-6.2-sol", "openai/GPT-5.6-luna", "gpt-6-astra"] {
+            let bytes = render(
+                None,
+                PROXY_BASE,
+                model,
+                &ProviderAuth::ApiKey("sk-x".into()),
+            )
+            .unwrap();
+            let document = String::from_utf8(bytes)
+                .unwrap()
+                .parse::<DocumentMut>()
+                .unwrap();
+            assert_eq!(
+                document
+                    .get("model_context_window")
+                    .and_then(Item::as_integer),
+                Some(1_000_000),
+                "{model}"
+            );
+            assert_eq!(
+                document
+                    .get("model_auto_compact_token_limit")
+                    .and_then(Item::as_integer),
+                Some(900_000),
+                "{model}"
+            );
+        }
+    }
+
+    /// 非 GPT 型号不写；用户自己配的值也原样留着。
+    #[test]
+    fn other_default_models_leave_the_context_settings_alone() {
+        let untouched = render(
+            None,
+            PROXY_BASE,
+            "kimi-k3",
+            &ProviderAuth::ApiKey("sk-x".into()),
+        )
+        .unwrap();
+        let document = String::from_utf8(untouched)
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        assert!(document.get("model_context_window").is_none());
+        assert!(document.get("model_auto_compact_token_limit").is_none());
+
+        let own = b"model_context_window = 200000\nmodel_auto_compact_token_limit = 150000\n";
+        let kept = render(
+            Some(own),
+            PROXY_BASE,
+            "deepseek-v4.1",
+            &ProviderAuth::ApiKey("sk-x".into()),
+        )
+        .unwrap();
+        let document = String::from_utf8(kept)
+            .unwrap()
+            .parse::<DocumentMut>()
+            .unwrap();
+        assert_eq!(
+            document
+                .get("model_context_window")
+                .and_then(Item::as_integer),
+            Some(200_000)
+        );
+        assert_eq!(
+            document
+                .get("model_auto_compact_token_limit")
+                .and_then(Item::as_integer),
+            Some(150_000)
         );
     }
 

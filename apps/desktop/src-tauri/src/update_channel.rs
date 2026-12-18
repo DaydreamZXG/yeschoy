@@ -153,6 +153,62 @@ impl Channel {
     }
 }
 
+/// 严格解析 `x.y.z` 三段版本号。
+pub(crate) fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    let patch = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let parse_part = |part: &str| -> Option<u64> {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u64>().ok()
+    };
+    Some((parse_part(major)?, parse_part(minor)?, parse_part(patch)?))
+}
+
+/// 从 `latest.json` 里提取可选的 `minVersion`；缺失、格式非法或大于目标发行版本时忽略，
+/// 避免错误配置导致用户升级到目标版本后仍陷入强制更新死循环。
+pub(crate) fn manifest_min_version(
+    manifest: &serde_json::Value,
+    release_version: &str,
+) -> Option<String> {
+    let raw = manifest.get("minVersion")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let min_triple = parse_semver_triple(raw)?;
+    let release_core = release_version
+        .split('+')
+        .next()
+        .unwrap_or(release_version)
+        .split('-')
+        .next()
+        .unwrap_or(release_version);
+    let release_triple = parse_semver_triple(release_core)?;
+    (min_triple <= release_triple).then(|| raw.to_string())
+}
+
+/// 判断当前运行版本是否低于 `minVersion`（支持当前版本带 `-prerelease` / `+build` 后缀）。
+pub(crate) fn is_below_min_version(current_version: &str, min_version: &str) -> bool {
+    let Some(min_triple) = parse_semver_triple(min_version) else {
+        return false;
+    };
+    let without_build = current_version.split('+').next().unwrap_or(current_version);
+    let (core, has_prerelease) = match without_build.split_once('-') {
+        Some((core, _)) => (core, true),
+        None => (without_build, false),
+    };
+    let Some(current_triple) = parse_semver_triple(core) else {
+        return false;
+    };
+    current_triple < min_triple || (current_triple == min_triple && has_prerelease)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +323,43 @@ mod tests {
         assert!(!channel.accepts(&manifest, &url.replace("partner", "official"), version));
         assert!(!channel.accepts(&manifest, &format!("{url}?redirect=other"), version));
         assert!(!channel.accepts(&manifest, &url.replace("https:", "http:"), version));
+    }
+
+    #[test]
+    fn min_version_parsing_and_semver_comparison_reject_loops_and_bad_input() {
+        assert_eq!(
+            manifest_min_version(&json!({"minVersion": "0.6.0"}), "0.6.1"),
+            Some("0.6.0".to_string())
+        );
+        assert_eq!(
+            manifest_min_version(&json!({"minVersion": "0.6.0"}), "0.6.0"),
+            Some("0.6.0".to_string())
+        );
+        // minVersion 高于目标版本时忽略，防止升级后依然死循环。
+        assert_eq!(
+            manifest_min_version(&json!({"minVersion": "0.6.2"}), "0.6.1"),
+            None
+        );
+        assert_eq!(
+            manifest_min_version(&json!({"minVersion": null}), "0.6.1"),
+            None
+        );
+        assert_eq!(
+            manifest_min_version(&json!({"minVersion": ""}), "0.6.1"),
+            None
+        );
+        assert_eq!(
+            manifest_min_version(&json!({"minVersion": "v0.6.0"}), "0.6.1"),
+            None
+        );
+        assert_eq!(manifest_min_version(&json!({}), "0.6.1"), None);
+
+        assert!(is_below_min_version("0.5.13", "0.6.0"));
+        assert!(is_below_min_version("0.6.0-rc.1", "0.6.0"));
+        assert!(!is_below_min_version("0.6.0", "0.6.0"));
+        assert!(!is_below_min_version("0.6.0+build.1", "0.6.0"));
+        assert!(!is_below_min_version("0.10.0", "0.6.0"));
+        assert!(!is_below_min_version("0.6.1", "0.6.0"));
+        assert!(!is_below_min_version("0.5.13", "not-a-version"));
     }
 }

@@ -1,14 +1,14 @@
 use std::{
     fs,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_updater::{Error as UpdaterError, Update, UpdaterExt};
 
 use crate::{drain_desktop_runtimes, shutdown_coordinator::global as shutdown};
@@ -19,6 +19,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const RECOVERY_MARKER: &str = "update-install-recovery-v1";
+const BACKGROUND_CHECK_INITIAL_DELAY: Duration = Duration::from_secs(45);
+const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+const BACKGROUND_CHECK_FRESH_WINDOW: Duration = Duration::from_secs(3 * 60 * 60);
+
+static BACKGROUND_REQUEST_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// 查更新、下载更新这次走哪条线路；`None` 是直连。两件事都排在 `gate` 后面，不会同时改它。
 static ROUTE: Mutex<Option<reqwest::Url>> = Mutex::new(None);
@@ -95,17 +100,39 @@ async fn check_channel(
     Err(UpdaterError::EmptyEndpoints)
 }
 
+#[derive(Clone)]
+struct AvailableUpdate {
+    update: Update,
+    mandatory: bool,
+    min_version: String,
+}
+
 #[derive(Default)]
 pub(crate) struct AppUpdateState {
     gate: tokio::sync::Mutex<()>,
-    available: Mutex<Option<Update>>,
+    available: Mutex<Option<AvailableUpdate>>,
+    last_check_at: Mutex<Option<Instant>>,
 }
 
 impl AppUpdateState {
-    fn available(&self) -> MutexGuard<'_, Option<Update>> {
+    fn available(&self) -> MutexGuard<'_, Option<AvailableUpdate>> {
         self.available
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn note_checked_now(&self) {
+        *self
+            .last_check_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Instant::now());
+    }
+
+    fn checked_within(&self, window: Duration) -> bool {
+        self.last_check_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some_and(|at| at.elapsed() < window)
     }
 }
 
@@ -148,6 +175,8 @@ pub(crate) struct AppUpdateResponse {
     downloaded_bytes: u64,
     total_bytes: u64,
     reason_code: &'static str,
+    mandatory: bool,
+    min_version: String,
 }
 
 impl AppUpdateResponse {
@@ -167,6 +196,8 @@ impl AppUpdateResponse {
             downloaded_bytes: 0,
             total_bytes: 0,
             reason_code,
+            mandatory: false,
+            min_version: String::new(),
         }
     }
 
@@ -185,6 +216,50 @@ impl AppUpdateResponse {
         self.total_bytes = total_bytes;
         self
     }
+
+    fn with_policy(mut self, mandatory: bool, min_version: &str) -> Self {
+        self.mandatory = mandatory;
+        self.min_version = min_version.to_string();
+        self
+    }
+}
+
+fn retain_mandatory_policy(
+    held: Option<&AvailableUpdate>,
+    response: AppUpdateResponse,
+) -> AppUpdateResponse {
+    let Some(entry) = held.filter(|item| item.mandatory) else {
+        return response;
+    };
+    response
+        .with_available_version(&entry.update.version)
+        .with_notes(entry.update.body.as_deref().unwrap_or_default())
+        .with_policy(true, &entry.min_version)
+}
+
+/// 启动后台周期检查：用户关窗进托盘或开机自启无窗口常驻时，仍能静默发现强制更新并在托盘高亮提示，
+/// 不主动抢焦点弹出窗口。未配置更新公钥（开发构建、Linux deb）时直接退出不做无用轮询。
+pub(crate) fn spawn_background_checker(app: tauri::AppHandle) {
+    if crate::update_channel::compiled_channel().is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut delay = BACKGROUND_CHECK_INITIAL_DELAY;
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = BACKGROUND_CHECK_INTERVAL;
+            if shutdown().is_shutting_down() {
+                break;
+            }
+            let state = app.state::<AppUpdateState>();
+            if state.checked_within(BACKGROUND_CHECK_FRESH_WINDOW) {
+                continue;
+            }
+            let seq = BACKGROUND_REQUEST_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+            let request_id = format!("update-bg-{seq}");
+            let _ = check_update(&app, state.inner(), &request_id).await;
+        }
+    });
 }
 
 pub(crate) async fn update_manage(
@@ -246,11 +321,15 @@ async fn check_update(
         );
     };
 
-    let checking = AppUpdateResponse::new(
-        request_id,
-        UpdatePhase::Checking,
-        &current_version,
-        "checking",
+    let prior_mandatory = state.available().clone().filter(|item| item.mandatory);
+    let checking = retain_mandatory_policy(
+        prior_mandatory.as_ref(),
+        AppUpdateResponse::new(
+            request_id,
+            UpdatePhase::Checking,
+            &current_version,
+            "checking",
+        ),
     );
     emit_progress(app, &checking);
 
@@ -258,6 +337,7 @@ async fn check_update(
         Ok(channel) => channel,
         Err(reason) => {
             *state.available() = None;
+            crate::native_shell::set_mandatory_update(app, None);
             return AppUpdateResponse::new(
                 request_id,
                 UpdatePhase::Unavailable,
@@ -270,20 +350,32 @@ async fn check_update(
             );
         }
     };
+    state.note_checked_now();
     let checked = permit.cancel_safe(check_channel(app, &channel)).await;
     let response = match checked {
-        Err(_) => AppUpdateResponse::new(
-            request_id,
-            UpdatePhase::Failed,
-            &current_version,
-            "shutting_down",
+        Err(_) => retain_mandatory_policy(
+            prior_mandatory.as_ref(),
+            AppUpdateResponse::new(
+                request_id,
+                UpdatePhase::Failed,
+                &current_version,
+                "shutting_down",
+            ),
         ),
         Ok(Err(error)) => {
-            *state.available() = None;
-            unavailable_response(request_id, &current_version, &error)
+            let base = unavailable_response(request_id, &current_version, &error);
+            if prior_mandatory.is_some() {
+                // 已确认低于最低版本门槛时，临时断网重查不能清掉强制状态。
+                retain_mandatory_policy(prior_mandatory.as_ref(), base)
+            } else {
+                *state.available() = None;
+                crate::native_shell::set_mandatory_update(app, None);
+                base
+            }
         }
         Ok(Ok(None)) => {
             *state.available() = None;
+            crate::native_shell::set_mandatory_update(app, None);
             AppUpdateResponse::new(
                 request_id,
                 UpdatePhase::Current,
@@ -298,14 +390,25 @@ async fn check_update(
                 &update.version,
             ) || update.signature.trim().is_empty()
             {
-                *state.available() = None;
-                AppUpdateResponse::new(
+                let base = AppUpdateResponse::new(
                     request_id,
                     UpdatePhase::Unavailable,
                     &current_version,
                     "manifest_invalid",
-                )
+                );
+                if prior_mandatory.is_some() {
+                    retain_mandatory_policy(prior_mandatory.as_ref(), base)
+                } else {
+                    *state.available() = None;
+                    crate::native_shell::set_mandatory_update(app, None);
+                    base
+                }
             } else {
+                let min_version =
+                    crate::update_channel::manifest_min_version(&update.raw_json, &update.version)
+                        .unwrap_or_default();
+                let mandatory = !min_version.is_empty()
+                    && crate::update_channel::is_below_min_version(&current_version, &min_version);
                 let notes = update.body.as_deref().unwrap_or_default();
                 let response = AppUpdateResponse::new(
                     request_id,
@@ -314,8 +417,17 @@ async fn check_update(
                     "update_available",
                 )
                 .with_available_version(&update.version)
-                .with_notes(notes);
-                *state.available() = Some(update);
+                .with_notes(notes)
+                .with_policy(mandatory, &min_version);
+                crate::native_shell::set_mandatory_update(
+                    app,
+                    mandatory.then_some(update.version.as_str()),
+                );
+                *state.available() = Some(AvailableUpdate {
+                    update,
+                    mandatory,
+                    min_version,
+                });
                 response
             }
         }
@@ -349,8 +461,13 @@ async fn install_update(
         );
     };
 
-    let update = state.available().clone();
-    let Some(mut update) = update else {
+    let available = state.available().clone();
+    let Some(AvailableUpdate {
+        mut update,
+        mandatory,
+        min_version,
+    }) = available
+    else {
         return AppUpdateResponse::new(
             request_id,
             UpdatePhase::Failed,
@@ -358,6 +475,7 @@ async fn install_update(
             "update_not_checked",
         );
     };
+    let notes = update.body.as_deref().unwrap_or_default().to_string();
     if update.version != expected_version {
         return AppUpdateResponse::new(
             request_id,
@@ -365,7 +483,9 @@ async fn install_update(
             &current_version,
             "stale_version",
         )
-        .with_available_version(&update.version);
+        .with_available_version(&update.version)
+        .with_notes(&notes)
+        .with_policy(mandatory, &min_version);
     }
 
     update.timeout = Some(DOWNLOAD_TIMEOUT);
@@ -376,6 +496,8 @@ async fn install_update(
     let callback_app = app.clone();
     let callback_request_id = request_id.to_string();
     let callback_version = update.version.clone();
+    let callback_notes = notes.clone();
+    let callback_min_version = min_version.clone();
     let callback_current = current_version.clone();
     let mut last_emitted = Instant::now() - PROGRESS_INTERVAL;
     let initial = AppUpdateResponse::new(
@@ -385,7 +507,8 @@ async fn install_update(
         "downloading",
     )
     .with_available_version(&update.version)
-    .with_notes(update.body.as_deref().unwrap_or_default());
+    .with_notes(&notes)
+    .with_policy(mandatory, &min_version);
     emit_progress(app, &initial);
 
     let mut on_chunk = move |chunk: usize, announced_total: Option<u64>| {
@@ -404,6 +527,8 @@ async fn install_update(
                     "downloading",
                 )
                 .with_available_version(&callback_version)
+                .with_notes(&callback_notes)
+                .with_policy(mandatory, &callback_min_version)
                 .with_progress(observed, announced),
             );
         }
@@ -435,6 +560,8 @@ async fn install_update(
                 "shutting_down",
             )
             .with_available_version(&update.version)
+            .with_notes(&notes)
+            .with_policy(mandatory, &min_version)
             .with_progress(
                 downloaded.load(Ordering::Relaxed),
                 total.load(Ordering::Relaxed),
@@ -448,6 +575,8 @@ async fn install_update(
                 download_reason(&error),
             )
             .with_available_version(&update.version)
+            .with_notes(&notes)
+            .with_policy(mandatory, &min_version)
             .with_progress(
                 downloaded.load(Ordering::Relaxed),
                 total.load(Ordering::Relaxed),
@@ -465,6 +594,8 @@ async fn install_update(
         "preparing_restart",
     )
     .with_available_version(&update.version)
+    .with_notes(&notes)
+    .with_policy(mandatory, &min_version)
     .with_progress(
         downloaded.load(Ordering::Relaxed),
         total.load(Ordering::Relaxed),
@@ -484,6 +615,8 @@ async fn install_update(
             "shutting_down",
         )
         .with_available_version(&update.version)
+        .with_notes(&notes)
+        .with_policy(mandatory, &min_version)
         .with_progress(
             downloaded.load(Ordering::Relaxed),
             total.load(Ordering::Relaxed),
@@ -497,6 +630,8 @@ async fn install_update(
             "shutdown_failed",
         )
         .with_available_version(&update.version)
+        .with_notes(&notes)
+        .with_policy(mandatory, &min_version)
         .with_progress(
             downloaded.load(Ordering::Relaxed),
             total.load(Ordering::Relaxed),
@@ -516,6 +651,8 @@ async fn install_update(
             "install_failed",
         )
         .with_available_version(&update.version)
+        .with_notes(&notes)
+        .with_policy(mandatory, &min_version)
         .with_progress(
             downloaded.load(Ordering::Relaxed),
             total.load(Ordering::Relaxed),
@@ -533,6 +670,10 @@ async fn install_update(
 }
 
 fn emit_progress(app: &tauri::AppHandle, response: &AppUpdateResponse) {
+    // 轻量后台或开机静默启动时主窗口不存在，跳过事件推送避免刷屏警告。
+    if app.get_webview_window("main").is_none() {
+        return;
+    }
     if app
         .emit_to("main", UPDATE_PROGRESS_EVENT, response)
         .is_err()
@@ -663,5 +804,23 @@ mod tests {
         let state = AppUpdateState::default();
         assert!(state.gate.try_lock().is_ok());
         assert!(state.available().is_none());
+        assert!(!state.checked_within(Duration::from_secs(60)));
+        state.note_checked_now();
+        assert!(state.checked_within(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn response_serializes_mandatory_policy_fields() {
+        let response = AppUpdateResponse::new(
+            "update-1",
+            UpdatePhase::Available,
+            "0.5.13",
+            "update_available",
+        )
+        .with_available_version("0.6.0")
+        .with_policy(true, "0.6.0");
+        let encoded = serde_json::to_value(&response).expect("serialize response");
+        assert_eq!(encoded["mandatory"], true);
+        assert_eq!(encoded["minVersion"], "0.6.0");
     }
 }

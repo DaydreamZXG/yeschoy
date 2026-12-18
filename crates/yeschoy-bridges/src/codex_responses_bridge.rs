@@ -35,8 +35,9 @@ use serde_json::{json, Value};
 use crate::{
     local_bridge::{
         pipeline::{
-            add_session_mark, app_headers, credential_for, locally_authorized, post_upstream,
-            read_body, relay, requested_model, verified, AppHeaders, KeyHeader,
+            add_session_mark, app_headers, credential_for, locally_authorized,
+            note_upstream_protocol_status, post_upstream, read_body, relay, requested_model,
+            verified, AppHeaders, BodyFailure, KeyHeader,
         },
         BridgeState, LocalBridgeRuntime, SharedState,
     },
@@ -232,6 +233,14 @@ const PROMPT_CACHE: OptimizerConfig = OptimizerConfig {
     cache_injection: true,
 };
 
+/// 目录为该模型声明的输出上限；目录未收录时退回上游默认值。
+fn codex_anthropic_max_tokens(model: &str) -> u64 {
+    crate::tool_model_profile::capability_profile(model)
+        .and_then(|profile| profile.max_output_tokens)
+        .filter(|&tokens| tokens > 0)
+        .unwrap_or(DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS)
+}
+
 /// 把 Codex 的 Responses 请求转成站点 `/v1/messages` 能收的 Anthropic 请求。
 ///
 /// 转换交给上游。它会**拒绝**几种转了也发不出去的请求（最常见的一种：不能关思考
@@ -247,7 +256,7 @@ pub(crate) fn responses_to_messages(
     if let Some(object) = body.as_object_mut() {
         object.insert("model".into(), Value::String(model.to_owned()));
     }
-    let mut messages = responses_request_to_anthropic(body, DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS)?;
+    let mut messages = responses_request_to_anthropic(body, codex_anthropic_max_tokens(model))?;
     flatten_tool_schemas(&mut messages);
     cache_injector::inject(&mut messages, &PROMPT_CACHE);
     Ok(ConvertedMessages {
@@ -481,8 +490,14 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.contains("text/event-stream"));
-    let Ok(bytes) = read_body(request.into_body()).await else {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large");
+    let bytes = match read_body("codex_bridge", request).await {
+        Ok(bytes) => bytes,
+        Err(BodyFailure::TooLarge) => {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large")
+        }
+        Err(BodyFailure::Unreadable) => {
+            return error(StatusCode::BAD_REQUEST, "request body unreadable")
+        }
     };
     let mut parsed = None;
     let model = match requested_model(&bytes) {
@@ -511,7 +526,7 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     if transport == CodexTransport::DirectResponses
         && crate::provider_presets::session_header(&credential.origin).is_none()
     {
-        return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
+        return forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse).await;
     }
     let body = match parsed {
         Some(body) => body,
@@ -526,12 +541,13 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
 
     match transport {
         CodexTransport::DirectResponses => {
-            return forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await;
+            return forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse)
+                .await;
         }
         CodexTransport::MessagesBridge => {
             return match responses_to_messages(body, &model) {
                 Ok(converted) => {
-                    forward_as_messages(state, &credential, &app_headers, converted).await
+                    forward_as_messages(state, &credential, &app_headers, &model, converted).await
                 }
                 // 本机转不了的请求不在这里报错：什么都还没发出去，退回站点自己转的
                 // 那条路，用户看到的最多是这一轮和以前一样慢。
@@ -541,7 +557,8 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
                          fallback=direct_responses",
                         declined_reason(&declined)
                     );
-                    forward_verbatim(state, &credential, &app_headers, bytes, accept_sse).await
+                    forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse)
+                        .await
                 }
             };
         }
@@ -566,6 +583,13 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     };
     let status = upstream.status();
     if !status.is_success() {
+        note_upstream_protocol_status(
+            "codex_bridge",
+            state,
+            &credential.origin,
+            &model,
+            status.as_u16(),
+        );
         // 中转的原话原样转达。它比我们更清楚为什么拒绝，替它改写只会让
         // 用户拿到一句更模糊的话。
         return passthrough_error(upstream).await;
@@ -609,6 +633,8 @@ fn declined_reason(error: &ProxyError) -> &'static str {
 /// 探测和真实请求用同一个版本号（`tool_activation` 探 `/v1/messages` 时发的也是它）。
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+const MAX_ERROR_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
+
 /// 转好的请求发到站点的 `/v1/messages`，回来的再转回 Responses。
 ///
 /// 认证方式和接入时探测用的一致：默认 `x-api-key`，只认 Bearer 的厂商发 Bearer。
@@ -617,7 +643,8 @@ async fn forward_as_messages(
     state: &BridgeState,
     credential: &ToolCredential,
     app_headers: &AppHeaders,
-    converted: ConvertedMessages,
+    model: &str,
+    mut converted: ConvertedMessages,
 ) -> Response {
     let url = format!(
         "{}/v1/messages",
@@ -629,7 +656,14 @@ async fn forward_as_messages(
     } else {
         KeyHeader::ApiKey
     };
-    let upstream = post_upstream(state, credential, &url, app_headers, key)
+    let mut headers = app_headers.clone();
+    if crate::tool_model_profile::is_native_claude(model)
+        && crate::tool_model_profile::supports_one_m_context(model)
+    {
+        crate::local_bridge::context_overflow::ensure_one_m_beta(&mut headers);
+    }
+
+    let upstream = post_upstream(state, credential, &url, &headers, key)
         .header("anthropic-version", ANTHROPIC_VERSION)
         .json(&converted.messages)
         .send_with_fallback()
@@ -637,9 +671,80 @@ async fn forward_as_messages(
     let Ok(upstream) = upstream else {
         return error(StatusCode::BAD_GATEWAY, "upstream request failed");
     };
-    if !upstream.status().is_success() {
-        return refusal_in_responses_shape(upstream).await;
-    }
+    let upstream = if upstream.status().is_success() {
+        upstream
+    } else {
+        let status =
+            StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        note_upstream_protocol_status(
+            "codex_bridge",
+            state,
+            &credential.origin,
+            model,
+            status.as_u16(),
+        );
+        let Ok(failed_bytes) = to_bytes_limited(upstream, MAX_ERROR_RESPONSE_BODY_BYTES).await
+        else {
+            return error(status, "upstream error");
+        };
+
+        if let Some(overflow) =
+            crate::local_bridge::context_overflow::parse_context_overflow(&failed_bytes)
+        {
+            let requested_max = converted.messages.get("max_tokens").and_then(Value::as_u64);
+            let thinking_budget = converted
+                .messages
+                .pointer("/thinking/budget_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if overflow.messages < overflow.maximum && requested_max == Some(overflow.completion) {
+                let available = overflow.maximum - overflow.messages;
+                if available > thinking_budget && available < overflow.completion {
+                    converted.messages["max_tokens"] = json!(available);
+                    match post_upstream(state, credential, &url, &headers, key)
+                        .header("anthropic-version", ANTHROPIC_VERSION)
+                        .json(&converted.messages)
+                        .send_with_fallback()
+                        .await
+                    {
+                        Ok(retry) if retry.status().is_success() => retry,
+                        Ok(retry) => {
+                            let retry_status = StatusCode::from_u16(retry.status().as_u16())
+                                .unwrap_or(StatusCode::BAD_GATEWAY);
+                            let Ok(retry_bytes) =
+                                to_bytes_limited(retry, MAX_ERROR_RESPONSE_BODY_BYTES).await
+                            else {
+                                return error(retry_status, "upstream error");
+                            };
+                            if crate::local_bridge::context_overflow::is_context_overflow(
+                                &retry_bytes,
+                            ) {
+                                return context_length_exceeded_error(&retry_bytes);
+                            }
+                            return refusal_in_responses_shape_from_bytes(
+                                retry_status,
+                                &retry_bytes,
+                            );
+                        }
+                        Err(_) => {
+                            return refusal_in_responses_shape_from_bytes(status, &failed_bytes);
+                        }
+                    }
+                } else {
+                    log::info!("codex_bridge stage=messages_context_overflow counts=parsed");
+                    return context_length_exceeded_error(&failed_bytes);
+                }
+            } else {
+                log::info!("codex_bridge stage=messages_context_overflow counts=parsed");
+                return context_length_exceeded_error(&failed_bytes);
+            }
+        } else if crate::local_bridge::context_overflow::is_context_overflow(&failed_bytes) {
+            log::info!("codex_bridge stage=messages_context_overflow counts=unparsed");
+            return context_length_exceeded_error(&failed_bytes);
+        } else {
+            return refusal_in_responses_shape_from_bytes(status, &failed_bytes);
+        }
+    };
     verified(state);
 
     let content_type = upstream
@@ -704,25 +809,15 @@ fn looks_like_sse(body: &str) -> bool {
         .any(|field| body.starts_with(field))
 }
 
-/// 站点在 Messages 这条路上的拒绝：状态码和它的原话照旧，形状换成 Codex 认的那种。
-///
-/// Chat 那条路可以原样转达，因为站点回的本来就是 OpenAI 的错误形状。这条路回的是
-/// Anthropic 的 `{"type":"error","error":{…}}`，Codex 的错误处理不认，原样给它
-/// 用户看到的就只剩一个状态码。
-async fn refusal_in_responses_shape(upstream: reqwest::Response) -> Response {
+fn refusal_in_responses_shape_from_bytes(status: StatusCode, bytes: &[u8]) -> Response {
     /// 不是 JSON 的错误体（网关的 HTML、纯文本）最多带这么多回去。
     const MAX_PLAIN_REFUSAL_CHARS: usize = 1024;
-    let status =
-        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let Ok(bytes) = to_bytes_from(upstream).await else {
-        return error(status, "upstream error");
-    };
     let refusal = if bytes.iter().all(u8::is_ascii_whitespace) {
         None
     } else {
-        Some(serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| {
+        Some(serde_json::from_slice::<Value>(bytes).unwrap_or_else(|_| {
             Value::String(
-                String::from_utf8_lossy(&bytes)
+                String::from_utf8_lossy(bytes)
                     .chars()
                     .take(MAX_PLAIN_REFUSAL_CHARS)
                     .collect(),
@@ -736,6 +831,38 @@ async fn refusal_in_responses_shape(upstream: reqwest::Response) -> Response {
         .into_response()
 }
 
+fn context_length_exceeded_error(bytes: &[u8]) -> Response {
+    const MAX_PLAIN_REFUSAL_CHARS: usize = 1024;
+    let refusal = if bytes.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        Some(serde_json::from_slice::<Value>(bytes).unwrap_or_else(|_| {
+            Value::String(
+                String::from_utf8_lossy(bytes)
+                    .chars()
+                    .take(MAX_PLAIN_REFUSAL_CHARS)
+                    .collect(),
+            )
+        }))
+    };
+    let mut mapped = chat_error_to_response_error(refusal.as_ref());
+    if let Some(err) = mapped.get_mut("error").and_then(Value::as_object_mut) {
+        err.insert("type".into(), json!("invalid_request_error"));
+        err.insert("code".into(), json!("context_length_exceeded"));
+        let empty = err
+            .get("message")
+            .and_then(Value::as_str)
+            .is_none_or(|m| m.trim().is_empty());
+        if empty {
+            err.insert(
+                "message".into(),
+                json!("Your input exceeds the context window of this model. Please adjust your input and try again."),
+            );
+        }
+    }
+    (StatusCode::BAD_REQUEST, axum::Json(mapped)).into_response()
+}
+
 /// 不需要转换的模型：请求体原样发给中转的 `/v1/responses`，响应原样回来。
 ///
 /// 原样是重点 —— 反序列化再序列化一遍会重排字段、丢掉未知字段，而
@@ -744,6 +871,7 @@ async fn forward_verbatim(
     state: &BridgeState,
     credential: &ToolCredential,
     app_headers: &AppHeaders,
+    model: &str,
     body: Bytes,
     accept_sse: bool,
 ) -> Response {
@@ -765,17 +893,30 @@ async fn forward_verbatim(
         .send_with_fallback()
         .await;
     match upstream {
-        Ok(upstream) => relay(state, upstream),
+        Ok(upstream) => {
+            note_upstream_protocol_status(
+                "codex_bridge",
+                state,
+                &credential.origin,
+                model,
+                upstream.status().as_u16(),
+            );
+            relay(state, upstream)
+        }
         Err(_) => error(StatusCode::BAD_GATEWAY, "upstream request failed"),
     }
 }
 
 async fn to_bytes_from(upstream: reqwest::Response) -> Result<Bytes, ()> {
+    to_bytes_limited(upstream, MAX_RESPONSE_BODY_BYTES).await
+}
+
+async fn to_bytes_limited(upstream: reqwest::Response, max_bytes: usize) -> Result<Bytes, ()> {
     let mut chunks = upstream.bytes_stream();
     let mut collected = Vec::new();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|_| ())?;
-        if collected.len() + chunk.len() > MAX_RESPONSE_BODY_BYTES {
+        if collected.len() + chunk.len() > max_bytes {
             return Err(());
         }
         collected.extend_from_slice(&chunk);
@@ -842,6 +983,7 @@ mod tests {
             origin: "https://yeschoy.com".into(),
             claude_transport: None,
             codex_transport: transport.map(str::to_owned),
+            workbuddy_transport: None,
         };
         let local_token = format!("ycg-{}", "a".repeat(64));
         BridgeState {
@@ -853,6 +995,7 @@ mod tests {
                 local_gateway_token: Some(local_token.clone()),
                 codex_transport: None,
                 claude_transport: None,
+                workbuddy_transport: None,
                 models: vec![
                     route("kimi-k3", Some("chat_bridge")),
                     route("gpt-5.6-sol", Some("direct_responses")),
@@ -1407,6 +1550,76 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(seen.recv().await.unwrap(), expected, "model {model}");
         }
+    }
+
+    /// 线上 413 的回归：Codex 每一轮都把历史里的图片以 base64 内联重发，一段对话
+    /// 攒到十几张截图请求体就过 32 MiB，而上下文才用了两成多。以前本机按字节拒成
+    /// `413 request too large`，Codex 按 token 压缩、永远等不到压缩，于是每轮都失败。
+    /// 现在本机上限放到 512 MiB，这种请求原样交给站点。
+    #[tokio::test]
+    async fn an_image_heavy_request_past_32_mib_still_reaches_the_station() {
+        // 站点要先把请求体读完再回：不读就回、随即关连接的话，本机还在上传，
+        // 会把这当成连接中断回 502，测的就不是上限了。
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        // kimi-k3 在夹具里记的是 chat_bridge，两条路都接上，走哪条都能测到。
+        let reply = move |body: &'static str| {
+            let sent = sent.clone();
+            move |headers: HeaderMap, request: axum::body::Bytes| {
+                let sent = sent.clone();
+                async move {
+                    let authorization = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    sent.send((authorization, request.len())).unwrap();
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        body,
+                    )
+                }
+            }
+        };
+        let router = Router::new()
+            .route(
+                "/v1/responses",
+                axum::routing::post(reply(
+                    r#"{"id":"resp_1","object":"response","status":"completed","output":[]}"#,
+                )),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(reply(
+                    r#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"kimi-k3","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#,
+                )),
+            )
+            .layer(axum::extract::DefaultBodyLimit::disable());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+        let image = format!("data:image/png;base64,{}", "A".repeat(2 * 1024 * 1024));
+        let input = (0..17)
+            .map(|_| json!({"role": "user", "content": [{"type": "input_image", "image_url": image}]}))
+            .collect::<Vec<_>>();
+
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "kimi-k3", "input": input}),
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let (authorization, received) = seen.recv().await.unwrap();
+        assert_eq!(authorization, "Bearer sk-synthetic-a");
+        assert!(received > 32 * 1024 * 1024, "{received}");
     }
 
     /// 要的模型不在列表里：本地说清楚，而不是拿默认那把 key 去换一个
@@ -2140,6 +2353,111 @@ mod tests {
         assert_eq!(value["error"]["type"], "invalid_request_error");
         // 顶层不再是 Anthropic 的信封。
         assert!(value.get("type").is_none(), "{value}");
+        assert_eq!(value["error"]["code"], "context_length_exceeded");
+    }
+
+    #[tokio::test]
+    async fn messages_bridge_uses_catalog_max_output_tokens_sends_one_m_beta_and_retries_overflow()
+    {
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen_betas = Arc::new(tokio::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let seen_max_tokens = Arc::new(tokio::sync::Mutex::new(Vec::<Option<u64>>::new()));
+
+        let attempts_c = attempts.clone();
+        let betas_c = seen_betas.clone();
+        let max_c = seen_max_tokens.clone();
+        let app = Router::new().route(
+            "/v1/messages",
+            axum::routing::post(move |headers: HeaderMap, body: Bytes| {
+                let attempts = attempts_c.clone();
+                let betas = betas_c.clone();
+                let max_tokens = max_c.clone();
+                async move {
+                    let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    betas.lock().await.push(
+                        headers
+                            .get("anthropic-beta")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                    );
+                    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let requested = parsed.get("max_tokens").and_then(Value::as_u64);
+                    max_tokens.lock().await.push(requested);
+                    if n == 0 {
+                        let req = requested.unwrap_or(64000);
+                        let msg = format!(
+                            "This model's maximum context length is 200000 tokens. However, you requested {} tokens (190000 in the messages, {req} in the completion).",
+                            190000 + req
+                        );
+                        (
+                            StatusCode::BAD_REQUEST,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            json!({"type": "error", "error": {"type": "invalid_request_error", "message": msg}}).to_string(),
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            json!({
+                                "id": "msg_retry_ok",
+                                "type": "message",
+                                "role": "assistant",
+                                "model": "claude-sonnet-4-6",
+                                "content": [{"type": "text", "text": "recovered"}],
+                                "stop_reason": "end_turn",
+                                "usage": {"input_tokens": 100, "output_tokens": 10}
+                            })
+                            .to_string(),
+                        )
+                            .into_response()
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let mut state = pointed_at(&origin);
+        state.credential.models.push(ToolModelRoute {
+            model_id: "claude-sonnet-4-6".into(),
+            billing_group: "group-a".into(),
+            api_key: "sk-synthetic-a".into(),
+            origin: origin.clone(),
+            claude_transport: None,
+            codex_transport: Some("messages_bridge".into()),
+            workbuddy_transport: None,
+        });
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "claude-sonnet-4-6", "input": "hello", "stream": false}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let expected_catalog = codex_anthropic_max_tokens("claude-sonnet-4-6");
+        assert!(expected_catalog > DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS);
+        assert_eq!(
+            *seen_max_tokens.lock().await,
+            vec![Some(expected_catalog), Some(10000)]
+        );
+        let betas = seen_betas.lock().await;
+        assert!(
+            betas[0]
+                .as_deref()
+                .is_some_and(|b| b.contains("context-1m-2025-08-07")),
+            "expected 1M context beta header on native Claude model, got {:?}",
+            betas[0]
+        );
     }
 
     /// 不是 JSON 的拒绝（网关的 HTML、纯文本）也要让用户看到是什么，但有上限；

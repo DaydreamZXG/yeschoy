@@ -155,6 +155,35 @@ describe("开饭首页自己会做的事", () => {
     expect(screen.getByTitle("有新版本")).toBeInTheDocument();
   });
 
+  it("低于最低版本门槛：弹出全屏强制更新阻断首页，按 Esc 不能关，点击立即更新触发安装", async () => {
+    const install = vi.fn();
+    update.mockReturnValue({
+      ...idle,
+      attention: true,
+      install,
+      projection: {
+        ...idleUpdateProjection(),
+        phase: "available",
+        currentVersion: "0.5.13",
+        availableVersion: "0.6.0",
+        notes: "重要架构升级",
+        reasonCode: "update_available",
+        mandatory: true,
+        minVersion: "0.6.0",
+      },
+    });
+    const { container } = render(<App />);
+    const modal = await screen.findByTestId("kaifan-force-update");
+    expect(modal).toBeInTheDocument();
+    expect(container.querySelector(".ui")).toHaveAttribute("inert");
+    fireEvent.keyDown(modal, { key: "Escape" });
+    expect(screen.getByTestId("kaifan-force-update")).toBeInTheDocument();
+    fireEvent.click(
+      within(modal).getByRole("button", { name: "立即更新并重启" }),
+    );
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+
   it("打开接入：焦点进面板，下面的首页不再接键盘；按 Esc 关掉后焦点回到原来的按钮", async () => {
     const { container } = render(<App />);
     const home = container.querySelector(".ui")!;

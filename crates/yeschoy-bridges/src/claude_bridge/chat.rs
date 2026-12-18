@@ -15,13 +15,19 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::StreamExt;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use super::{buffer_upstream, context_too_long_error, error, is_context_overflow};
+use super::{
+    anthropic_error, buffer_upstream, context_too_long_error, error, error_type,
+    is_context_overflow, upstream_message,
+};
 use crate::{
     codex_responses_bridge::normalize_openai_reasoning_params,
     local_bridge::{
-        pipeline::{add_session_mark, post_upstream, verified, AppHeaders, KeyHeader},
+        pipeline::{
+            add_session_mark, note_upstream_protocol_status, post_upstream, verified, AppHeaders,
+            KeyHeader,
+        },
         BridgeState,
     },
     proxy::providers::{
@@ -91,6 +97,11 @@ pub(super) async fn forward(
     value: Value,
 ) -> Response {
     let streaming = value.get("stream").and_then(Value::as_bool) == Some(true);
+    let model = value
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     let Some(chat) = to_chat(value) else {
         return anthropic_error(
             StatusCode::BAD_REQUEST,
@@ -130,6 +141,13 @@ pub(super) async fn forward(
     };
 
     if !upstream.status().is_success() {
+        note_upstream_protocol_status(
+            "claude_bridge",
+            state,
+            &credential.origin,
+            &model,
+            upstream.status().as_u16(),
+        );
         let Ok(failed) = buffer_upstream(upstream).await else {
             return error(
                 StatusCode::BAD_GATEWAY,
@@ -235,48 +253,10 @@ fn stream_error_message(line: &[u8]) -> Option<String> {
     failed.then(|| upstream_message(data))
 }
 
-/// Anthropic 的错误类型决定 Claude 是重试、等一等，还是让用户去处理。
-fn error_type(status: StatusCode) -> &'static str {
-    match status.as_u16() {
-        401 => "authentication_error",
-        403 => "permission_error",
-        404 => "not_found_error",
-        413 => "request_too_large",
-        429 => "rate_limit_error",
-        400..=499 => "invalid_request_error",
-        529 => "overloaded_error",
-        _ => "api_error",
-    }
-}
-
-/// 站点自己的错误原话。OpenAI 形状是 `{"error":{"message":...}}`，
-/// 也有站点直接给 `{"message":...}` 或 `{"error":"..."}`。
-fn upstream_message(body: &[u8]) -> String {
-    let value = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
-    let message = value
-        .pointer("/error/message")
-        .or_else(|| value.get("message"))
-        .or_else(|| value.get("error"))
-        .and_then(Value::as_str)
-        .unwrap_or("The relay rejected this request.");
-    message
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(600)
-        .collect()
-}
-
-fn anthropic_error(status: StatusCode, kind: &'static str, message: String) -> Response {
-    (
-        status,
-        axum::Json(json!({"type": "error", "error": {"type": kind, "message": message}})),
-    )
-        .into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn gpt5_and_newer_get_max_completion_tokens() {

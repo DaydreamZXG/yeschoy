@@ -19,6 +19,8 @@ pub struct ToolCredential {
     pub codex_transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbuddy_transport: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ToolModelRoute>,
     /// The key is one the user pasted, not one this app minted on the
@@ -37,6 +39,72 @@ pub struct ToolModelRoute {
     pub origin: String,
     pub claude_transport: Option<String>,
     pub codex_transport: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbuddy_transport: Option<String>,
+}
+
+/// Claude 客户端（Claude Code / Claude Desktop）及 Cursor++ 走哪条上游协议：
+/// 原生 Anthropic Messages、OpenAI Chat Completions 桥、还是 OpenAI Responses 桥。
+/// 接入、校验与桥接共用同一个枚举，避免字面量拼写漂移。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudeTransport {
+    DirectAnthropic,
+    ChatBridge,
+    ResponsesBridge,
+}
+
+impl ClaudeTransport {
+    pub const ALL: [Self; 3] = [
+        Self::DirectAnthropic,
+        Self::ChatBridge,
+        Self::ResponsesBridge,
+    ];
+
+    pub fn credential_value(self) -> &'static str {
+        match self {
+            Self::DirectAnthropic => "direct_anthropic",
+            Self::ChatBridge => "chat_bridge",
+            Self::ResponsesBridge => "responses_bridge",
+        }
+    }
+
+    pub fn from_credential_value(value: Option<&str>) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|transport| value == Some(transport.credential_value()))
+            .unwrap_or(Self::DirectAnthropic)
+    }
+
+    pub fn requires_local_bridge(self) -> bool {
+        matches!(self, Self::ChatBridge | Self::ResponsesBridge)
+    }
+}
+
+/// WorkBuddy 每个模型在 `models.json` 中使用的上游线协议：
+/// 默认走 OpenAI Chat Completions；Responses 原生/独占渠道（如 Codex、o3-pro）
+/// 直接写 WorkBuddy 原生支持的 `"api": "openai-responses"` 与 `/v1/responses`。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkBuddyTransport {
+    ChatCompletions,
+    Responses,
+}
+
+impl WorkBuddyTransport {
+    pub const ALL: [Self; 2] = [Self::ChatCompletions, Self::Responses];
+
+    pub fn credential_value(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chat_completions",
+            Self::Responses => "responses",
+        }
+    }
+
+    pub fn from_credential_value(value: Option<&str>) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|transport| value == Some(transport.credential_value()))
+            .unwrap_or(Self::ChatCompletions)
+    }
 }
 
 /// Codex 这份接入怎么走：直连站点的 Responses 接口，还是过本地桥转成 Chat，
@@ -116,6 +184,7 @@ impl ToolCredential {
             local_gateway_token: self.local_gateway_token.clone(),
             codex_transport: r.codex_transport.clone(),
             claude_transport: r.claude_transport.clone(),
+            workbuddy_transport: r.workbuddy_transport.clone(),
             models: Vec::new(),
             pasted_key: self.pasted_key,
         })
@@ -179,11 +248,20 @@ fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
                     .iter()
                     .any(|t| record.codex_transport.as_deref() == Some(t.credential_value()))))
         && (record.claude_transport.is_none()
-            || (matches!(tool_id, "claude_code" | "claude_desktop" | "cursorpp")
+            || (matches!(tool_id, "claude_code" | "claude_desktop")
+                && ClaudeTransport::ALL
+                    .iter()
+                    .any(|t| record.claude_transport.as_deref() == Some(t.credential_value())))
+            || (tool_id == "cursorpp"
                 && matches!(
                     record.claude_transport.as_deref(),
                     Some("direct_anthropic" | "chat_bridge")
                 )))
+        && (record.workbuddy_transport.is_none()
+            || (tool_id == "workbuddy"
+                && WorkBuddyTransport::ALL
+                    .iter()
+                    .any(|t| record.workbuddy_transport.as_deref() == Some(t.credential_value()))))
         && (local.is_empty()
             || ((32..=256).contains(&local.len())
                 && !local
@@ -191,7 +269,8 @@ fn record_is_valid(tool_id: &str, record: &ToolCredential) -> bool {
                     .any(|value| value.is_control() || value.is_whitespace())))
         && (tool_id != "claude_desktop" || !local.is_empty())
         && (tool_id == "cursorpp"
-            || record.claude_transport.as_deref() != Some("chat_bridge")
+            || !ClaudeTransport::from_credential_value(record.claude_transport.as_deref())
+                .requires_local_bridge()
             || !local.is_empty())
         && (record.models.is_empty() || model_set_is_valid(tool_id, record))
 }
@@ -232,6 +311,7 @@ fn model_set_is_valid(tool: &str, record: &ToolCredential) -> bool {
                 && r.origin == record.origin
                 && r.claude_transport == record.claude_transport
                 && r.codex_transport == record.codex_transport
+                && r.workbuddy_transport == record.workbuddy_transport
         })
 }
 
@@ -668,6 +748,7 @@ mod tests {
                 origin: "https://yeschoy.com".into(),
                 codex_transport: None,
                 claude_transport: None,
+                workbuddy_transport: None,
             })
             .collect();
         let mut c = ToolCredential {
@@ -679,6 +760,7 @@ mod tests {
             models: routes,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
         };
         assert!(record_is_valid("pi", &c));
         assert_eq!(c.resolve_model("b").unwrap().api_key, "synthetic-key-for-b");
@@ -982,6 +1064,7 @@ mod tests {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![],
         };
         assert!(record_is_valid("codex_desktop", &record));
@@ -1008,6 +1091,7 @@ mod tests {
                 origin: "https://yeschoy.com".into(),
                 codex_transport: Some(transport.credential_value().into()),
                 claude_transport: None,
+                workbuddy_transport: None,
             })
             .collect();
         let mut record = ToolCredential {
@@ -1018,6 +1102,7 @@ mod tests {
             local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
             codex_transport: routes[2].codex_transport.clone(),
             claude_transport: None,
+            workbuddy_transport: None,
             models: routes,
         };
         assert!(record_is_valid("codex_desktop", &record));
@@ -1060,6 +1145,7 @@ mod tests {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![],
         };
         assert!(record_is_valid("pi", &record));
@@ -1098,6 +1184,7 @@ mod tests {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: Some("direct_anthropic".into()),
+            workbuddy_transport: None,
             models: vec![],
         };
         assert!(record_is_valid("claude_code", &record));
@@ -1105,10 +1192,60 @@ mod tests {
         record.claude_transport = Some("chat_bridge".into());
         assert!(!record_is_valid("claude_code", &record));
         assert!(record_is_valid("cursorpp", &record));
+        record.claude_transport = Some("responses_bridge".into());
+        assert!(!record_is_valid("claude_code", &record));
+        assert!(!record_is_valid("cursorpp", &record));
         record.local_gateway_token = Some(format!("ycg-{}", "a".repeat(64)));
+        assert!(record_is_valid("claude_code", &record));
+        assert!(record_is_valid("claude_desktop", &record));
+        assert!(!record_is_valid("cursorpp", &record));
+        assert!(!record_is_valid("pi", &record));
+        record.claude_transport = Some("chat_bridge".into());
         assert!(record_is_valid("claude_code", &record));
         assert!(record_is_valid("claude_desktop", &record));
         assert!(record_is_valid("cursorpp", &record));
         assert!(!record_is_valid("pi", &record));
+    }
+
+    #[test]
+    fn workbuddy_transport_is_workbuddy_only_and_backward_compatible() {
+        let mut record = ToolCredential {
+            pasted_key: false,
+            api_key: "synthetic-test-key-0001".into(),
+            origin: "https://yeschoy.com".into(),
+            model_id: "gpt-5.3-codex".into(),
+            local_gateway_token: None,
+            codex_transport: None,
+            claude_transport: None,
+            workbuddy_transport: Some("responses".into()),
+            models: vec![],
+        };
+        assert!(record_is_valid("workbuddy", &record));
+        assert!(!record_is_valid("pi", &record));
+        record.workbuddy_transport = Some("chat_completions".into());
+        assert!(record_is_valid("workbuddy", &record));
+        record.workbuddy_transport = Some("unknown_wire".into());
+        assert!(!record_is_valid("workbuddy", &record));
+
+        for transport in WorkBuddyTransport::ALL {
+            assert_eq!(
+                WorkBuddyTransport::from_credential_value(Some(transport.credential_value())),
+                transport
+            );
+        }
+        assert_eq!(
+            WorkBuddyTransport::from_credential_value(None),
+            WorkBuddyTransport::ChatCompletions
+        );
+        for transport in ClaudeTransport::ALL {
+            assert_eq!(
+                ClaudeTransport::from_credential_value(Some(transport.credential_value())),
+                transport
+            );
+        }
+        assert_eq!(
+            ClaudeTransport::from_credential_value(None),
+            ClaudeTransport::DirectAnthropic
+        );
     }
 }

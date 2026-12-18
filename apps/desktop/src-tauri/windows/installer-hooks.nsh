@@ -369,8 +369,33 @@ kaifan_retire_test_files_done:
   Pop $R0
 FunctionEnd
 
+; 如果用户已经登记了「开机自动启动」（Run 下已有值），换目录或升级安装后顺手把路径
+; 更新到刚装好的可执行文件，免得用户取消勾选“现在打开 YesChoy”后直接重启拉不起来。
+; 原来没登记过时绝不主动新建，把“首次默认开启”留给客户端自己按状态文件决定。
+Function KaifanFollowLoginItem
+  Push $R0
+  Push $R1
+  ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "YesChoy"
+  StrCmp $R0 "" kaifan_follow_login_item_done
+  IfFileExists "$INSTDIR\YesChoy.exe" 0 kaifan_follow_login_item_try_tauri
+  StrCpy $R1 "$INSTDIR\YesChoy.exe"
+  Goto kaifan_follow_login_item_write
+
+kaifan_follow_login_item_try_tauri:
+  IfFileExists "$INSTDIR\yeschoy-desktop.exe" 0 kaifan_follow_login_item_done
+  StrCpy $R1 "$INSTDIR\yeschoy-desktop.exe"
+
+kaifan_follow_login_item_write:
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "YesChoy" '"$R1" --launched-at-login'
+
+kaifan_follow_login_item_done:
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
 !macro NSIS_HOOK_POSTINSTALL
   Call KaifanRetireTestBuild
+  Call KaifanFollowLoginItem
 !macroend
 
 ; 卸载时勾了「删除应用数据」：Tauri 自己只删 $APPDATA / $LOCALAPPDATA 下按 bundle id

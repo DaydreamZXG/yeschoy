@@ -95,6 +95,7 @@ FORBIDDEN_IN_CRATES = ("tauri",)
 PROXY_ALLOWED_CALLERS = frozenset(
     {
         "claude_bridge/chat.rs",
+        "claude_bridge/responses.rs",
         "codex_responses_bridge.rs",
     }
 )

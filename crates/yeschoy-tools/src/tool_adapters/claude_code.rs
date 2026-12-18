@@ -77,7 +77,7 @@ fn auto_compact_window(model: &str) -> Option<u64> {
     const MIN: u64 = 100_000;
     const MAX: u64 = 1_000_000;
     let (bare, _) = crate::tool_model_profile::split_one_m_context_marker(model);
-    let window = crate::tool_model_profile::capability_profile(bare)?.context_window?;
+    let window = crate::tool_model_profile::capability_profile(bare)?.effective_context_window()?;
     (window >= MIN).then(|| window.min(MAX))
 }
 
@@ -85,7 +85,8 @@ fn context_windows(model_ids: &[String]) -> Map<String, Value> {
     model_ids
         .iter()
         .filter_map(|id| {
-            let window = crate::tool_model_profile::capability_profile(id)?.context_window?;
+            let window =
+                crate::tool_model_profile::capability_profile(id)?.effective_context_window()?;
             Some((id.clone(), json!(window)))
         })
         .collect()
@@ -448,14 +449,16 @@ pub async fn resume_if_configured(state: ClaudeCodeRuntimeState) {
     let Some(credential) = configured_credential() else {
         return;
     };
-    if let Err(failure) = state.start(credential).await {
-        if failure.is_port_busy() {
+    match state.start(credential).await {
+        Ok(()) => {}
+        Err(failure) if failure.is_port_busy() => {
             crate::local_bridge::retry_while_port_busy(
                 state.runtime.clone(),
                 "claude_code_bridge",
                 configured_credential,
             );
         }
+        Err(error) => log::warn!("claude_code_bridge stage=resume_start_failed reason={error:?}"),
     }
 }
 
@@ -586,7 +589,9 @@ impl super::LocalRuntime for Runtime {
     }
 
     fn needed_for(&self, credential: &ToolCredential) -> bool {
-        credential.has_model_set() || credential.claude_transport.as_deref() == Some("chat_bridge")
+        credential.has_model_set()
+            || ClaudeTransport::from_credential_value(credential.claude_transport.as_deref())
+                .requires_local_bridge()
     }
 
     fn start<'a>(
@@ -611,7 +616,7 @@ impl super::LocalRuntime for Runtime {
         previous: Option<&'a ToolCredential>,
         handles: super::RuntimeHandles<'a>,
     ) -> super::BoxFuture<'a, Result<(), AdapterFailure>> {
-        let previous = previous.filter(|c| c.has_model_set()).cloned();
+        let previous = previous.filter(|c| self.needed_for(c)).cloned();
         let state = handles.claude_code.clone();
         Box::pin(async move {
             state.stop().await;
@@ -665,14 +670,11 @@ impl super::ToolAdapter for Adapter {
         home: &Path,
         credential: &ToolCredential,
     ) -> Result<Box<dyn super::PreparedChange>, AdapterFailure> {
-        let transport = if credential.claude_transport.as_deref() == Some("chat_bridge") {
-            if credential.local_gateway_token.is_none() {
-                return Err(AdapterFailure::SecureStorageUnavailable);
-            }
-            ClaudeTransport::ChatBridge
-        } else {
-            ClaudeTransport::DirectAnthropic
-        };
+        let transport =
+            ClaudeTransport::from_credential_value(credential.claude_transport.as_deref());
+        if transport.requires_local_bridge() && credential.local_gateway_token.is_none() {
+            return Err(AdapterFailure::SecureStorageUnavailable);
+        }
         prepare(
             home,
             &credential.origin,
@@ -745,6 +747,15 @@ mod tests {
         // 不在那几族里的名字原样查，查不到就是查不到，不做截断。
         assert_eq!(auto_compact_window("qwen3.8-max"), Some(1_000_000));
         assert_eq!(auto_compact_window("mystery-model-low"), None);
+    }
+
+    #[test]
+    fn gpt_models_compact_against_the_unified_1m_window() {
+        // 目录里 gpt-5.4 是 272000、spark 是 128000，写给 Claude Code 的一律 1M。
+        for id in ["gpt-5.4", "gpt-5.3-codex-spark"] {
+            assert_eq!(auto_compact_window(id), Some(1_000_000), "{id}");
+            assert_eq!(context_windows(&[id.to_owned()])[id], 1_000_000, "{id}");
+        }
     }
 
     use super::*;

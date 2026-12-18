@@ -227,7 +227,7 @@ fn manual_candidate_at(
     let canonical = std::fs::canonicalize(path).map_err(|_| Rejection::WrongFile)?;
     let (bundle_identifier, version) =
         read_macos_bundle_metadata(&canonical).ok_or(Rejection::WrongFile)?;
-    if bundle_identifier != spec.macos_bundle_id() {
+    if !spec.matches_macos_bundle_id(&bundle_identifier) {
         return Err(Rejection::NotGenuine);
     }
     Ok(Candidate {
@@ -357,7 +357,7 @@ fn discover_macos_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
             let Some((bundle_identifier, version)) = read_macos_bundle_metadata(&path) else {
                 continue;
             };
-            if bundle_identifier != spec.macos_bundle_id() {
+            if !spec.matches_macos_bundle_id(&bundle_identifier) {
                 continue;
             }
             let canonical = std::fs::canonicalize(&path).unwrap_or(path);
@@ -1541,10 +1541,39 @@ mod tests {
             .windows
             .program_files_paths
             .contains(&"OpenAI\\ChatGPT\\ChatGPT.exe"));
+        assert!(windows_registered_name_matches(
+            workbuddy,
+            "WorkBuddy AI",
+            "Tencent Technology (Shenzhen) Company Limited"
+        ));
+        assert!(windows_registered_name_matches(
+            workbuddy,
+            "WorkBuddy AI 5.5.2",
+            ""
+        ));
+        assert!(windows_registered_name_matches(
+            workbuddy,
+            "WorkBuddyAI",
+            "Tencent"
+        ));
+        assert!(!windows_registered_name_matches(
+            workbuddy,
+            "WorkBuddy AI Helper",
+            "Tencent"
+        ));
+        assert!(!windows_registered_name_matches(
+            workbuddy,
+            "WorkBuddy AI",
+            "Contoso"
+        ));
         assert!(workbuddy
             .windows
             .local_app_data_paths
             .contains(&"Programs\\WorkBuddy\\WorkBuddy.exe"));
+        assert!(workbuddy
+            .windows
+            .local_app_data_paths
+            .contains(&"Programs\\WorkBuddy AI\\WorkBuddyAI.exe"));
         assert_eq!(
             parse_windows_display_icon("\"C:\\Program Files\\OpenAI\\ChatGPT.exe\",0"),
             Some("C:\\Program Files\\OpenAI\\ChatGPT.exe".into())
@@ -1749,5 +1778,44 @@ mod tests {
             claude,
             Path::new("/x/zcode")
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_workbuddy_accepts_cn_oversea_and_legacy_bundle_ids_only() {
+        let workbuddy = spec("workbuddy");
+        let root = crate::common::temporary_working_directory("workbuddy-macos-bundles").unwrap();
+        let write_bundle = |dir_name: &str, bundle_id: &str, version: &str| {
+            let app = root.join(dir_name);
+            let contents = app.join("Contents");
+            std::fs::create_dir_all(&contents).unwrap();
+            let plist = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+  <key>CFBundleShortVersionString</key><string>{version}</string>
+</dict></plist>"#
+            );
+            std::fs::write(contents.join("Info.plist"), plist).unwrap();
+            app
+        };
+
+        for (dir_name, bundle_id, version) in [
+            ("WorkBuddy.app", "com.tencent.workbuddy.mac", "5.5.0"),
+            ("WorkBuddy Legacy.app", "com.workbuddy.workbuddy", "5.0.0"),
+            ("WorkBuddy AI.app", "com.workbuddy.workbuddy-ai", "5.5.2"),
+        ] {
+            let app = write_bundle(dir_name, bundle_id, version);
+            let candidate = super::manual_candidate_at(workbuddy, &app).unwrap();
+            assert_eq!(candidate.bundle_identifier, bundle_id);
+            assert_eq!(candidate.version, version);
+        }
+
+        let imposter = write_bundle("Fake.app", "com.example.workbuddy", "1.0.0");
+        assert_eq!(
+            super::manual_candidate_at(workbuddy, &imposter).err(),
+            Some(crate::manual_store::Rejection::NotGenuine)
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

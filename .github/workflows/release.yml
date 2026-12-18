@@ -30,6 +30,10 @@ on:
         description: Release notes shown to users (1–600 chars; leave blank to derive from docs/release-notes)
         required: false
         type: string
+      min_version:
+        description: Minimum required version x.y.z (blank reads contracts/update-policy.json; "none" clears)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -65,6 +69,7 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
       out: ${{ steps.resolve.outputs.out }}
       notes: ${{ steps.resolve.outputs.notes }}
+      min_version: ${{ steps.resolve.outputs.min_version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -78,6 +83,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_NOTES: ${{ inputs.notes }}
+          INPUT_MIN_VERSION: ${{ inputs.min_version }}
           TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
           TARGET_REF: ${{ github.event_name == 'workflow_run' && format('refs/heads/{0}', github.event.workflow_run.head_branch) || github.ref }}
         run: |
@@ -132,6 +138,7 @@ jobs:
               writeOutput('sha', sha);
               writeOutput('out', '');
               writeOutput('notes', '');
+              writeOutput('min_version', '');
               process.exit(0);
             }
             throw new Error(`${version} is not newer than the latest release ${live}`);
@@ -181,14 +188,48 @@ jobs:
             throw new Error(`release notes must be 1-600 characters, got ${notes.length}`);
           }
 
+          const compareVer = (a, b) => {
+            const pa = parseVer(a), pb = parseVer(b);
+            for (let i = 0; i < 3; i++) {
+              if (pa[i] !== pb[i]) return pa[i] - pb[i];
+            }
+            return 0;
+          };
+
+          const rawMinInput = (process.env.INPUT_MIN_VERSION || '').trim();
+          let minVersion = '';
+          if (rawMinInput) {
+            minVersion = rawMinInput.toLowerCase() === 'none' ? '' : rawMinInput;
+          } else if (fs.existsSync('contracts/update-policy.json')) {
+            const policy = JSON.parse(fs.readFileSync('contracts/update-policy.json', 'utf8'));
+            if (policy.schemaVersion !== 1) {
+              throw new Error(`contracts/update-policy.json schemaVersion must be 1, got ${policy.schemaVersion}`);
+            }
+            if (policy.minVersion !== null && policy.minVersion !== undefined && policy.minVersion !== '') {
+              if (typeof policy.minVersion !== 'string') {
+                throw new Error('contracts/update-policy.json minVersion must be a string or null');
+              }
+              minVersion = policy.minVersion.trim();
+            }
+          }
+          if (minVersion) {
+            if (!/^\d+\.\d+\.\d+$/.test(minVersion)) {
+              throw new Error(`min_version must be x.y.z, got "${minVersion}"`);
+            }
+            if (compareVer(minVersion, version) > 0) {
+              throw new Error(`min_version (${minVersion}) cannot be newer than release version (${version})`);
+            }
+          }
+
           const out = `release/internal/ci-${version}-${process.env.GITHUB_RUN_ID}`;
-          console.log(`Releasing ${live} -> ${version} (mode=${mode}, sha=${sha})`);
+          console.log(`Releasing ${live} -> ${version} (mode=${mode}, minVersion=${minVersion || 'none'}, sha=${sha})`);
           writeOutput('should_release', 'true');
           writeOutput('version', version);
           writeOutput('mode', mode);
           writeOutput('sha', sha);
           writeOutput('out', out);
           writeOutput('notes', notes);
+          writeOutput('min_version', minVersion);
           NODE
       # clippy 和原生测试不在这个 job 里重编：Linux 不在 CI 矩阵里，在这里装 Tauri 的系统依赖再
       # 整个编一遍既慢，又会第一次在 Linux 上跑原生测试。改成核对 ci.yml 在这个提交上已经跑绿。
@@ -601,6 +642,7 @@ jobs:
       - name: Collect assets, verify signatures, write latest.json
         env:
           RELEASE_NOTES: ${{ needs.gate.outputs.notes }}
+          RELEASE_MIN_VERSION: ${{ needs.gate.outputs.min_version }}
         run: |
           set -euo pipefail
           sudo apt-get update -q && sudo apt-get install -y -q minisign

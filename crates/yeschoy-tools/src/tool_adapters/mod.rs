@@ -98,23 +98,39 @@ pub async fn initialize_shell_environment() {
     shell_environment::initialize_with(&vars).await;
 }
 
+/// 登录 shell 环境变量是否已经成功解析（Windows 上无需探测，恒为 `true`）。
+pub fn shell_environment_resolved() -> bool {
+    shell_environment::is_resolved()
+}
+
+async fn resume_shell_dependent_runtimes(handles: RuntimeHandles<'_>) {
+    let resumes: Vec<_> = all_adapters()
+        .filter_map(ToolAdapter::runtime)
+        .filter(|runtime| runtime.needs_shell_environment())
+        .map(|runtime| runtime.resume_if_configured(handles))
+        .collect();
+    futures::future::join_all(resumes).await;
+}
+
+/// 开机首次 shell 探测失败后的单次延迟补探；新解析出登录环境后补起依赖它的转发。
+pub async fn resume_shell_dependent_after_retry(runtimes: AdapterRuntimes) {
+    let vars = adapter_env_vars();
+    if shell_environment::retry_initialize_with(&vars).await {
+        resume_shell_dependent_runtimes(runtimes.handles()).await;
+    }
+}
+
 /// 启动时恢复所有已配置的本地转发。
 ///
 /// 不依赖登录 shell 环境变量的转发和 `initialize_shell_environment()` 并行启动，
 /// 避免慢速 `.zshrc` 拖慢 Claude / OpenCode / Cline 监听；依赖环境变量（如
-/// `CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_*`）的等探测结束再依次恢复。
+/// `CODEX_HOME`、`HERMES_HOME`、`OPENCLAW_*`）的等探测结束后一并并行恢复。
 pub async fn resume_runtimes(runtimes: AdapterRuntimes) {
     let handles = runtimes.handles();
     tokio::join!(
         async {
             initialize_shell_environment().await;
-            for item in all_adapters() {
-                if let Some(runtime) = item.runtime() {
-                    if runtime.needs_shell_environment() {
-                        runtime.resume_if_configured(handles).await;
-                    }
-                }
-            }
+            resume_shell_dependent_runtimes(handles).await;
         },
         async {
             let resumes: Vec<_> = all_adapters()
@@ -607,6 +623,7 @@ pub async fn resolve_preferred_installation(
 pub enum ModelTransport {
     Claude(ClaudeTransport),
     Codex(tool_credentials::CodexTransport),
+    WorkBuddy(tool_credentials::WorkBuddyTransport),
 }
 
 /// 按凭据里的型号名单拼出应用该有的配置，只在内存里，不碰盘。接入写盘前、
@@ -641,15 +658,16 @@ pub fn validate_settings(
     if credential.has_model_set() {
         let transport = match tool {
             ToolId::ClaudeCode => Some(ModelTransport::Claude(
-                if credential.claude_transport.as_deref() == Some("chat_bridge") {
-                    ClaudeTransport::ChatBridge
-                } else {
-                    ClaudeTransport::DirectAnthropic
-                },
+                ClaudeTransport::from_credential_value(credential.claude_transport.as_deref()),
             )),
             ToolId::CodexDesktop => Some(ModelTransport::Codex(
                 tool_credentials::CodexTransport::from_credential_value(
                     credential.codex_transport.as_deref(),
+                ),
+            )),
+            ToolId::Workbuddy => Some(ModelTransport::WorkBuddy(
+                tool_credentials::WorkBuddyTransport::from_credential_value(
+                    credential.workbuddy_transport.as_deref(),
                 ),
             )),
             _ => None,
@@ -1040,6 +1058,7 @@ mod tests {
             api_key: "synthetic-test-key-only".into(),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
         };
         ToolCredential {
             pasted_key: false,
@@ -1049,6 +1068,7 @@ mod tests {
             local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![route("test-model"), route("other-model")],
         }
     }
@@ -1146,6 +1166,16 @@ mod tests {
                     spec.slug
                 );
                 assert!(!desktop.macos_app_names.is_empty(), "{}", spec.slug);
+                let mut seen_bundles =
+                    std::collections::BTreeSet::from([desktop.macos_bundle_id()]);
+                for &extra in desktop.macos_extra_bundle_ids {
+                    assert!(!extra.is_empty(), "{}: empty extra bundle id", spec.slug);
+                    assert!(
+                        seen_bundles.insert(extra),
+                        "{}: duplicate macOS bundle id {extra}",
+                        spec.slug
+                    );
+                }
                 assert!(!desktop.windows.executables.is_empty(), "{}", spec.slug);
                 assert!(!desktop.windows.picker_filter.is_empty(), "{}", spec.slug);
             }

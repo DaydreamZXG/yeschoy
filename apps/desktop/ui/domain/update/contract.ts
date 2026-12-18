@@ -22,6 +22,8 @@ export interface UpdateProjection {
   downloadedBytes: number;
   totalBytes: number;
   reasonCode: string;
+  mandatory: boolean;
+  minVersion: string;
 }
 
 const PHASES = new Set<NativeUpdatePhase>([
@@ -56,6 +58,8 @@ export const idleUpdateProjection = (): UpdateProjection => ({
   downloadedBytes: 0,
   totalBytes: 0,
   reasonCode: "idle",
+  mandatory: false,
+  minVersion: "",
 });
 
 export function decodeUpdateProjection(
@@ -83,7 +87,9 @@ export function decodeUpdateProjection(
     !boundedString(value.reasonCode, 80, false) ||
     !/^[a-z0-9_]+$/.test(value.reasonCode) ||
     !boundedCount(value.downloadedBytes) ||
-    !boundedCount(value.totalBytes)
+    !boundedCount(value.totalBytes) ||
+    typeof value.mandatory !== "boolean" ||
+    !boundedString(value.minVersion, 40)
   ) {
     return null;
   }
@@ -97,8 +103,16 @@ export function decodeUpdateProjection(
     downloadedBytes: value.downloadedBytes,
     totalBytes: value.totalBytes,
     reasonCode: value.reasonCode,
+    mandatory: value.mandatory,
+    minVersion: value.minVersion,
   };
 }
 
 export const updateBusy = (phase: UpdatePhase) =>
   phase === "checking" || phase === "downloading" || phase === "restarting";
+
+export const isMandatoryUpdate = (projection: UpdateProjection) =>
+  projection.mandatory &&
+  projection.availableVersion.length > 0 &&
+  projection.phase !== "current" &&
+  projection.phase !== "idle";

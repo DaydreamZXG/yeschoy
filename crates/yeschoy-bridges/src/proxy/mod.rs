@@ -66,7 +66,11 @@ mod tests {
         found.sort();
         assert_eq!(
             found,
-            ["claude_bridge/chat.rs", "codex_responses_bridge.rs"]
+            [
+                "claude_bridge/chat.rs",
+                "claude_bridge/responses.rs",
+                "codex_responses_bridge.rs",
+            ]
         );
     }
 

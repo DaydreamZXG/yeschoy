@@ -31,41 +31,6 @@ pub(super) fn leases(bindings: &[ModelBinding], key: &str) -> Vec<(String, Token
     leases
 }
 
-pub(super) fn is_claude_model(id: &str) -> bool {
-    let name = id
-        .rsplit_once('/')
-        .map_or(id, |(_, tail)| tail)
-        .to_ascii_lowercase();
-    name == "claude"
-        || name.starts_with("claude-")
-        || name.starts_with("claude_")
-        || name.starts_with("claude.")
-}
-
-pub(super) fn cursorpp_starting_transport(model_id: &str) -> ClaudeTransport {
-    if is_claude_model(model_id) {
-        ClaudeTransport::DirectAnthropic
-    } else {
-        ClaudeTransport::ChatBridge
-    }
-}
-
-/// 起点和账户路径一样保守：Codex、Claude 都先按直连，探测之后才可能改。
-fn starting_transport(tool_id: &str, model_id: &str) -> Option<ModelTransport> {
-    match tool_id {
-        "codex_desktop" => Some(ModelTransport::Codex(
-            tool_credentials::CodexTransport::DirectResponses,
-        )),
-        "claude_code" | "claude_desktop" => {
-            Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
-        }
-        "cursorpp" => Some(ModelTransport::Claude(cursorpp_starting_transport(
-            model_id,
-        ))),
-        _ => None,
-    }
-}
-
 /// 一次 `/v1/models` 的结果怎么判。抽成纯函数，不联网也能测。
 fn transports_from_catalogue(
     status: u16,
@@ -89,7 +54,7 @@ fn transports_from_catalogue(
     }
     Ok(bindings
         .iter()
-        .map(|binding| starting_transport(tool_id, &binding.model_id))
+        .map(|binding| protocol::starting_transport(tool_id, &binding.model_id))
         .collect())
 }
 
@@ -98,7 +63,7 @@ pub(super) async fn validate_models(
     key: &str,
     bindings: &[ModelBinding],
     tool_id: &str,
-) -> Result<Vec<Option<ModelTransport>>, ActivationFailure> {
+) -> Result<Vec<protocol::ResolvedTransport>, ActivationFailure> {
     let (status, catalogue) = native_account_json(
         Method::GET,
         &format!("{}/models", crate::provider_presets::openai_base(origin)),
@@ -107,48 +72,11 @@ pub(super) async fn validate_models(
     )
     .await
     .map_err(|_| ActivationFailure::ServerUnavailable)?;
-    let mut transports = transports_from_catalogue(status, &catalogue, bindings, tool_id)?;
-    for (binding, slot) in bindings.iter().zip(&mut transports) {
-        if let Some(known) = preset_transport(origin, tool_id, &binding.model_id) {
-            *slot = Some(known);
-        }
-    }
-    Ok(transports)
-}
-
-/// 云厂商说哪种格式是表里写好的，不用发一段对话去问。套餐的额度是按请求算的，
-/// 条款也只许编程工具用它：客户端自己不该拿这把密钥发任何对话。
-pub(super) fn preset_transport(
-    origin: &str,
-    tool_id: &str,
-    model_id: &str,
-) -> Option<ModelTransport> {
-    let preset = crate::provider_presets::for_origin(origin)?;
-    match tool_id {
-        "codex_desktop" => Some(ModelTransport::Codex(if preset.responses {
-            tool_credentials::CodexTransport::DirectResponses
-        } else {
-            tool_credentials::CodexTransport::ChatBridge
-        })),
-        "claude_code" | "claude_desktop" => Some(ModelTransport::Claude(
-            if crate::provider_presets::anthropic_base(origin).is_some() {
-                ClaudeTransport::DirectAnthropic
-            } else {
-                ClaudeTransport::ChatBridge
-            },
-        )),
-        "cursorpp" => Some(ModelTransport::Claude(
-            if is_claude_model(model_id)
-                && crate::provider_presets::anthropic_base(origin).is_some()
-                && !crate::provider_presets::anthropic_bearer(origin)
-            {
-                ClaudeTransport::DirectAnthropic
-            } else {
-                ClaudeTransport::ChatBridge
-            },
-        )),
-        _ => None,
-    }
+    let _ = transports_from_catalogue(status, &catalogue, bindings, tool_id)?;
+    Ok(bindings
+        .iter()
+        .map(|binding| protocol::resolve_initial(origin, tool_id, &binding.model_id))
+        .collect())
 }
 
 /// Claude 该直连还是过桥。
@@ -187,16 +115,15 @@ fn messages_probe_body(model: &str) -> Value {
     })
 }
 
-/// 和真实请求用同一种认证方式探：Claude Desktop 发 Bearer，Claude Code 发
-/// `x-api-key`，只认 Bearer 的厂商两个都发 Bearer（见
-/// `claude_bridge::send_upstream`）。换一种方式探出来的结论
-/// 不能代表应用真正发出去的那一种。
-async fn probe_messages_once(
+/// 和真实请求用同一种认证方式探：Claude Desktop 与 Bearer 专用厂商发 Bearer，
+/// Claude Code / Codex / Cursor++ 发 `x-api-key`（见 `claude_bridge::send_upstream`）。
+/// 换一种方式探出来的结论不能代表应用真正发出去的那一种。
+async fn probe_messages_once_with_bearer(
     client: &reqwest::Client,
     origin: &str,
     key: &str,
     model: &str,
-    tool_id: &str,
+    bearer: bool,
 ) -> ProbeOutcome {
     let url = format!(
         "{}/v1/messages",
@@ -206,84 +133,227 @@ async fn probe_messages_once(
         .post(url)
         .header("anthropic-version", "2023-06-01")
         .json(&messages_probe_body(model));
-    let request =
-        if tool_id == "claude_desktop" || crate::provider_presets::anthropic_bearer(origin) {
-            request.bearer_auth(key)
-        } else {
-            request.header("x-api-key", key)
-        };
+    let request = if bearer {
+        request.bearer_auth(key)
+    } else {
+        request.header("x-api-key", key)
+    };
     match tokio::time::timeout(PROBE_ATTEMPT_BUDGET, request.send_with_fallback()).await {
         Ok(Ok(response)) => probe_outcome_for(response.status()),
         _ => ProbeOutcome::Inconclusive,
     }
 }
 
-pub(super) async fn probe_messages(
+pub(super) async fn probe_messages_with_bearer(
     client: &reqwest::Client,
     origin: &str,
     key: &str,
     model: &str,
-    tool_id: &str,
-) -> ProbeOutcome {
-    let mut messages = ProbeOutcome::Inconclusive;
+    bearer: bool,
+) -> (ProbeOutcome, u8) {
     for attempt in 1..=PROBE_ATTEMPTS {
-        messages = probe_messages_once(client, origin, key, model, tool_id).await;
-        if messages != ProbeOutcome::Inconclusive {
-            break;
+        let outcome = probe_messages_once_with_bearer(client, origin, key, model, bearer).await;
+        if outcome != ProbeOutcome::Inconclusive {
+            return (outcome, attempt);
         }
         if attempt < PROBE_ATTEMPTS {
             tokio::time::sleep(PROBE_RETRY_DELAY).await;
         }
     }
-    messages
+    (ProbeOutcome::Inconclusive, PROBE_ATTEMPTS)
 }
 
+/// 按模型家族的原生协议顺序对 Claude 客户端做三路探测（Messages / Chat / Responses），
+/// 优先复用本地跨应用协议缓存，只补探缺失的端点。
 async fn probe_claude_transport(
+    cache: &crate::protocol_cache::ProtocolCache,
     client: &reqwest::Client,
     origin: &str,
+    binding: &ModelBinding,
+    key: &str,
+    tool_id: &str,
+    fallback: ClaudeTransport,
+) -> (ClaudeTransport, bool) {
+    use crate::protocol_cache::EndpointKind;
+
+    let model = &binding.model_id;
+    let order = protocol::claude_probe_order(model);
+    let mut outcomes = Vec::with_capacity(order.len());
+    let mut used_network = false;
+    for candidate in order {
+        let endpoint = match candidate {
+            ClaudeTransport::DirectAnthropic => protocol::anthropic_endpoint(origin, tool_id),
+            ClaudeTransport::ChatBridge => EndpointKind::OpenAiChat,
+            ClaudeTransport::ResponsesBridge => EndpointKind::OpenAiResponses,
+        };
+        let (outcome, _, hit_network) = resolve_endpoint(
+            cache,
+            client,
+            origin,
+            &binding.billing_group,
+            key,
+            model,
+            endpoint,
+        )
+        .await;
+        used_network |= hit_network;
+        outcomes.push(outcome);
+        if outcome != ProbeOutcome::Rejected {
+            break;
+        }
+    }
+    let transport = protocol::claude_transport_from_ordered_probes(order, &outcomes, fallback);
+    log::info!(
+        "claude_probe model={model} order={order:?} outcomes={outcomes:?} cached={} transport={}",
+        !used_network,
+        transport.credential_value()
+    );
+    (transport, used_network)
+}
+
+/// Cursor++ 只有 Anthropic（x-api-key）与 OpenAI Chat 两种直连协议，不走 ResponsesBridge。
+async fn probe_cursorpp_messages_first(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    billing_group: &str,
     key: &str,
     model: &str,
     tool_id: &str,
-) -> ClaudeTransport {
-    let messages = probe_messages(client, origin, key, model, tool_id).await;
+) -> (ClaudeTransport, bool) {
+    use crate::protocol_cache::EndpointKind;
+
+    let (messages, _, mut used_network) = resolve_endpoint(
+        cache,
+        client,
+        origin,
+        billing_group,
+        key,
+        model,
+        protocol::anthropic_endpoint(origin, tool_id),
+    )
+    .await;
     let chat = if messages == ProbeOutcome::Rejected {
-        Some(
-            probe_until_conclusive(client, origin, key, model, false)
-                .await
-                .0,
+        let (outcome, _, chat_network) = resolve_endpoint(
+            cache,
+            client,
+            origin,
+            billing_group,
+            key,
+            model,
+            EndpointKind::OpenAiChat,
         )
+        .await;
+        used_network |= chat_network;
+        Some(outcome)
     } else {
         None
     };
     let transport = claude_transport_from_probes(messages, chat);
     log::info!(
-        "claude_probe model={model} messages={messages:?} chat={chat:?} transport={}",
+        "cursorpp_probe model={model} messages={messages:?} chat={chat:?} cached={} transport={}",
+        !used_network,
         transport.credential_value()
     );
-    transport
+    (transport, used_network)
 }
 
 async fn probe_chat_first_transport(
+    cache: &crate::protocol_cache::ProtocolCache,
     client: &reqwest::Client,
     origin: &str,
+    billing_group: &str,
     key: &str,
     model: &str,
     tool_id: &str,
-) -> ClaudeTransport {
-    let chat = probe_until_conclusive(client, origin, key, model, false)
-        .await
-        .0;
+) -> (ClaudeTransport, bool) {
+    use crate::protocol_cache::EndpointKind;
+
+    let (chat, _, mut used_network) = resolve_endpoint(
+        cache,
+        client,
+        origin,
+        billing_group,
+        key,
+        model,
+        EndpointKind::OpenAiChat,
+    )
+    .await;
     let messages = if chat == ProbeOutcome::Rejected {
-        Some(probe_messages(client, origin, key, model, tool_id).await)
+        let (outcome, _, msg_network) = resolve_endpoint(
+            cache,
+            client,
+            origin,
+            billing_group,
+            key,
+            model,
+            protocol::anthropic_endpoint(origin, tool_id),
+        )
+        .await;
+        used_network |= msg_network;
+        Some(outcome)
     } else {
         None
     };
     let transport = chat_first_transport_from_probes(chat, messages);
     log::info!(
-        "cursorpp_probe model={model} chat={chat:?} messages={messages:?} transport={}",
+        "cursorpp_probe model={model} chat={chat:?} messages={messages:?} cached={} transport={}",
+        !used_network,
         transport.credential_value()
     );
-    transport
+    (transport, used_network)
+}
+
+async fn probe_workbuddy_transport(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    billing_group: &str,
+    key: &str,
+    model: &str,
+) -> (tool_credentials::WorkBuddyTransport, bool) {
+    use crate::protocol_cache::EndpointKind;
+
+    let responses_first = protocol::model_family(model) == protocol::ModelFamily::OpenAiResponses;
+    let first_endpoint = if responses_first {
+        EndpointKind::OpenAiResponses
+    } else {
+        EndpointKind::OpenAiChat
+    };
+    let (first, _, mut used_network) = resolve_endpoint(
+        cache,
+        client,
+        origin,
+        billing_group,
+        key,
+        model,
+        first_endpoint,
+    )
+    .await;
+    let second = if !responses_first && first == ProbeOutcome::Rejected {
+        let (outcome, _, second_network) = resolve_endpoint(
+            cache,
+            client,
+            origin,
+            billing_group,
+            key,
+            model,
+            EndpointKind::OpenAiResponses,
+        )
+        .await;
+        used_network |= second_network;
+        Some(outcome)
+    } else {
+        None
+    };
+    let transport = protocol::workbuddy_transport_from_probes(model, first, second);
+    log::info!(
+        "workbuddy_probe model={model} responses_first={responses_first} first={first:?} \
+         second={second:?} cached={} transport={}",
+        !used_network,
+        transport.credential_value()
+    );
+    (transport, used_network)
 }
 
 /// 粘贴密钥的站和授权登录的站都探：每个型号用它自己分组的那把密钥。站点
@@ -295,13 +365,23 @@ pub(super) async fn apply_claude_probes(
     bindings: &[ModelBinding],
     leases: &[(String, TokenLease)],
     transports: &mut [Option<ModelTransport>],
-) {
+) -> Vec<String> {
     let Ok(client) = crate::account_v2::shared_http_client() else {
-        return;
+        return Vec::new();
     };
-    apply_claude_probes_with(client, origin, tool_id, bindings, leases, transports).await
+    apply_claude_probes_with_cache(
+        crate::protocol_cache::global(),
+        client,
+        origin,
+        tool_id,
+        bindings,
+        leases,
+        transports,
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn apply_claude_probes_with(
     client: &reqwest::Client,
     origin: &str,
@@ -310,19 +390,31 @@ async fn apply_claude_probes_with(
     leases: &[(String, TokenLease)],
     transports: &mut [Option<ModelTransport>],
 ) {
+    let cache = crate::protocol_cache::ProtocolCache::in_memory();
+    let _ = apply_claude_probes_with_cache(
+        &cache, client, origin, tool_id, bindings, leases, transports,
+    )
+    .await;
+}
+
+async fn apply_claude_probes_with_cache(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    tool_id: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) -> Vec<String> {
     // 带着下标探、按下标写回，和 `apply_codex_probes_with` 同一个理由。
     let probes = bindings
         .iter()
         .enumerate()
-        .filter(|(index, _)| {
-            matches!(
-                transports.get(*index),
-                Some(Some(ModelTransport::Claude(
-                    ClaudeTransport::DirectAnthropic
-                )))
-            )
-        })
         .filter_map(|(index, binding)| {
+            let initial = match transports.get(index) {
+                Some(Some(ModelTransport::Claude(t))) => *t,
+                _ => return None,
+            };
             let key = &leases
                 .iter()
                 .find(|(group, _)| group == &binding.billing_group)?
@@ -331,17 +423,25 @@ async fn apply_claude_probes_with(
             Some(async move {
                 (
                     index,
-                    probe_claude_transport(client, origin, key, &binding.model_id, tool_id).await,
+                    probe_claude_transport(cache, client, origin, binding, key, tool_id, initial)
+                        .await,
                 )
             })
         })
         .collect::<Vec<_>>();
     let probed = probed_within(probes, PROBE_BATCH_BUDGET).await;
-    for (index, probed) in probed {
+    let mut network_probed = Vec::new();
+    for (index, (transport, used_network)) in probed {
         if let Some(slot) = transports.get_mut(index) {
-            *slot = Some(ModelTransport::Claude(probed));
+            *slot = Some(ModelTransport::Claude(transport));
+        }
+        if used_network {
+            if let Some(binding) = bindings.get(index) {
+                network_probed.push(binding.model_id.clone());
+            }
         }
     }
+    network_probed
 }
 
 pub(super) async fn apply_cursorpp_probes(
@@ -350,13 +450,23 @@ pub(super) async fn apply_cursorpp_probes(
     bindings: &[ModelBinding],
     leases: &[(String, TokenLease)],
     transports: &mut [Option<ModelTransport>],
-) {
+) -> Vec<String> {
     let Ok(client) = crate::account_v2::shared_http_client() else {
-        return;
+        return Vec::new();
     };
-    apply_cursorpp_probes_with(client, origin, tool_id, bindings, leases, transports).await
+    apply_cursorpp_probes_with_cache(
+        crate::protocol_cache::global(),
+        client,
+        origin,
+        tool_id,
+        bindings,
+        leases,
+        transports,
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn apply_cursorpp_probes_with(
     client: &reqwest::Client,
     origin: &str,
@@ -365,6 +475,22 @@ async fn apply_cursorpp_probes_with(
     leases: &[(String, TokenLease)],
     transports: &mut [Option<ModelTransport>],
 ) {
+    let cache = crate::protocol_cache::ProtocolCache::in_memory();
+    let _ = apply_cursorpp_probes_with_cache(
+        &cache, client, origin, tool_id, bindings, leases, transports,
+    )
+    .await;
+}
+
+async fn apply_cursorpp_probes_with_cache(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    tool_id: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) -> Vec<String> {
     let probes = bindings
         .iter()
         .enumerate()
@@ -381,12 +507,28 @@ async fn apply_cursorpp_probes_with(
             Some(async move {
                 let probed = match initial {
                     ClaudeTransport::DirectAnthropic => {
-                        probe_claude_transport(client, origin, key, &binding.model_id, tool_id)
-                            .await
+                        probe_cursorpp_messages_first(
+                            cache,
+                            client,
+                            origin,
+                            &binding.billing_group,
+                            key,
+                            &binding.model_id,
+                            tool_id,
+                        )
+                        .await
                     }
-                    ClaudeTransport::ChatBridge => {
-                        probe_chat_first_transport(client, origin, key, &binding.model_id, tool_id)
-                            .await
+                    ClaudeTransport::ChatBridge | ClaudeTransport::ResponsesBridge => {
+                        probe_chat_first_transport(
+                            cache,
+                            client,
+                            origin,
+                            &binding.billing_group,
+                            key,
+                            &binding.model_id,
+                            tool_id,
+                        )
+                        .await
                     }
                 };
                 (index, probed)
@@ -394,11 +536,105 @@ async fn apply_cursorpp_probes_with(
         })
         .collect::<Vec<_>>();
     let probed = probed_within(probes, PROBE_BATCH_BUDGET).await;
-    for (index, probed) in probed {
+    let mut network_probed = Vec::new();
+    for (index, (transport, used_network)) in probed {
         if let Some(slot) = transports.get_mut(index) {
-            *slot = Some(ModelTransport::Claude(probed));
+            *slot = Some(ModelTransport::Claude(transport));
+        }
+        if used_network {
+            if let Some(binding) = bindings.get(index) {
+                network_probed.push(binding.model_id.clone());
+            }
         }
     }
+    network_probed
+}
+
+pub(super) async fn apply_workbuddy_probes(
+    origin: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) -> Vec<String> {
+    let Ok(client) = crate::account_v2::shared_http_client() else {
+        return Vec::new();
+    };
+    apply_workbuddy_probes_with_cache(
+        crate::protocol_cache::global(),
+        client,
+        origin,
+        bindings,
+        leases,
+        transports,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn apply_workbuddy_probes_with(
+    client: &reqwest::Client,
+    origin: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) {
+    let cache = crate::protocol_cache::ProtocolCache::in_memory();
+    let _ = apply_workbuddy_probes_with_cache(&cache, client, origin, bindings, leases, transports)
+        .await;
+}
+
+async fn apply_workbuddy_probes_with_cache(
+    cache: &crate::protocol_cache::ProtocolCache,
+    client: &reqwest::Client,
+    origin: &str,
+    bindings: &[ModelBinding],
+    leases: &[(String, TokenLease)],
+    transports: &mut [Option<ModelTransport>],
+) -> Vec<String> {
+    let probes = bindings
+        .iter()
+        .enumerate()
+        .filter_map(|(index, binding)| {
+            if !matches!(
+                transports.get(index),
+                Some(Some(ModelTransport::WorkBuddy(_)))
+            ) {
+                return None;
+            }
+            let key = &leases
+                .iter()
+                .find(|(group, _)| group == &binding.billing_group)?
+                .1
+                .key;
+            Some(async move {
+                (
+                    index,
+                    probe_workbuddy_transport(
+                        cache,
+                        client,
+                        origin,
+                        &binding.billing_group,
+                        key,
+                        &binding.model_id,
+                    )
+                    .await,
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let probed = probed_within(probes, PROBE_BATCH_BUDGET).await;
+    let mut network_probed = Vec::new();
+    for (index, (transport, used_network)) in probed {
+        if let Some(slot) = transports.get_mut(index) {
+            *slot = Some(ModelTransport::WorkBuddy(transport));
+        }
+        if used_network {
+            if let Some(binding) = bindings.get(index) {
+                network_probed.push(binding.model_id.clone());
+            }
+        }
+    }
+    network_probed
 }
 
 #[cfg(test)]
@@ -431,7 +667,37 @@ mod tests {
                 "https://api.openai.com",
                 "claude_desktop",
                 "gpt-5",
+                Some(ModelTransport::Claude(ClaudeTransport::ResponsesBridge)),
+            ),
+            (
+                "https://api.openai.com",
+                "claude_desktop",
+                "gpt-4o",
                 Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+            ),
+            (
+                "https://api.openai.com",
+                "workbuddy",
+                "gpt-5.3-codex",
+                Some(ModelTransport::WorkBuddy(
+                    tool_credentials::WorkBuddyTransport::Responses,
+                )),
+            ),
+            (
+                "https://api.openai.com",
+                "workbuddy",
+                "gpt-4o",
+                Some(ModelTransport::WorkBuddy(
+                    tool_credentials::WorkBuddyTransport::ChatCompletions,
+                )),
+            ),
+            (
+                "https://open.bigmodel.cn",
+                "workbuddy",
+                "glm-5",
+                Some(ModelTransport::WorkBuddy(
+                    tool_credentials::WorkBuddyTransport::ChatCompletions,
+                )),
             ),
             (
                 "https://openrouter.ai",
@@ -473,7 +739,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                preset_transport(origin, tool, model),
+                protocol::preset_transport(origin, tool, model),
                 expected,
                 "{origin} {tool} {model}"
             );
@@ -766,7 +1032,7 @@ mod tests {
         ];
         let mut transports: Vec<Option<ModelTransport>> = bindings
             .iter()
-            .map(|b| starting_transport("cursorpp", &b.model_id))
+            .map(|b| protocol::starting_transport("cursorpp", &b.model_id))
             .collect();
         apply_cursorpp_probes_with(
             &client,
@@ -786,6 +1052,577 @@ mod tests {
                 Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
                 Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_probes_pick_responses_bridge_for_gpt5_and_responses_only_models() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/messages",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("claude-sonnet") {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::NOT_FOUND
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("deepseek-v4") || body.contains("gpt-5-chat-only") {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::NOT_FOUND
+                    }
+                }),
+            )
+            .route(
+                "/v1/responses",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("gpt-5.3-codex") || body.contains("responses-only-alias") {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::NOT_FOUND
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let bindings = [
+            binding("gpt-5.3-codex", "default"),
+            binding("gpt-5-chat-only", "default"),
+            binding("deepseek-v4", "default"),
+            binding("claude-sonnet", "default"),
+            binding("responses-only-alias", "default"),
+        ];
+        let mut transports =
+            vec![Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)); bindings.len()];
+        apply_claude_probes_with(
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &leases(&bindings, "sk-user-key"),
+            &mut transports,
+        )
+        .await;
+
+        assert_eq!(
+            transports,
+            vec![
+                Some(ModelTransport::Claude(ClaudeTransport::ResponsesBridge)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+                Some(ModelTransport::Claude(ClaudeTransport::ResponsesBridge)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn workbuddy_probes_select_responses_for_codex_and_fallback_to_chat() {
+        use tool_credentials::WorkBuddyTransport;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/responses",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("gpt-5.3-codex") || body.contains("responses-only") {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::NOT_FOUND
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|body: String| async move {
+                    if body.contains("responses-only") {
+                        axum::http::StatusCode::NOT_FOUND
+                    } else {
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let bindings = [
+            binding("gpt-5.3-codex", "default"),
+            binding("gpt-5-chat-only", "default"),
+            binding("deepseek-v4", "default"),
+            binding("responses-only", "default"),
+        ];
+        let mut transports = vec![
+            Some(ModelTransport::WorkBuddy(
+                WorkBuddyTransport::ChatCompletions
+            ));
+            bindings.len()
+        ];
+        apply_workbuddy_probes_with(
+            &client,
+            &origin,
+            &bindings,
+            &leases(&bindings, "sk-user-key"),
+            &mut transports,
+        )
+        .await;
+
+        assert_eq!(
+            transports,
+            vec![
+                Some(ModelTransport::WorkBuddy(WorkBuddyTransport::Responses)),
+                Some(ModelTransport::WorkBuddy(
+                    WorkBuddyTransport::ChatCompletions
+                )),
+                Some(ModelTransport::WorkBuddy(
+                    WorkBuddyTransport::ChatCompletions
+                )),
+                Some(ModelTransport::WorkBuddy(WorkBuddyTransport::Responses)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cross_app_protocol_cache_avoids_duplicate_probes_between_claude_codex_and_workbuddy() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tool_credentials::{CodexTransport, WorkBuddyTransport};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h_msg = hits.clone();
+        let h_resp = hits.clone();
+        let h_chat = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/messages",
+                axum::routing::post(move |body: String| {
+                    let h = h_msg.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if body.contains("claude-sonnet-4-6") {
+                            axum::http::StatusCode::OK
+                        } else {
+                            axum::http::StatusCode::NOT_FOUND
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/responses",
+                axum::routing::post(move |body: String| {
+                    let h = h_resp.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if body.contains("gpt-5.3-codex") {
+                            axum::http::StatusCode::OK
+                        } else {
+                            axum::http::StatusCode::NOT_FOUND
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(move |_body: String| {
+                    let h = h_chat.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let cache = crate::protocol_cache::ProtocolCache::in_memory();
+        let bindings = [
+            binding("claude-sonnet-4-6", "default"),
+            binding("gpt-5.3-codex", "default"),
+        ];
+        let lease_list = leases(&bindings, "sk-user-key");
+
+        // 1. Claude Code probes once per model (2 total HTTP requests).
+        let mut claude_transports =
+            vec![Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)); bindings.len()];
+        let claude_probed = apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &lease_list,
+            &mut claude_transports,
+        )
+        .await;
+        assert_eq!(claude_probed.len(), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            claude_transports,
+            vec![
+                Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+                Some(ModelTransport::Claude(ClaudeTransport::ResponsesBridge)),
+            ]
+        );
+
+        // 2. Codex Desktop reuses both cached verdicts with 0 network probes!
+        let mut codex_transports =
+            vec![Some(ModelTransport::Codex(CodexTransport::DirectResponses)); bindings.len()];
+        let codex_probed = apply_codex_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            &bindings,
+            &lease_list,
+            &mut codex_transports,
+        )
+        .await;
+        assert!(codex_probed.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            codex_transports,
+            vec![
+                Some(ModelTransport::Codex(CodexTransport::MessagesBridge)),
+                Some(ModelTransport::Codex(CodexTransport::DirectResponses)),
+            ]
+        );
+
+        // 3. WorkBuddy reuses cached OpenAiResponses for gpt-5.3-codex with 0 probes!
+        let wb_bindings = [binding("gpt-5.3-codex", "default")];
+        let mut wb_transports = vec![Some(ModelTransport::WorkBuddy(
+            WorkBuddyTransport::ChatCompletions,
+        ))];
+        let wb_probed = apply_workbuddy_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            &wb_bindings,
+            &lease_list,
+            &mut wb_transports,
+        )
+        .await;
+        assert!(wb_probed.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            wb_transports,
+            vec![Some(ModelTransport::WorkBuddy(
+                WorkBuddyTransport::Responses
+            ))]
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_cache_only_probes_missing_endpoint_across_tools() {
+        use std::sync::{Arc, Mutex};
+        use tool_credentials::{CodexTransport, WorkBuddyTransport};
+
+        let asked = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let a_resp = asked.clone();
+        let a_chat = asked.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/responses",
+                axum::routing::post(move || {
+                    let a = a_resp.clone();
+                    async move {
+                        a.lock().unwrap().push("/v1/responses");
+                        axum::http::StatusCode::NOT_FOUND
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    let a = a_chat.clone();
+                    async move {
+                        a.lock().unwrap().push("/v1/chat/completions");
+                        axum::http::StatusCode::OK
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let cache = crate::protocol_cache::ProtocolCache::in_memory();
+        let bindings = [binding("deepseek-v4", "default")];
+        let lease_list = leases(&bindings, "sk-user-key");
+
+        // 1. WorkBuddy probes OpenAiChat -> Accepted.
+        let mut wb_transports = vec![Some(ModelTransport::WorkBuddy(
+            WorkBuddyTransport::ChatCompletions,
+        ))];
+        let wb_probed = apply_workbuddy_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            &bindings,
+            &lease_list,
+            &mut wb_transports,
+        )
+        .await;
+        assert_eq!(wb_probed, vec!["deepseek-v4"]);
+        assert_eq!(*asked.lock().unwrap(), vec!["/v1/chat/completions"]);
+
+        // 2. Codex needs OpenAiResponses (miss -> probes once -> 404) then OpenAiChat (HIT -> no probe!).
+        let mut codex_transports =
+            vec![Some(ModelTransport::Codex(CodexTransport::DirectResponses))];
+        let codex_probed = apply_codex_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            &bindings,
+            &lease_list,
+            &mut codex_transports,
+        )
+        .await;
+        assert_eq!(codex_probed, vec!["deepseek-v4"]);
+        assert_eq!(
+            codex_transports,
+            vec![Some(ModelTransport::Codex(CodexTransport::ChatBridge))]
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec!["/v1/chat/completions", "/v1/responses"]
+        );
+    }
+
+    #[tokio::test]
+    async fn inconclusive_probe_is_never_cached_and_invalidation_triggers_reprobe() {
+        use std::sync::{
+            atomic::{AtomicU8, Ordering},
+            Arc,
+        };
+
+        // Phase 0: 429 (Inconclusive), Phase 1: /v1/responses 200, Phase 2: /v1/responses 404 + /v1/chat 200.
+        let phase = Arc::new(AtomicU8::new(0));
+        let p_resp = phase.clone();
+        let p_chat = phase.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/responses",
+                axum::routing::post(move || {
+                    let p = p_resp.clone();
+                    async move {
+                        match p.load(Ordering::SeqCst) {
+                            0 => axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            1 => axum::http::StatusCode::OK,
+                            _ => axum::http::StatusCode::NOT_FOUND,
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    let p = p_chat.clone();
+                    async move {
+                        match p.load(Ordering::SeqCst) {
+                            0 => axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            _ => axum::http::StatusCode::OK,
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let cache = crate::protocol_cache::ProtocolCache::in_memory();
+        let bindings = [binding("gpt-5.3-codex", "default")];
+        let lease_list = leases(&bindings, "sk-user-key");
+
+        // Phase 0: 429 -> Inconclusive -> fallback DirectAnthropic AND cache stays empty.
+        let mut t0 = vec![Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        ))];
+        apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &lease_list,
+            &mut t0,
+        )
+        .await;
+        assert_eq!(
+            t0,
+            vec![Some(ModelTransport::Claude(
+                ClaudeTransport::DirectAnthropic
+            ))]
+        );
+        assert!(cache.is_empty());
+
+        // Phase 1: station recovers with /v1/responses 200 -> resolves ResponsesBridge and caches it.
+        phase.store(1, Ordering::SeqCst);
+        let mut t1 = vec![Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        ))];
+        apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &lease_list,
+            &mut t1,
+        )
+        .await;
+        assert_eq!(
+            t1,
+            vec![Some(ModelTransport::Claude(
+                ClaudeTransport::ResponsesBridge
+            ))]
+        );
+        assert!(!cache.is_empty());
+
+        // Phase 2: upstream channel switches to Chat-only, but cache still serves ResponsesBridge until invalidated.
+        phase.store(2, Ordering::SeqCst);
+        let mut t2_cached = vec![Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        ))];
+        let probed_cached = apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &lease_list,
+            &mut t2_cached,
+        )
+        .await;
+        assert!(probed_cached.is_empty());
+        assert_eq!(
+            t2_cached,
+            vec![Some(ModelTransport::Claude(
+                ClaudeTransport::ResponsesBridge
+            ))]
+        );
+
+        // Runtime bridge invalidation clears the entry -> next activation re-probes and picks ChatBridge!
+        assert!(cache.invalidate(&origin, Some("default"), "gpt-5.3-codex"));
+        let mut t2_fresh = vec![Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        ))];
+        let probed_fresh = apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &lease_list,
+            &mut t2_fresh,
+        )
+        .await;
+        assert_eq!(probed_fresh, vec!["gpt-5.3-codex"]);
+        assert_eq!(
+            t2_fresh,
+            vec![Some(ModelTransport::Claude(ClaudeTransport::ChatBridge))]
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_desktop_bearer_and_claude_code_apikey_anthropic_cache_slots_are_distinct() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .route(
+                "/v1/messages",
+                axum::routing::post(|headers: axum::http::HeaderMap| async move {
+                    // Relay accepts x-api-key on /v1/messages, rejects Bearer on /v1/messages.
+                    if headers.contains_key("x-api-key") {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::UNAUTHORIZED
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(|| async { axum::http::StatusCode::OK }),
+            );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let cache = crate::protocol_cache::ProtocolCache::in_memory();
+        let bindings = [binding("claude-sonnet-4-6", "default")];
+        let lease_list = leases(&bindings, "sk-user-key");
+
+        let mut code_t = vec![Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        ))];
+        apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_code",
+            &bindings,
+            &lease_list,
+            &mut code_t,
+        )
+        .await;
+        assert_eq!(
+            code_t,
+            vec![Some(ModelTransport::Claude(
+                ClaudeTransport::DirectAnthropic
+            ))]
+        );
+
+        // Claude Desktop uses Bearer on /v1/messages, so it probes AnthropicBearer separately and falls back to ChatBridge.
+        let mut desktop_t = vec![Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        ))];
+        apply_claude_probes_with_cache(
+            &cache,
+            &client,
+            &origin,
+            "claude_desktop",
+            &bindings,
+            &lease_list,
+            &mut desktop_t,
+        )
+        .await;
+        assert_eq!(
+            desktop_t,
+            vec![Some(ModelTransport::Claude(ClaudeTransport::ChatBridge))]
         );
     }
 }

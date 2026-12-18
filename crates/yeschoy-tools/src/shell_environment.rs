@@ -32,6 +32,12 @@
 //! is strictly better; cold, it is never worse.
 
 use std::{collections::BTreeMap, ffi::OsString, sync::OnceLock};
+#[cfg(not(target_os = "windows"))]
+use std::{
+    path::Path,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 /// Base variables always asked of the login shell. Adapter-specific variables
 /// come from `ToolAdapter::env_vars()` via [`initialize_with`].
@@ -43,20 +49,122 @@ const BEGIN: &str = "__YESCHOY_ENV_BEGIN__";
 #[cfg(not(target_os = "windows"))]
 const END: &str = "__YESCHOY_ENV_END__";
 
+#[cfg(not(target_os = "windows"))]
+const INITIAL_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(target_os = "windows"))]
+const RETRY_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(target_os = "windows"))]
+const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+#[cfg(target_os = "macos")]
+const DSCL_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 static RESOLVED: OnceLock<BTreeMap<String, OsString>> = OnceLock::new();
 
-/// Resolve the login shell's environment once for `PATH` plus `extra` variables
-/// declared by adapters. Safe to call more than once; later calls are ignored.
-/// Never panics and never reports failure: an unresolved environment is a
-/// supported state, not an error.
-pub(crate) async fn initialize_with(extra: &[&str]) {
-    if RESOLVED.get().is_some() {
-        return;
+#[cfg(not(target_os = "windows"))]
+#[derive(Default)]
+struct ProbeGate {
+    last_failed: Option<Instant>,
+}
+
+#[cfg(not(target_os = "windows"))]
+impl ProbeGate {
+    fn can_attempt(&self, now: Instant, cooldown: Duration) -> bool {
+        self.last_failed
+            .is_none_or(|failed_at| now.saturating_duration_since(failed_at) >= cooldown)
     }
-    let resolved = probe(extra).await.unwrap_or_default();
-    // A probe that came back empty still gets stored, so a slow or broken shell
-    // is not re-run on every scan.
-    let _ = RESOLVED.set(resolved);
+
+    fn record_failure(&mut self, now: Instant) {
+        self.last_failed = Some(now);
+    }
+
+    fn record_success(&mut self) {
+        self.last_failed = None;
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+static PROBE_GATE: LazyLock<tokio::sync::Mutex<ProbeGate>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(ProbeGate::default()));
+
+/// True when the login shell environment has been resolved (or does not need
+/// probing on this platform).
+pub(crate) fn is_resolved() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        RESOLVED.get().is_some()
+    }
+}
+
+/// Resolve the login shell's environment for `PATH` plus `extra` variables
+/// declared by adapters. Once a probe succeeds, the result is cached for the
+/// lifetime of the process. A failed probe (for example, a boot-time timeout)
+/// is not permanently cached as empty; a cooldown prevents hammering a broken
+/// shell on repeated calls.
+pub(crate) async fn initialize_with(extra: &[&str]) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = extra;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if RESOLVED.get().is_some() {
+            return;
+        }
+        let mut gate = PROBE_GATE.lock().await;
+        if RESOLVED.get().is_some() || !gate.can_attempt(Instant::now(), RETRY_COOLDOWN) {
+            return;
+        }
+        match probe_with_timeout(extra, INITIAL_PROBE_TIMEOUT).await {
+            Some(resolved) => {
+                let _ = RESOLVED.set(resolved);
+                gate.record_success();
+            }
+            None => {
+                gate.record_failure(Instant::now());
+                log::warn!("shell_environment stage=probe_failed retry=deferred");
+            }
+        }
+    }
+}
+
+/// One-shot delayed retry after a boot-time probe failure. Bypasses the normal
+/// cooldown once with a slightly wider timeout and returns `true` only when
+/// this call newly populates `RESOLVED`.
+pub(crate) async fn retry_initialize_with(extra: &[&str]) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = extra;
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if RESOLVED.get().is_some() {
+            return false;
+        }
+        let mut gate = PROBE_GATE.lock().await;
+        if RESOLVED.get().is_some() {
+            return false;
+        }
+        match probe_with_timeout(extra, RETRY_PROBE_TIMEOUT).await {
+            Some(resolved) => {
+                let newly_set = RESOLVED.set(resolved).is_ok();
+                gate.record_success();
+                if newly_set {
+                    log::info!("shell_environment stage=probe_retry_succeeded");
+                }
+                newly_set
+            }
+            None => {
+                gate.record_failure(Instant::now());
+                log::warn!("shell_environment stage=probe_retry_failed");
+                false
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -157,13 +265,6 @@ pub(crate) fn search_directories() -> Vec<std::path::PathBuf> {
     directories
 }
 
-#[cfg(target_os = "windows")]
-async fn probe(_extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
-    // A Windows GUI process already carries the user and system environment a
-    // freshly opened console would get. There is nothing to recover.
-    None
-}
-
 #[cfg(not(target_os = "windows"))]
 const MAX_PROBE_STDOUT_BYTES: usize = 256 * 1024;
 
@@ -213,8 +314,139 @@ async fn run_probe_command(
 }
 
 #[cfg(not(target_os = "windows"))]
-async fn probe(extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
-    use std::time::Duration;
+fn is_usable_login_shell(path: &str) -> bool {
+    let trimmed = path.trim();
+    if !trimmed.starts_with('/') || trimmed.contains('\0') {
+        return false;
+    }
+    let name = Path::new(trimmed)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    !matches!(name, "nologin" | "false")
+}
+
+#[cfg(not(target_os = "windows"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_dscl_user_shell(output: &str) -> Option<OsString> {
+    for line in output.lines() {
+        let Some(rest) = line.trim().strip_prefix("UserShell:") else {
+            continue;
+        };
+        let shell = rest.trim();
+        if is_usable_login_shell(shell) {
+            return Some(OsString::from(shell));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn parse_passwd_shell(
+    contents: &str,
+    username: Option<&str>,
+    home: Option<&Path>,
+) -> Option<OsString> {
+    let home_text = home.and_then(|path| path.to_str());
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(':');
+        let Some(entry_user) = fields.next() else {
+            continue;
+        };
+        // Skip password, uid, gid, gecos; ignore malformed lines instead of aborting.
+        let (Some(_), Some(_), Some(_), Some(_), Some(entry_home), Some(entry_shell)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let user_matches = username.is_some_and(|name| !name.is_empty() && name == entry_user);
+        let home_matches = home_text.is_some_and(|dir| !dir.is_empty() && dir == entry_home);
+        if (user_matches || home_matches) && is_usable_login_shell(entry_shell) {
+            return Some(OsString::from(entry_shell));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn fallback_shell_from_candidates(candidates: &[&str], exists: impl Fn(&Path) -> bool) -> OsString {
+    for &candidate in candidates {
+        if exists(Path::new(candidate)) {
+            return OsString::from(candidate);
+        }
+    }
+    OsString::from("/bin/sh")
+}
+
+/// Resolve the user's real login shell even under launchd / LaunchAgent where
+/// `SHELL` is often unset. Falling back straight to `/bin/sh` would skip
+/// `~/.zshrc` and `~/.bashrc`.
+#[cfg(not(target_os = "windows"))]
+async fn resolve_login_shell() -> OsString {
+    if let Some(shell) = std::env::var_os("SHELL").filter(|value| !value.is_empty()) {
+        return shell;
+    }
+
+    let home = crate::platform::user_home();
+    let username = std::env::var("USER")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            std::env::var("LOGNAME")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .or_else(|| {
+            home.as_deref()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        });
+
+    #[cfg(target_os = "macos")]
+    if let Some(user) = username.as_deref() {
+        let mut dscl = tokio::process::Command::new("/usr/bin/dscl");
+        dscl.args([".", "-read", &format!("/Users/{user}"), "UserShell"]);
+        if let Some(stdout) = run_probe_command(dscl, 4096, DSCL_LOOKUP_TIMEOUT).await {
+            if let Some(shell) = parse_dscl_user_shell(&String::from_utf8_lossy(&stdout)) {
+                if Path::new(&shell).is_file() {
+                    return shell;
+                }
+            }
+        }
+    }
+
+    if let Ok(passwd) = std::fs::read_to_string("/etc/passwd") {
+        if let Some(shell) = parse_passwd_shell(&passwd, username.as_deref(), home.as_deref()) {
+            if Path::new(&shell).is_file() {
+                return shell;
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    const CANDIDATES: &[&str] = &["/bin/zsh", "/bin/bash", "/bin/sh"];
+    #[cfg(not(target_os = "macos"))]
+    const CANDIDATES: &[&str] = &["/bin/bash", "/bin/zsh", "/bin/sh"];
+
+    fallback_shell_from_candidates(CANDIDATES, Path::is_file)
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn probe_with_timeout(
+    extra: &[&str],
+    timeout_duration: Duration,
+) -> Option<BTreeMap<String, OsString>> {
     use tokio::process::Command;
 
     let wanted = wanted_keys(extra);
@@ -222,19 +454,23 @@ async fn probe(extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
     // from `.zshrc`/`.bashrc`, which a non-interactive shell never reads.
     // An interactive rc can also be slow (oh-my-zsh, lazy nvm) or print
     // banners, which is why this is bounded and sentinel-delimited.
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/sh"));
+    let shell = resolve_login_shell().await;
     let mut command = Command::new(&shell);
     command.arg("-lic").arg(script(&wanted));
     for key in cleared_before_probe(extra) {
         command.env_remove(key);
     }
-    let stdout =
-        run_probe_command(command, MAX_PROBE_STDOUT_BYTES, Duration::from_secs(10)).await?;
+    let stdout = run_probe_command(command, MAX_PROBE_STDOUT_BYTES, timeout_duration).await?;
     // The exit status is deliberately ignored. An interactive rc that ends on a
     // failing command is common and says nothing about whether the block below
     // printed. The sentinels are the success condition.
     let values = parse(&String::from_utf8_lossy(&stdout), &wanted);
     (!values.is_empty()).then_some(values)
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+async fn probe(extra: &[&str]) -> Option<BTreeMap<String, OsString>> {
+    probe_with_timeout(extra, INITIAL_PROBE_TIMEOUT).await
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -433,5 +669,70 @@ mod tests {
             let oversized = run_probe_command(noisy, 64, std::time::Duration::from_secs(5)).await;
             assert!(oversized.is_none());
         });
+    }
+
+    #[test]
+    fn parses_macos_dscl_user_shell_and_skips_nologin() {
+        assert_eq!(
+            parse_dscl_user_shell("UserShell: /bin/zsh\n"),
+            Some(OsString::from("/bin/zsh"))
+        );
+        assert_eq!(
+            parse_dscl_user_shell(
+                "dsAttrTypeStandard:UserShell:\nUserShell:   /opt/homebrew/bin/fish  \n"
+            ),
+            Some(OsString::from("/opt/homebrew/bin/fish"))
+        );
+        assert_eq!(parse_dscl_user_shell("UserShell: /usr/bin/false\n"), None);
+        assert_eq!(parse_dscl_user_shell("UserShell: /sbin/nologin\n"), None);
+        assert_eq!(parse_dscl_user_shell("NoSuchKey\n"), None);
+    }
+
+    #[test]
+    fn parses_etc_passwd_by_username_or_home_directory() {
+        let passwd = "\
+# comment
+root:x:0:0:root:/root:/bin/bash
+daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
+alice:x:1000:1000:Alice:/home/alice:/usr/bin/zsh
+";
+        assert_eq!(
+            parse_passwd_shell(passwd, Some("alice"), None),
+            Some(OsString::from("/usr/bin/zsh"))
+        );
+        assert_eq!(
+            parse_passwd_shell(passwd, None, Some(Path::new("/home/alice"))),
+            Some(OsString::from("/usr/bin/zsh"))
+        );
+        assert_eq!(
+            parse_passwd_shell(passwd, Some("daemon"), Some(Path::new("/usr/sbin"))),
+            None
+        );
+    }
+
+    #[test]
+    fn fallback_shell_prefers_first_existing_candidate_before_bin_sh() {
+        let macos = fallback_shell_from_candidates(&["/bin/zsh", "/bin/bash", "/bin/sh"], |path| {
+            path == Path::new("/bin/zsh") || path == Path::new("/bin/sh")
+        });
+        assert_eq!(macos, OsString::from("/bin/zsh"));
+
+        let minimal = fallback_shell_from_candidates(&["/bin/zsh", "/bin/bash"], |_| false);
+        assert_eq!(minimal, OsString::from("/bin/sh"));
+    }
+
+    #[test]
+    fn probe_gate_allows_retry_after_cooldown_and_clears_on_success() {
+        let start = Instant::now();
+        let cooldown = Duration::from_secs(30);
+        let mut gate = ProbeGate::default();
+        assert!(gate.can_attempt(start, cooldown));
+
+        gate.record_failure(start);
+        assert!(!gate.can_attempt(start + Duration::from_secs(5), cooldown));
+        assert!(gate.can_attempt(start + Duration::from_secs(30), cooldown));
+
+        gate.record_success();
+        assert!(gate.can_attempt(start + Duration::from_secs(1), cooldown));
     }
 }

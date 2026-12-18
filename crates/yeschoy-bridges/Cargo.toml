@@ -21,6 +21,7 @@ test-support = []
 yeschoy-catalog.workspace = true
 yeschoy-credentials.workspace = true
 yeschoy-net.workspace = true
+yeschoy-platform.workspace = true
 # 原样拷贝的 proxy/ 要的几个（async-stream、bytes、futures、thiserror、uuid），版本和
 # 上游一致；只有 proxy/ 用 thiserror。
 async-stream.workspace = true

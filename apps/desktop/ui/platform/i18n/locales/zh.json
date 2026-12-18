@@ -468,6 +468,28 @@
       "accept": "我认识，继续连接",
       "retry": "刚才没答成，本机这边没回话。再点一次。"
     },
+    "forceUpdate": {
+      "title": "需要更新到最新版本",
+      "badge": "重要更新",
+      "ask": "v{{version}} 是一次重要更新，请先升级到最新版本再继续使用。",
+      "checking": "正在重新确认最新版本，请稍等片刻……",
+      "downloading": "正在下载 v{{version}}，下载完会自动安装并重启。",
+      "downloadingPercent": "正在下载 v{{version}}（{{percent}}%）",
+      "restarting": "新版本已经准备好了，马上重启生效。",
+      "failed": "刚才没下载成功，现在的版本和配置都没受影响。可以重试，或去官网手动下载安装。",
+      "unavailable": "暂时连不上更新服务器。检查网络后重试，或者去官网手动下载最新版。",
+      "versionSpan": "v{{current}} → v{{available}}",
+      "versionOnly": "v{{available}}",
+      "keepNote": "更新过程中不会清除已接入应用的配置与密钥，完成后本地转发会自动恢复。",
+      "manualHint": "一直下载不顺的话，也可以",
+      "install": "立即更新并重启",
+      "retryInstall": "重新下载",
+      "retryCheck": "重新检查",
+      "workingChecking": "正在检查…",
+      "workingDownloading": "正在下载…",
+      "workingRestarting": "正在重启…",
+      "quit": "退出客户端"
+    },
     "join": {
       "moreApps_one": "还有 {{count}} 个 ▾",
       "moreApps_other": "还有 {{count}} 个 ▾",

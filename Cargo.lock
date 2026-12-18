@@ -6426,6 +6426,7 @@ dependencies = [
  "yeschoy-catalog",
  "yeschoy-credentials",
  "yeschoy-net",
+ "yeschoy-platform",
 ]
 
 [[package]]

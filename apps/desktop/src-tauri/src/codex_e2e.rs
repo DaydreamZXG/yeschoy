@@ -137,6 +137,7 @@ async fn drive_real_codex(codex: &std::path::Path, upstream: Upstream) {
         local_gateway_token: Some(local_token),
         codex_transport: transport.clone(),
         claude_transport: None,
+        workbuddy_transport: None,
         models: vec![ToolModelRoute {
             model_id: model.into(),
             billing_group: "cheap".into(),
@@ -144,6 +145,7 @@ async fn drive_real_codex(codex: &std::path::Path, upstream: Upstream) {
             origin: origin.clone(),
             claude_transport: None,
             codex_transport: transport,
+            workbuddy_transport: None,
         }],
     };
     let runtime = codex_runtime(codex_desktop::PROXY_ADDRESS, "/codex");

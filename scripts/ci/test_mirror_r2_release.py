@@ -47,6 +47,11 @@ class MirrorR2ReleaseTest(unittest.TestCase):
         # 不修改原 dict
         self.assertIn("github.com", original["platforms"]["windows-x86_64"]["url"])
 
+    def test_rewrite_manifest_preserves_min_version(self):
+        original = {**self.sample_manifest(), "minVersion": "0.5.12"}
+        rewritten = rewrite_manifest(original, "v0.5.12", "https://dl.yeschoy.app")
+        self.assertEqual(rewritten.get("minVersion"), "0.5.12")
+
     def test_rewrite_manifest_rejects_mismatched_tag_and_bad_url(self):
         manifest = self.sample_manifest()
         with self.assertRaises(ValueError):

@@ -1716,6 +1716,7 @@ pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
         requires_reload: false,
         loopback_no_proxy: false,
         macos_app_names: &["DeepSeek Harness.app"],
+        macos_extra_bundle_ids: &[],
         windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
             executables: &["deepseek harness.exe", "deepseekharness.exe"],
             picker_filter: "DeepSeek Harness.exe",
@@ -2745,6 +2746,7 @@ mod tests {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: two_groups()
                 .into_iter()
                 .map(|route| crate::tool_credentials::ToolModelRoute {
@@ -2754,6 +2756,7 @@ mod tests {
                     origin: "https://yeschoy.com".into(),
                     claude_transport: None,
                     codex_transport: None,
+                    workbuddy_transport: None,
                 })
                 .collect(),
         };

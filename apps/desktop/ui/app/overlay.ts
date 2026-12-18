@@ -80,10 +80,19 @@ export function reduce(state: Overlay, action: OverlayAction): Overlay {
  */
 export function coverage(
   state: Overlay,
-  more: { booting: boolean; card: boolean; trusting: boolean },
+  more: {
+    booting: boolean;
+    card: boolean;
+    trusting: boolean;
+    mandatoryUpdate?: boolean;
+  },
 ): { covered: boolean; drawer: boolean } {
   const sheet =
-    state.connect || !!state.join || !!state.joined || more.trusting;
+    state.connect ||
+    !!state.join ||
+    !!state.joined ||
+    more.trusting ||
+    !!more.mandatoryUpdate;
   return {
     covered: more.booting || sheet || more.card || state.panel !== null,
     drawer: (more.card || state.panel !== null) && !more.booting && !sheet,

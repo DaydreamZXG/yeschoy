@@ -4,6 +4,7 @@ GitHub Release 的正文从 `docs/release-notes/v<版本号>.md` 读取（例如
 文件存在时 `release.yml` 用它做 release 正文；不存在就退回 `notes` 参数。
 
 - **`notes` 参数（1–600 字）仍然是必填**：它会写进 `latest.json`，是应用内更新弹窗给用户看的那段话。保持简短。
+- **强制更新门槛（`contracts/update-policy.json`）**：当某个版本需要强制旧版升级时，把 `contracts/update-policy.json` 中的 `minVersion` 设为目标版本号（例如 `"0.6.0"`）并随版本号提交合并到 `main`。自动发版和手动发版都会把 `minVersion` 写入 `latest.json`，低于该版本的客户端将弹出硬阻断更新层且托盘高亮提示；之后再发小修复版本无需改动 `minVersion`（未升级的老用户仍会被拦截，已升级的用户按普通可选更新处理）。手动触发 `release.yml` 时也可通过 `min_version` 输入项临时覆写（填 `none` 清空）。
 - **长文版是给 GitHub Release 页面和官网转载用的**，风格参照下面模板（源自 AI-Helper 的发布说明样式）。
 
 ## 模板

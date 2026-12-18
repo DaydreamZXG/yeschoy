@@ -212,7 +212,7 @@ fn model_entry(id: &str) -> Value {
                 .collect();
             entry["input"] = json!(input);
         }
-        if let Some(context) = profile.context_window {
+        if let Some(context) = profile.effective_context_window() {
             entry["contextWindow"] = json!(context);
         }
     }

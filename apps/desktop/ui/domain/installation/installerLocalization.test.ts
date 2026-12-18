@@ -205,9 +205,11 @@ describe("Windows installer localization", () => {
     expect(retire).not.toContain("yeschoy");
 
     // 内测包（Tauri 生成的安装器）在新文件写好之后清；独立安装包跟着别的旧名字一起清。
-    expect(hook).toMatch(
-      /^!macro NSIS_HOOK_POSTINSTALL\n\s+Call KaifanRetireTestBuild\n!macroend/m,
-    );
+    const postInstall = hook.match(
+      /^!macro NSIS_HOOK_POSTINSTALL\n([\s\S]*?)^!macroend/m,
+    )?.[1];
+    expect(postInstall).toBeDefined();
+    expect(postInstall).toContain("Call KaifanRetireTestBuild");
     const standalone = readSource(
       "apps/desktop/src-tauri/windows/installer.nsi",
     );
@@ -253,5 +255,42 @@ describe("Windows installer localization", () => {
     expect(standalone).toContain("This also covers silent/manual upgrades");
     expect(standalone).not.toContain("Exec '\"$INSTDIR\\YesChoy.exe\"'");
     expect(standalone).not.toContain("MUI_FINISHPAGE_RUN");
+  });
+
+  it("updates an existing launch-at-login entry to the newly installed executable without enabling it fresh", () => {
+    const hook = readSource(
+      "apps/desktop/src-tauri/windows/installer-hooks.nsh",
+    );
+    const standalone = readSource(
+      "apps/desktop/src-tauri/windows/installer.nsi",
+    );
+    const native = readSource("crates/yeschoy-platform/src/login_item.rs");
+
+    const name = /pub\(super\) const NAME: &str = "([^"]+)";/.exec(native)?.[1];
+    const flag = /const LAUNCH_FLAG: &str = "([^"]+)";/.exec(native)?.[1];
+    expect(name).toBe("YesChoy");
+    expect(flag).toBe("--launched-at-login");
+
+    const follow = hook.match(
+      /^Function KaifanFollowLoginItem\n([\s\S]*?)^FunctionEnd/m,
+    )?.[1];
+    expect(follow).toBeDefined();
+    expect(follow).toContain(
+      `ReadRegStr $R0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${name}"`,
+    );
+    expect(follow).toContain('StrCmp $R0 "" kaifan_follow_login_item_done');
+    expect(follow).toContain(
+      `WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${name}" '"$R1" ${flag}'`,
+    );
+
+    const postInstall = hook.match(
+      /^!macro NSIS_HOOK_POSTINSTALL\n([\s\S]*?)^!macroend/m,
+    )?.[1];
+    expect(postInstall).toContain("Call KaifanFollowLoginItem");
+
+    const main = standalone.match(
+      /^Section "安装 YesChoy" SEC_MAIN\n([\s\S]*?)^SectionEnd/m,
+    )?.[1];
+    expect(main).toContain("Call KaifanFollowLoginItem");
   });
 });

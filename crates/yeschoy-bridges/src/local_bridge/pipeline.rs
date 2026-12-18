@@ -2,7 +2,7 @@
 //! OpenCode 一系）都要走的那几步，只在这里写一份：
 //!
 //! 1. 门禁：只认本地令牌（[`locally_authorized`]）；
-//! 2. 读请求体，超限就拒绝，不截断（[`read_body`]）；
+//! 2. 读请求体，超过 512 MiB 就拒绝、不截断，超限和读流失败记日志（[`read_body`]）；
 //! 3. 按型号挑这次转发该用的 key，越权就在本地说清楚（[`credential_for`]）；
 //! 4. 造出站请求：应用自己的头、站点的设备凭据、站点的 key（[`post_upstream`]）；
 //! 5. 把站点的回答流回应用，成功时报一次验证事件（[`relay`]）。
@@ -15,7 +15,7 @@
 //! 协议差异是真的，硬塞进一个大函数只会让每个分支都变得难读。
 
 use axum::{
-    body::{to_bytes, Body, Bytes},
+    body::{Body, Bytes},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -27,12 +27,74 @@ use super::{BridgeState, VerificationEvent};
 use crate::tool_credentials::ToolCredential;
 
 /// 单次请求体的上限。超过就拒绝，而不是截断。
-pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+///
+/// 定得很宽：Codex 把图片 base64 内联、每轮整段重发，一段带二三十张截图的对话
+/// 轻松过 32 MiB，而这时上下文才用了两成 —— 它按 token 压缩，等不到压缩就会被
+/// 字节上限卡死（以前是 32 MiB，线上就这么一轮接一轮地报 413）。
+pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 512 * 1024 * 1024;
 
-pub(crate) async fn read_body(body: Body) -> Result<Bytes, ()> {
-    to_bytes(body, MAX_REQUEST_BODY_BYTES).await.map_err(|_| ())
+/// 预分配不全信 `content-length`：头是应用给的，只按它先开一块有上限的空间。
+const MAX_PREALLOCATED_BYTES: usize = 64 * 1024 * 1024;
+
+/// 请求体没读成的两种原因。线上的样子都是「应用那边报错」，排查方向完全不同：
+/// 超限是应用发得太大，读流失败是应用中途断开。所以分开回、分开记。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BodyFailure {
+    TooLarge,
+    Unreadable,
 }
 
+/// 读请求体，以 `<bridge> stage=…` 记下超限和读流失败的字节数（不记内容）。
+pub(crate) async fn read_body(
+    bridge: &'static str,
+    request: axum::http::Request<Body>,
+) -> Result<Bytes, BodyFailure> {
+    read_body_within(bridge, request, MAX_REQUEST_BODY_BYTES).await
+}
+
+async fn read_body_within(
+    bridge: &'static str,
+    request: axum::http::Request<Body>,
+    limit: usize,
+) -> Result<Bytes, BodyFailure> {
+    let declared = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok());
+    let declared_label = declared.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+    // 声明的长度已经超限，不必先读进内存再拒。
+    if declared.is_some_and(|n| n > limit) {
+        log::warn!(
+            "{bridge} stage=request_too_large limit_bytes={limit} \
+             declared_bytes={declared_label} received_bytes=0"
+        );
+        return Err(BodyFailure::TooLarge);
+    }
+    let mut stream = request.into_body().into_data_stream();
+    let mut collected =
+        bytes::BytesMut::with_capacity(declared.unwrap_or(0).min(MAX_PREALLOCATED_BYTES));
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            log::warn!(
+                "{bridge} stage=request_body_unreadable declared_bytes={declared_label} \
+                 received_bytes={}",
+                collected.len()
+            );
+            return Err(BodyFailure::Unreadable);
+        };
+        if collected.len() + chunk.len() > limit {
+            log::warn!(
+                "{bridge} stage=request_too_large limit_bytes={limit} \
+                 declared_bytes={declared_label} received_bytes={}",
+                collected.len() + chunk.len()
+            );
+            return Err(BodyFailure::TooLarge);
+        }
+        collected.extend_from_slice(&chunk);
+    }
+    Ok(collected.freeze())
+}
 /// 只读出请求里的 `model`，不为整段请求体建树。
 ///
 /// 返回 `None` 时调用方退回完整解析，由它决定是报错还是按旧规则取值。
@@ -425,12 +487,43 @@ pub(crate) fn verified(state: &BridgeState) {
     let _ = state.events.send(VerificationEvent);
 }
 
+/// 本地转发收到上游 `404` / `405` 时，立即失效对应 `(origin, group, model)` 的
+/// 跨应用协议缓存（绝不重发上游请求，避免重复计费），让下次重连重新探测真实端点。
+pub(crate) fn note_upstream_protocol_status(
+    bridge: &'static str,
+    state: &BridgeState,
+    origin: &str,
+    model: &str,
+    status: u16,
+) {
+    if !matches!(status, 404 | 405) {
+        return;
+    }
+    let group = state
+        .credential
+        .models
+        .iter()
+        .find(|route| route.model_id == model)
+        .map(|route| route.billing_group.as_str());
+    if crate::protocol_cache::invalidate(origin, group, model) {
+        log::info!("{bridge} stage=protocol_cache_invalidated status={status}");
+    }
+}
+
 /// 把站点的回答一路流回应用：状态码和 content-type 原样，体不缓冲。
 /// 站点回的是成功就报一次验证事件。
 pub(crate) fn relay(state: &BridgeState, upstream: reqwest::Response) -> Response {
     let status = upstream.status();
     if status.is_success() {
         verified(state);
+    } else {
+        // 站点的错误体原样回给应用、不进日志；这里只留状态码，好和本机这一侧
+        // 的 `stage=request_too_large` 区分开：是站点拒的还是本机拒的。
+        log::warn!(
+            "local_bridge stage=upstream_error prefix={} status={}",
+            state.prefix,
+            status.as_u16()
+        );
     }
     let content_type = upstream
         .headers()
@@ -448,4 +541,188 @@ pub(crate) fn relay(state: &BridgeState, upstream: reqwest::Response) -> Respons
         // 状态码和 content-type 都来自一个已经成功解析过的响应，走不到这里；
         // 真走到了，也只是一个空的 500。
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+    use axum::http::Request;
+
+    fn request(body: Body, length: Option<usize>) -> Request<Body> {
+        let mut builder = Request::builder().method("POST").uri("/v1/responses");
+        if let Some(length) = length {
+            builder = builder.header(header::CONTENT_LENGTH, length);
+        }
+        builder.body(body).unwrap()
+    }
+
+    fn chunked(chunks: Vec<Result<Bytes, std::io::Error>>) -> Body {
+        Body::from_stream(futures::stream::iter(chunks))
+    }
+
+    #[tokio::test]
+    async fn a_small_body_comes_back_whole() {
+        let body = chunked(vec![
+            Ok(Bytes::from_static(b"{\"a\":")),
+            Ok(Bytes::from_static(b"1}")),
+        ]);
+        let bytes = read_body("test_bridge", request(body, None)).await.unwrap();
+        assert_eq!(&bytes[..], b"{\"a\":1}");
+    }
+
+    /// 以前过了 32 MiB 就在本机回 413；现在上限是 512 MiB，几十 MB 照收照转。
+    #[tokio::test]
+    async fn a_body_past_the_old_32_mib_cap_is_read_whole() {
+        let half = Bytes::from(vec![b'A'; 16 * 1024 * 1024 + 1]);
+        let total = half.len() * 2;
+        let body = chunked(vec![Ok(half.clone()), Ok(half)]);
+        let bytes = read_body("test_bridge", request(body, Some(total)))
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), total);
+    }
+
+    /// 头里声明的长度是应用说的，不能拿它一口气开一大块内存。
+    #[tokio::test]
+    async fn a_large_declared_length_does_not_drive_the_allocation() {
+        let declared = MAX_REQUEST_BODY_BYTES;
+        let bytes = read_body("test_bridge", request(Body::from("{}"), Some(declared)))
+            .await
+            .unwrap();
+        assert_eq!(&bytes[..], b"{}");
+    }
+
+    #[test]
+    fn the_cap_is_512_mib() {
+        assert_eq!(MAX_REQUEST_BODY_BYTES, 512 * 1024 * 1024);
+    }
+
+    /// 声明超限、实际只有几个字节：证明是按声明拒的，没去读。
+    #[tokio::test]
+    async fn a_declared_length_over_the_cap_is_refused_before_reading() {
+        let failure = read_body("test_bridge", request(Body::from("{}"), Some(usize::MAX)))
+            .await
+            .unwrap_err();
+        assert_eq!(failure, BodyFailure::TooLarge);
+    }
+
+    /// 没声明长度的流式请求，读着读着过了上限也要拒。用一个小上限测同一段代码，
+    /// 免得测试真去分配 512 MiB。
+    #[tokio::test]
+    async fn a_streamed_body_without_a_length_is_still_capped() {
+        let body = chunked(vec![
+            Ok(Bytes::from_static(b"0123456789")),
+            Ok(Bytes::from_static(b"0123456789")),
+        ]);
+        let failure = read_body_within("test_bridge", request(body, None), 15)
+            .await
+            .unwrap_err();
+        assert_eq!(failure, BodyFailure::TooLarge);
+    }
+
+    /// 应用中途断开不是「太大」：以前两者都回 413，日志里分不出来。
+    #[tokio::test]
+    async fn a_broken_stream_is_reported_as_unreadable_not_too_large() {
+        let body = chunked(vec![
+            Ok(Bytes::from_static(b"{\"model\":")),
+            Err(std::io::Error::other("client went away")),
+        ]);
+        let failure = read_body("test_bridge", request(body, None))
+            .await
+            .unwrap_err();
+        assert_eq!(failure, BodyFailure::Unreadable);
+    }
+
+    #[test]
+    fn runtime_404_and_405_invalidate_protocol_cache_while_other_errors_keep_it() {
+        use crate::{
+            protocol_cache::{self, CachedVerdict, EndpointKind},
+            tool_credentials::{ToolCredential, ToolModelRoute},
+        };
+        use tokio::sync::broadcast;
+
+        let origin = "https://bridge-invalidation-test.invalid";
+        let model = "gpt-5.3-codex";
+        let credential = ToolCredential {
+            api_key: "sk-test".into(),
+            origin: origin.into(),
+            model_id: model.into(),
+            local_gateway_token: Some("ycg-test".into()),
+            codex_transport: None,
+            claude_transport: None,
+            workbuddy_transport: None,
+            models: vec![ToolModelRoute {
+                model_id: model.into(),
+                billing_group: "vip".into(),
+                api_key: "sk-test".into(),
+                origin: origin.into(),
+                claude_transport: None,
+                codex_transport: None,
+                workbuddy_transport: None,
+            }],
+            pasted_key: false,
+        };
+        let (tx, _rx) = broadcast::channel(4);
+        let state = BridgeState {
+            prefix: "/claude-code",
+            local_token: "ycg-test".into(),
+            credential,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            events: tx,
+        };
+
+        protocol_cache::record(
+            origin,
+            "vip",
+            model,
+            EndpointKind::OpenAiResponses,
+            CachedVerdict::Accepted,
+        );
+        protocol_cache::record(
+            origin,
+            "default",
+            model,
+            EndpointKind::OpenAiResponses,
+            CachedVerdict::Accepted,
+        );
+
+        for non_protocol_status in [400u16, 401, 403, 429, 500, 502] {
+            note_upstream_protocol_status(
+                "claude_bridge",
+                &state,
+                origin,
+                model,
+                non_protocol_status,
+            );
+        }
+        assert_eq!(
+            protocol_cache::lookup(origin, "vip", model).openai_responses,
+            Some(CachedVerdict::Accepted)
+        );
+
+        note_upstream_protocol_status("claude_bridge", &state, origin, model, 404);
+        assert_eq!(
+            protocol_cache::lookup(origin, "vip", model).openai_responses,
+            None
+        );
+        assert_eq!(
+            protocol_cache::lookup(origin, "default", model).openai_responses,
+            Some(CachedVerdict::Accepted)
+        );
+
+        protocol_cache::record(
+            origin,
+            "vip",
+            model,
+            EndpointKind::OpenAiResponses,
+            CachedVerdict::Accepted,
+        );
+        note_upstream_protocol_status("codex_bridge", &state, origin, model, 405);
+        assert_eq!(
+            protocol_cache::lookup(origin, "vip", model).openai_responses,
+            None
+        );
+
+        protocol_cache::invalidate(origin, None, model);
+    }
 }

@@ -12,6 +12,7 @@ pub mod logging;
 pub mod login_item;
 pub mod origin_rules;
 pub mod platform;
+pub mod protocol_cache;
 pub mod shutdown_coordinator;
 pub mod storage;
 pub mod ui_language;

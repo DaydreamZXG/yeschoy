@@ -126,7 +126,10 @@ fn model_entry(id: &str) -> Value {
         entry["attachment"] = input.contains(&"image").into();
         entry["modalities"] = serde_json::json!({ "input": input, "output": ["text"] });
     }
-    if let (Some(context), Some(output)) = (profile.context_window, profile.max_output_tokens) {
+    if let (Some(context), Some(output)) = (
+        profile.effective_context_window(),
+        profile.max_output_tokens,
+    ) {
         entry["limit"] = serde_json::json!({ "context": context, "output": output });
     }
     entry

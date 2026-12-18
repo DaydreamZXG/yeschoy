@@ -41,6 +41,8 @@ pub struct DesktopSpec {
     /// 启动桌面可执行文件时是否附加回环 `NO_PROXY` 例外（目前仅 Codex 需要）。
     pub loopback_no_proxy: bool,
     pub macos_app_names: &'static [&'static str],
+    /// 同一个工具除注册表主 bundle id 之外还认得的 macOS bundle id（例如海外版或迁移前的旧 id）。
+    pub macos_extra_bundle_ids: &'static [&'static str],
     pub windows: WindowsDesktopSpec,
     pub linux: Option<LinuxDesktopSpec>,
 }
@@ -55,6 +57,15 @@ impl DesktopSpec {
             Install::Desktop { macos_bundle_id } => macos_bundle_id,
             _ => panic!("only desktop apps take part in desktop discovery"),
         }
+    }
+
+    pub fn macos_bundle_ids(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.macos_bundle_id()).chain(self.macos_extra_bundle_ids.iter().copied())
+    }
+
+    pub fn matches_macos_bundle_id(&self, bundle_id: &str) -> bool {
+        self.macos_bundle_ids()
+            .any(|expected| expected == bundle_id)
     }
 
     pub const fn app_spec(&self) -> DesktopAppSpec {
@@ -712,6 +723,44 @@ mod tests {
             workbuddy,
             Path::new("C:\\Apps\\WorkBuddy.exe"),
             "WorkBuddy",
+            "Contoso",
+            true
+        ));
+        // 海外版 WorkBuddy AI 与迁移前的旧 macOS bundle id
+        assert!(workbuddy.matches_macos_bundle_id("com.tencent.workbuddy.mac"));
+        assert!(workbuddy.matches_macos_bundle_id("com.workbuddy.workbuddy-ai"));
+        assert!(workbuddy.matches_macos_bundle_id("com.workbuddy.workbuddy"));
+        assert!(!workbuddy.matches_macos_bundle_id("com.example.workbuddy"));
+        assert!(windows_package_name_matches(
+            workbuddy,
+            "WorkBuddy.WorkBuddyAI"
+        ));
+        assert!(windows_package_name_matches(workbuddy, "WorkBuddyAI"));
+        assert!(windows_desktop_file_identity_matches(
+            workbuddy,
+            Path::new("C:\\Apps\\WorkBuddyAI.exe"),
+            "WorkBuddy AI",
+            "Tencent Technology (Shenzhen) Company Limited",
+            true
+        ));
+        assert!(windows_desktop_file_identity_matches(
+            workbuddy,
+            Path::new("C:\\Apps\\WorkBuddy AI.exe"),
+            "WorkBuddy AI",
+            "腾讯科技（深圳）有限公司",
+            true
+        ));
+        assert!(!windows_desktop_file_identity_matches(
+            workbuddy,
+            Path::new("C:\\Apps\\WorkBuddyAI.exe"),
+            "WorkBuddy AI Helper",
+            "Tencent Technology (Shenzhen) Company Limited",
+            true
+        ));
+        assert!(!windows_desktop_file_identity_matches(
+            workbuddy,
+            Path::new("C:\\Apps\\WorkBuddyAI.exe"),
+            "WorkBuddy AI",
             "Contoso",
             true
         ));

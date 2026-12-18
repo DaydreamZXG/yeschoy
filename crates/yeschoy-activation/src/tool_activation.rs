@@ -374,6 +374,7 @@ mod configure;
 mod connections;
 mod models;
 mod pasted_key;
+mod protocol;
 mod tokens;
 
 pub use connections::restore_connection_for_exit;
@@ -831,6 +832,7 @@ mod tests {
             origin: "https://station.example".into(),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
         };
         let previous = ToolCredential {
             api_key: "sk-old".into(),
@@ -839,6 +841,7 @@ mod tests {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![route("a", "flash"), route("b", "default")],
             pasted_key: false,
         };
@@ -911,6 +914,7 @@ mod tests {
             local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: Vec::new(),
             pasted_key: false,
         };
@@ -1721,7 +1725,7 @@ mod tests {
                 binding("glm-5.3-flash", "promo"),
                 binding("kimi-k3", "default"),
             ],
-            vec![None, None],
+            vec![None::<ModelTransport>, None],
             &["default".to_owned()],
             &[skip("glm-5.3-flash", "promo")],
             "glm-5.3-flash",
@@ -1735,7 +1739,7 @@ mod tests {
     fn nothing_leased_means_nothing_to_write_so_it_still_fails() {
         let blocker = surviving_bindings(
             vec![binding("glm-5.3-flash", "promo")],
-            vec![None],
+            vec![None::<ModelTransport>],
             &[],
             &[skip("glm-5.3-flash", "promo")],
             // 默认模型不在跳过名单里也一样：一个分组都没成，没有东西可写，
@@ -3013,12 +3017,15 @@ mod tests {
         assert!(!model_supports_tool(&pricing, "chat", "aider"));
         // 传输方式仍然按目标定，因为它决定往应用配置里写什么，不再是否决权。
         assert_eq!(
-            claude_transport(&pricing, "image"),
-            Some(ClaudeTransport::DirectAnthropic)
+            protocol::resolve_initial("https://station.example", "claude_code", "image").transport,
+            Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
         );
         assert_eq!(
-            codex_transport(&pricing, "messages"),
-            Some(tool_credentials::CodexTransport::DirectResponses)
+            protocol::resolve_initial("https://station.example", "codex_desktop", "messages")
+                .transport,
+            Some(ModelTransport::Codex(
+                tool_credentials::CodexTransport::DirectResponses
+            ))
         );
     }
 

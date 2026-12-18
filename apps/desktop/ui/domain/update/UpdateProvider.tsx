@@ -17,7 +17,11 @@ import {
   updateBusy,
   type UpdateProjection,
 } from "./contract";
-import { canStartInstall, shouldCheckAfterReturning } from "./scheduling";
+import {
+  canRetryInstall,
+  PERIODIC_CHECK_INTERVAL_MS,
+  shouldCheckAfterReturning,
+} from "./scheduling";
 import { nextRequestId } from "../../platform/ipc/requestId";
 
 const BACKGROUND_CHECK_DELAY_MS = 1_500;
@@ -59,12 +63,22 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
 
   const apply = useCallback(
     (next: UpdateProjection, source: "check" | "install" | "event") => {
-      if (!mounted.current || next.requestId !== activeRequest.current) return;
+      if (!mounted.current) return;
+      const isBackgroundEvent =
+        source === "event" && next.requestId.startsWith("update-bg-");
+      if (isBackgroundEvent) {
+        if (updateBusy(phase.current) || next.phase === "checking") return;
+      } else if (next.requestId !== activeRequest.current) {
+        return;
+      }
       if (next.phase !== "checking") clearDeadline();
       phase.current = next.phase;
       setProjection(next);
-      if (next.phase === "available") setAttention(true);
-      if (next.phase === "current" || next.phase === "unavailable") {
+      if (next.phase === "available" || next.mandatory) setAttention(true);
+      if (
+        (next.phase === "current" || next.phase === "unavailable") &&
+        !next.mandatory
+      ) {
         setAttention(false);
       }
       if (next.phase === "failed" && source !== "check") setAttention(true);
@@ -133,7 +147,14 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     // `projection` changes on React's schedule. The ref is the synchronous
     // admission authority, so two clicks in the same render cannot launch two
     // native installers for the same release.
-    if (!canStartInstall(phase.current, projection.availableVersion)) return;
+    if (
+      !canRetryInstall(
+        phase.current,
+        projection.availableVersion,
+        projection.reasonCode,
+      )
+    )
+      return;
     const requestId = nextRequestId("update-install");
     const expectedVersion = projection.availableVersion;
     activeRequest.current = requestId;
@@ -160,7 +181,12 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
           reasonCode: "native_unavailable",
         }));
       });
-  }, [apply, clearDeadline, projection.availableVersion]);
+  }, [
+    apply,
+    clearDeadline,
+    projection.availableVersion,
+    projection.reasonCode,
+  ]);
 
   useEffect(() => {
     mounted.current = true;
@@ -175,11 +201,15 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => undefined);
     const timer = setTimeout(check, BACKGROUND_CHECK_DELAY_MS);
+    const periodic = setInterval(() => {
+      if (document.visibilityState === "visible") check();
+    }, PERIODIC_CHECK_INTERVAL_MS);
     window.addEventListener("focus", checkAfterReturning);
     document.addEventListener("visibilitychange", checkAfterReturning);
     return () => {
       mounted.current = false;
       clearTimeout(timer);
+      clearInterval(periodic);
       clearDeadline();
       unlisten?.();
       window.removeEventListener("focus", checkAfterReturning);

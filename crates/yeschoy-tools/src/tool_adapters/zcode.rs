@@ -118,7 +118,7 @@ fn model_config(id: &str) -> Value {
         return json!({});
     };
     let mut properties = Map::new();
-    if let Some(value) = profile.context_window {
+    if let Some(value) = profile.effective_context_window() {
         properties.insert("contextWindow".into(), value.into());
     }
     if let Some(input) = &profile.input {
@@ -587,6 +587,7 @@ pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
         requires_reload: false,
         loopback_no_proxy: false,
         macos_app_names: &["ZCode.app"],
+        macos_extra_bundle_ids: &[],
         windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
             executables: &["zcode.exe"],
             picker_filter: "ZCode.exe",
@@ -684,6 +685,7 @@ mod tests {
             origin: "https://yeschoy.us".into(),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
         })
         .collect::<Vec<_>>();
         ToolCredential {
@@ -694,6 +696,7 @@ mod tests {
             local_gateway_token: None,
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
             models: routes,
         }
     }

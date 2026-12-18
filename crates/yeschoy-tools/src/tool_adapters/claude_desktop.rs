@@ -564,13 +564,17 @@ pub async fn resume_if_configured(state: ClaudeDesktopRuntimeState) {
                 Err(_) => log::warn!("claude_desktop_profile migration=stage_failed"),
             }
         }
-        if let Err(failure) = state.start(credential).await {
-            if failure.is_port_busy() {
+        match state.start(credential).await {
+            Ok(_) => {}
+            Err(failure) if failure.is_port_busy() => {
                 crate::local_bridge::retry_while_port_busy(
                     state.runtime.clone(),
                     "claude_desktop_bridge",
                     configured_credential,
                 );
+            }
+            Err(error) => {
+                log::warn!("claude_desktop_bridge stage=resume_start_failed reason={error:?}")
             }
         }
     }
@@ -655,6 +659,7 @@ pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
         requires_reload: true,
         loopback_no_proxy: false,
         macos_app_names: &["Claude.app"],
+        macos_extra_bundle_ids: &[],
         windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
             executables: &["claude.exe"],
             picker_filter: "Claude.exe",
@@ -859,6 +864,7 @@ mod tests {
             origin: "https://yeschoy.com".into(),
             claude_transport: Some("direct_anthropic".into()),
             codex_transport: None,
+            workbuddy_transport: None,
         };
         ToolCredential {
             pasted_key: false,
@@ -868,6 +874,7 @@ mod tests {
             local_gateway_token: Some(token.into()),
             codex_transport: None,
             claude_transport: route.claude_transport.clone(),
+            workbuddy_transport: None,
             models: vec![route],
         }
     }

@@ -29,7 +29,9 @@ import {
 import { isImageGenerationModel } from "../domain/model-profiles/profile";
 import { refreshModelCatalog } from "../domain/model-profiles/remoteCatalog";
 import { ShutdownHost } from "../features/shutdown/Shutdown";
+import { isMandatoryUpdate } from "../domain/update/contract";
 import { useDesktopUpdate } from "../domain/update/UpdateProvider";
+import { ForceUpdate } from "../features/update/ForceUpdate";
 import {
   appDisplayName,
   appsForHome,
@@ -324,21 +326,29 @@ export function App() {
     };
   }, [signedIn]);
 
-  // 有新版本：角色说一声，设置那一项亮个点；装不装在设置里定。
+  // 有新版本：普通版本角色说一声、设置亮个点；低于最低版本门槛的强制更新直接拉起阻断层。
   const update = useDesktopUpdate();
+  const mandatoryUpdate =
+    phase === "home" && isMandatoryUpdate(update.projection);
   const updateReady =
     update.attention && update.projection.phase === "available";
   const newVersion = update.projection.availableVersion;
   const told = useRef("");
   useEffect(() => {
     // 开机动画放完再说，同一个版本只说一次；设置上的点一直留着。
-    if (!updateReady || phase !== "home" || told.current === newVersion) return;
+    if (
+      !updateReady ||
+      mandatoryUpdate ||
+      phase !== "home" ||
+      told.current === newVersion
+    )
+      return;
     told.current = newVersion;
     setLine({
       text: t("screens.home.updateReady", { version: newVersion }),
       at: Date.now(),
     });
-  }, [newVersion, phase, t, updateReady]);
+  }, [mandatoryUpdate, newVersion, phase, t, updateReady]);
 
   const recharge = async () => {
     if (await session.openWallet()) return;
@@ -593,6 +603,7 @@ export function App() {
     booting: phase !== "home",
     card,
     trusting: !!link.trustOrigin,
+    mandatoryUpdate,
   });
 
   return (
@@ -789,6 +800,13 @@ export function App() {
             onHome={() => show({ type: "revealLeft" })}
           />
           <TrustAsk origin={link.trustOrigin} onAnswer={answerTrust} />
+          <ForceUpdate
+            open={mandatoryUpdate}
+            who={state.current}
+            projection={update.projection}
+            onInstall={update.install}
+            onCheck={update.check}
+          />
           {phase === "boot" ? (
             <Boot
               ready={!session.loading}

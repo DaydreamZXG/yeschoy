@@ -3,7 +3,7 @@
 //! ```text
 //! ~/.yeschoy/
 //!   logs/      运行日志
-//!   state/     记住的站点、接入探测记录、更新恢复标记
+//!   state/     记住的站点、接入探测记录、协议能力缓存、更新恢复标记
 //!   cache/     下载安装包的临时目录
 //!   connection-recovery/ tools/ … 原本就在这里的
 //! ```

@@ -23,9 +23,11 @@ use serde_json::{json, Value};
 
 use crate::{
     local_bridge::{
+        context_overflow::{ensure_one_m_beta, is_context_overflow, parse_context_overflow},
         pipeline::{
-            add_session_mark, credential_for, locally_authorized, post_upstream, read_body, relay,
-            requested_model, with_model, AppHeaders, KeyHeader,
+            add_session_mark, credential_for, locally_authorized, note_upstream_protocol_status,
+            post_upstream, read_body, relay, requested_model, with_model, AppHeaders, BodyFailure,
+            KeyHeader,
         },
         BridgeState, LocalBridgeRuntime, SharedState,
     },
@@ -35,8 +37,10 @@ use crate::{
 /// 桥起来了、并且真的收到过一次成功请求。骨架搬走之后这里保留一个别名，
 /// 免得每个调用方都要改 import —— 它们要的就是「Claude 桥的验证事件」。
 pub use crate::local_bridge::VerificationEvent;
+pub use crate::tool_credentials::ClaudeTransport;
 
 mod chat;
+mod responses;
 
 /// Only error responses are buffered so the bridge can recognize an upstream
 /// context-limit rejection. Successful streaming responses remain streaming.
@@ -86,8 +90,6 @@ const CLAUDE_CODE_DROPPED_HEADERS: [&str; 14] = [
     "cookie",
     "forwarded",
 ];
-const ONE_M_CONTEXT_BETA: &str = "context-1m-2025-08-07";
-
 fn forwarded_header(name: &str, desktop: bool) -> bool {
     if desktop {
         return FORWARDED_HEADERS.contains(&name);
@@ -96,21 +98,6 @@ fn forwarded_header(name: &str, desktop: bool) -> bool {
         && !crate::local_bridge::upstream::is_reserved(name)
         && !name.starts_with("proxy-")
         && !name.starts_with("x-forwarded-")
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClaudeTransport {
-    DirectAnthropic,
-    ChatBridge,
-}
-
-impl ClaudeTransport {
-    pub fn credential_value(self) -> &'static str {
-        match self {
-            Self::DirectAnthropic => "direct_anthropic",
-            Self::ChatBridge => "chat_bridge",
-        }
-    }
 }
 
 /// 起一座 Claude 桥。骨架、起停、换凭据都在 `local_bridge`，
@@ -233,7 +220,7 @@ fn models(state: &BridgeState) -> Response {
         models
             .iter()
             .filter(|id| crate::tool_model_profile::capability_profile(id)
-                .and_then(|profile| profile.context_window)
+                .and_then(|profile| profile.effective_context_window())
                 .is_some())
             .count(),
     );
@@ -272,7 +259,7 @@ fn models(state: &BridgeState) -> Response {
             // 输出上限写两种拼法，是因为这两边确实不一样，而多一个键对读不懂
             // 它的客户端没有任何影响。
             if let Some(profile) = crate::tool_model_profile::capability_profile(model) {
-                if let Some(context) = profile.context_window {
+                if let Some(context) = profile.effective_context_window() {
                     object.insert("max_input_tokens".into(), json!(context));
                 }
                 if let Some(output) = profile.max_output_tokens {
@@ -310,9 +297,14 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
         .filter(|(_, value)| value.to_str().is_ok())
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    let body = match read_body(request.into_body()).await {
+    let body = match read_body("claude_bridge", request).await {
         Ok(bytes) => bytes,
-        Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+        Err(BodyFailure::TooLarge) => {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
+        }
+        Err(BodyFailure::Unreadable) => {
+            return error(StatusCode::BAD_REQUEST, "request body unreadable")
+        }
     };
     // 先只读出 model；读不准再整段解析，坏 JSON 还是在本地报 400。
     let mut parsed: Option<Value> = None;
@@ -361,12 +353,15 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
         Ok(credential) => credential,
         Err(outside) => return invalid_request_owned(outside.message()),
     };
-    // 只会说 Chat 格式的站：`/v1/messages` 在那里不存在，请求要翻译后再发。
-    if chat::applies(&upstream_credential) {
+    // 站点的原生或唯一接口是 Chat / Responses 时，由本地桥完成协议翻译。
+    if chat::applies(&upstream_credential) || responses::applies(&upstream_credential) {
         let Some(mut value) = parsed.or_else(|| serde_json::from_slice(&body).ok()) else {
             return error(StatusCode::BAD_REQUEST, "invalid request");
         };
         value["model"] = json!(model);
+        if responses::applies(&upstream_credential) {
+            return responses::forward(state, &upstream_credential, &forwarded, value).await;
+        }
         return chat::forward(state, &upstream_credential, &forwarded, value).await;
     }
     // 最常见的一条路：只换掉顶层的 model，其余字节原样发走。长会话的请求体
@@ -396,6 +391,13 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
     if upstream.status().is_success() {
         return relay(state, upstream);
     }
+    note_upstream_protocol_status(
+        "claude_bridge",
+        state,
+        &upstream_credential.origin,
+        &model,
+        upstream.status().as_u16(),
+    );
 
     let original = match buffer_upstream(upstream).await {
         Ok(response) => response,
@@ -493,9 +495,14 @@ async fn count_tokens(state: &BridgeState, request: Request<Body>) -> Response {
     if !locally_authorized(request.headers(), &state.local_token) {
         return error(StatusCode::UNAUTHORIZED, "invalid local gateway token");
     }
-    let body = match read_body(request.into_body()).await {
+    let body = match read_body("claude_bridge", request).await {
         Ok(bytes) => bytes,
-        Err(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+        Err(BodyFailure::TooLarge) => {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large")
+        }
+        Err(BodyFailure::Unreadable) => {
+            return error(StatusCode::BAD_REQUEST, "request body unreadable")
+        }
     };
     let value: Value = match serde_json::from_slice(&body) {
         Ok(value) => value,
@@ -611,103 +618,43 @@ async fn buffer_upstream(upstream: reqwest::Response) -> Result<BufferedUpstream
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ContextOverflow {
-    maximum: u64,
-    requested: u64,
-    messages: u64,
-    completion: u64,
-}
-
-fn leading_u64(value: &str) -> Option<u64> {
-    let digits = value
-        .as_bytes()
-        .iter()
-        .take_while(|byte| byte.is_ascii_digit())
-        .count();
-    (digits > 0).then(|| value[..digits].parse().ok()).flatten()
-}
-
-fn parse_context_overflow(body: &[u8]) -> Option<ContextOverflow> {
-    let text = String::from_utf8_lossy(body);
-    let maximum_marker = "maximum context length is ";
-    let requested_marker = "However, you requested ";
-    let messages_marker = " tokens (";
-    let completion_marker = " in the messages, ";
-
-    let start = text.find(maximum_marker)?;
-    let text = &text[start + maximum_marker.len()..];
-    let maximum = leading_u64(text)?;
-    let text = &text[text.find(requested_marker)? + requested_marker.len()..];
-    let requested = leading_u64(text)?;
-    let text = &text[text.find(messages_marker)? + messages_marker.len()..];
-    let messages = leading_u64(text)?;
-    let text = &text[text.find(completion_marker)? + completion_marker.len()..];
-    let completion = leading_u64(text)?;
-    if requested <= maximum || messages.checked_add(completion)? != requested {
-        return None;
+/// Anthropic 的错误类型决定 Claude 是重试、等一等，还是让用户去处理。
+pub(super) fn error_type(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "authentication_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        400..=499 => "invalid_request_error",
+        529 => "overloaded_error",
+        _ => "api_error",
     }
-    Some(ContextOverflow {
-        maximum,
-        requested,
-        messages,
-        completion,
-    })
 }
 
-/// Recognize an upstream context-limit rejection whose wording carries no
-/// usable counts. Claude only compacts when the failure arrives as an
-/// `invalid_request_error`; an unrecognized body is reported to the user as a
-/// provider outage, which is why a 1M declaration that the relay does not
-/// honor currently ends the conversation instead of shortening it.
-fn is_context_overflow(body: &[u8]) -> bool {
-    let text = String::from_utf8_lossy(body).to_lowercase();
-    // Anthropic's own wording, OpenAI's error code, and the paraphrases relays
-    // put in front of both. Each marker names the context limit explicitly so a
-    // transient upstream failure is never rewritten into a prompt-size error.
-    [
-        "prompt is too long",
-        "maximum context length",
-        "context_length_exceeded",
-        "context length exceeded",
-        "context window exceeded",
-        "exceeds the context window",
-        "reduce the length of the messages",
-        "上下文过长",
-        "上下文长度",
-        "超出最大上下文",
-        "超过最大上下文",
-    ]
-    .iter()
-    .any(|marker| text.contains(marker))
+/// 站点自己的错误原话。OpenAI 形状是 `{"error":{"message":...}}`，
+/// 也有站点直接给 `{"message":...}` 或 `{"error":"..."}`。
+pub(super) fn upstream_message(body: &[u8]) -> String {
+    let value = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    let message = value
+        .pointer("/error/message")
+        .or_else(|| value.get("message"))
+        .or_else(|| value.get("error"))
+        .and_then(Value::as_str)
+        .unwrap_or("The relay rejected this request.");
+    message
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(600)
+        .collect()
 }
 
-fn ensure_one_m_beta(headers: &mut AppHeaders) {
-    let name = header::HeaderName::from_static("anthropic-beta");
-    let merged = match headers.iter().find(|(existing, _)| *existing == name) {
-        Some((_, value)) => {
-            let mut value = value.to_str().unwrap_or_default().to_owned();
-            if value
-                .split(',')
-                .any(|candidate| candidate.trim() == ONE_M_CONTEXT_BETA)
-            {
-                return;
-            }
-            if !value.trim().is_empty() {
-                value.push(',');
-            }
-            value.push_str(ONE_M_CONTEXT_BETA);
-            value
-        }
-        None => ONE_M_CONTEXT_BETA.to_owned(),
-    };
-    let Ok(merged) = header::HeaderValue::from_str(&merged) else {
-        return;
-    };
-    match headers.iter_mut().find(|(existing, _)| *existing == name) {
-        Some((_, value)) => *value = merged,
-        None => headers.push((name, merged)),
-    }
+pub(super) fn anthropic_error(status: StatusCode, kind: &'static str, message: String) -> Response {
+    (
+        status,
+        axum::Json(json!({"type": "error", "error": {"type": kind, "message": message}})),
+    )
+        .into_response()
 }
 
 /// Normalize only an exact model enrolled in this tool credential. This keeps
@@ -802,6 +749,7 @@ fn context_too_long_error() -> Response {
 
 #[cfg(test)]
 mod tests {
+    use crate::local_bridge::context_overflow::ContextOverflow;
     /// 日志里绝不能出现请求里的字节。返回类型已经保证了这一点，这条测试守的是
     /// 它不被改成 `&str` —— 那样借用请求路径就会编译通过，而路径是外部可控的。
     #[test]
@@ -873,6 +821,7 @@ mod tests {
                 origin: "https://yeschoy.com".into(),
                 claude_transport: None,
                 codex_transport: None,
+                workbuddy_transport: None,
             },
             ToolModelRoute {
                 model_id: "gpt-6-astra".into(),
@@ -881,6 +830,7 @@ mod tests {
                 origin: "https://yeschoy.com".into(),
                 claude_transport: None,
                 codex_transport: None,
+                workbuddy_transport: None,
             },
         ];
         let local_token = format!("ycg-{}", "a".repeat(64));
@@ -893,6 +843,7 @@ mod tests {
                 local_gateway_token: Some(local_token.clone()),
                 codex_transport: None,
                 claude_transport: None,
+                workbuddy_transport: None,
                 models: routes,
             },
             local_token,
@@ -1143,7 +1094,8 @@ mod tests {
         let model = state().credential.model_ids()[0].clone();
         assert_eq!(
             Some(window),
-            crate::tool_model_profile::capability_profile(&model).and_then(|p| p.context_window)
+            crate::tool_model_profile::capability_profile(&model)
+                .and_then(|p| p.effective_context_window())
         );
     }
 
@@ -1363,6 +1315,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_responses_bridge_station_gets_responses_requests_and_claude_gets_anthropic_replies()
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/v1/responses",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let sent = sent.clone();
+                    async move {
+                        sent.send((headers, body.clone())).unwrap();
+                        let text = body["input"][0]["content"][0]["text"]
+                            .as_str()
+                            .or_else(|| body["input"][0]["content"].as_str())
+                            .unwrap_or_default();
+                        if text == "overflow" {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "error": {"message": "This model's maximum context length is 128000 tokens"}
+                                })),
+                            )
+                                .into_response();
+                        }
+                        if body.get("stream").and_then(Value::as_bool) == Some(true) {
+                            return (
+                                [(header::CONTENT_TYPE, "text/event-stream")],
+                                concat!(
+                                    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s1\",\"model\":\"gpt-6-astra\"}}\n\n",
+                                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"output_index\":0,\"delta\":\"hello responses\"}\n\n",
+                                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n",
+                                ),
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({
+                            "id": "resp_1",
+                            "model": "gpt-6-astra",
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "pong"}]
+                            }],
+                            "usage": {"input_tokens": 5, "output_tokens": 2}
+                        }))
+                        .into_response()
+                    }
+                },
+            ),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut state = state();
+        state.prefix = "/claude-code";
+        state.credential.origin = origin.clone();
+        state.credential.claude_transport = Some("responses_bridge".into());
+        for route in &mut state.credential.models {
+            route.origin = origin.clone();
+            route.claude_transport = Some("responses_bridge".into());
+        }
+        state.client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+
+        let ask = |content: &str, stream: bool| {
+            Request::builder()
+                .method("POST")
+                .uri("/claude-code/v1/messages")
+                .header("x-api-key", &state.local_token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gpt-6-astra",
+                        "max_tokens": 64,
+                        "stream": stream,
+                        "messages": [{"role": "user", "content": content}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap()
+        };
+
+        // Non-streaming Responses JSON → Anthropic Message JSON
+        let response = messages(&state, ask("ping", false)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let reply: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(reply["content"][0]["text"], "pong");
+        let (headers, sent_body) = received.recv().await.unwrap();
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer sk-synthetic-b");
+        assert_eq!(sent_body["model"], "gpt-6-astra");
+        assert_eq!(sent_body["max_output_tokens"], 64);
+
+        // Streaming Responses SSE → Anthropic SSE
+        let response = messages(&state, ask("stream", true)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        let events = String::from_utf8(
+            to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(events.contains("event: message_start"), "{events}");
+        assert!(events.contains("hello responses"), "{events}");
+        assert!(events.contains("event: message_stop"), "{events}");
+        received.recv().await.unwrap();
+
+        // Overflow maps to Anthropic invalid_request_error
+        let response = messages(&state, ask("overflow", false)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let reply: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(reply["error"]["type"], "invalid_request_error");
+        received.recv().await.unwrap();
+
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
     async fn context_regression_one_m_requests_preserve_payload_and_streaming() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1477,6 +1559,7 @@ mod tests {
             origin: origin.clone(),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
         });
         state.client = reqwest::Client::builder()
             .no_proxy()

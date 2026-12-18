@@ -122,33 +122,81 @@ pub(crate) trait Keys {
 
 type VaultData = BTreeMap<String, BTreeMap<String, String>>;
 
-/// 用临时文件原子替换 `vault.json`。Windows 上杀毒软件短暂扫描新写的临时文件时
-/// `fs::rename` 可能偶发 `PermissionDenied`，短暂退避重试可避免误报存储不可用。
-fn replace_vault_file(temp: &Path, target: &Path) -> io::Result<()> {
+const VAULT_RETRY_DELAYS_MS: &[u64] = &[20, 40, 80, 120];
+
+fn is_transient_vault_io(error: &io::Error, allow_already_exists: bool) -> bool {
+    if error.kind() == io::ErrorKind::Interrupted {
+        return true;
+    }
     #[cfg(windows)]
     {
-        let mut last = None;
-        for attempt in 0..4u8 {
-            match fs::rename(temp, target) {
-                Ok(()) => return Ok(()),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::PermissionDenied | io::ErrorKind::AlreadyExists
-                    ) && attempt < 3 =>
-                {
-                    last = Some(error);
-                    std::thread::sleep(std::time::Duration::from_millis(15));
-                }
-                Err(error) => return Err(error),
-            }
+        // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33): Windows
+        // Defender or another AV briefly holds the file during boot scans.
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return true;
         }
-        Err(last.unwrap_or_else(|| io::Error::other("vault_replace_failed")))
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            return true;
+        }
+        if allow_already_exists && error.kind() == io::ErrorKind::AlreadyExists {
+            return true;
+        }
     }
     #[cfg(not(windows))]
     {
-        fs::rename(temp, target)
+        let _ = allow_already_exists;
     }
+    false
+}
+
+fn retry_vault_io_with<T>(
+    delays_ms: &[u64],
+    mut is_retryable: impl FnMut(&io::Error) -> bool,
+    mut sleep: impl FnMut(std::time::Duration),
+    mut op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt < delays_ms.len() && is_retryable(&error) => {
+                sleep(std::time::Duration::from_millis(delays_ms[attempt]));
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// 用临时文件原子替换 `vault.json`。Windows 上杀毒软件短暂扫描新写的临时文件时
+/// `fs::rename` 可能偶发 `PermissionDenied` 或共享冲突，短暂退避重试可避免误报存储不可用。
+fn replace_vault_file(temp: &Path, target: &Path) -> io::Result<()> {
+    retry_vault_io_with(
+        VAULT_RETRY_DELAYS_MS,
+        |error| is_transient_vault_io(error, true),
+        std::thread::sleep,
+        || fs::rename(temp, target),
+    )
+}
+
+/// 开机瞬间杀毒软件可能短暂占用 `vault.json`，读端同样做短退避重试，免得
+/// 启动恢复桥时因偶发共享冲突直接跳过起桥。
+fn read_vault_file(path: &Path) -> io::Result<Vec<u8>> {
+    retry_vault_io_with(
+        VAULT_RETRY_DELAYS_MS,
+        |error| is_transient_vault_io(error, false),
+        std::thread::sleep,
+        || fs::read(path),
+    )
+}
+
+fn open_vault_lock(path: &Path, options: &OpenOptions) -> io::Result<File> {
+    retry_vault_io_with(
+        VAULT_RETRY_DELAYS_MS,
+        |error| is_transient_vault_io(error, false),
+        std::thread::sleep,
+        || options.open(path),
+    )
 }
 
 /// 存放在 `<data_root>/secrets/vault.json` 的本地受保护密钥文件存储。
@@ -228,7 +276,7 @@ impl FileKeys {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(&lock_path).map_err(|_| KeyFault)?;
+        let file = open_vault_lock(&lock_path, &options).map_err(|_| KeyFault)?;
         file.lock().map_err(|_| KeyFault)?;
         Ok(Some(file))
     }
@@ -239,7 +287,7 @@ impl FileKeys {
         if !Self::ensure_safe_file(&path, true)? {
             return Ok(VaultData::new());
         }
-        let bytes = fs::read(&path).map_err(|_| KeyFault)?;
+        let bytes = read_vault_file(&path).map_err(|_| KeyFault)?;
         if bytes.len() as u64 > MAX_VAULT_BYTES {
             return Err(KeyFault);
         }
@@ -1050,5 +1098,56 @@ mod tests {
         assert!(keys.get(NEW, "session").is_err());
         assert!(keys.set(NEW, "session", "secret").is_err());
         assert!(keys.delete(NEW, "session").is_err());
+    }
+
+    #[test]
+    fn vault_io_retry_recovers_from_transient_errors_and_stops_on_permanent_ones() {
+        let mut attempts = 0usize;
+        let mut slept = Vec::new();
+        let value = retry_vault_io_with(
+            &[10, 20, 40],
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            |delay| slept.push(delay.as_millis()),
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(io::Error::new(io::ErrorKind::PermissionDenied, "av scan"))
+                } else {
+                    Ok(42usize)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(value, 42);
+        assert_eq!(attempts, 3);
+        assert_eq!(slept, vec![10, 20]);
+
+        let mut permanent_attempts = 0usize;
+        let err = retry_vault_io_with(
+            &[10, 20],
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            |_| panic!("non-retryable error must not sleep"),
+            || {
+                permanent_attempts += 1;
+                Err::<(), _>(io::Error::new(io::ErrorKind::NotFound, "missing"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(permanent_attempts, 1);
+
+        let mut exhausted_attempts = 0usize;
+        let err = retry_vault_io_with(
+            &[5, 10],
+            |error| error.kind() == io::ErrorKind::PermissionDenied,
+            |_| {},
+            || {
+                exhausted_attempts += 1;
+                Err::<(), _>(io::Error::new(io::ErrorKind::PermissionDenied, "locked"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(exhausted_attempts, 3);
     }
 }

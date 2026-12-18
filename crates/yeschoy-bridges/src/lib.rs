@@ -12,6 +12,7 @@ compile_error!("yeschoy-bridges 的 test-support 只给测试用，发布构建�
 use yeschoy_catalog::{provider_presets, tool_model_profile};
 use yeschoy_credentials::tool_credentials;
 use yeschoy_net as net_route;
+use yeschoy_platform::protocol_cache;
 
 pub mod claude_bridge;
 pub mod cline_bridge;

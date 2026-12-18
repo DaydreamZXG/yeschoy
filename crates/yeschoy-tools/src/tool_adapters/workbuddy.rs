@@ -18,12 +18,20 @@ use crate::{
 const VENDOR: &str = "野菜API";
 /// Shown in WorkBuddy's model picker ahead of the model id it appends itself.
 const VENDOR_MARK: &str = "YesChoy";
+/// 国内版用 `~/.workbuddy`，海外版（WorkBuddy AI）用 `~/.workbuddy-ai`。
+const CONFIG_DIRS: [&str; 2] = [".workbuddy", ".workbuddy-ai"];
+
+struct ExpectedModel {
+    id: String,
+    key: String,
+    url: String,
+    transport: crate::tool_credentials::WorkBuddyTransport,
+}
 
 pub struct Prepared {
     transaction: FileTransaction,
-    path: PathBuf,
-    endpoint: String,
-    expected: Vec<(String, String)>,
+    paths: Vec<PathBuf>,
+    expected: Vec<ExpectedModel>,
 }
 
 fn config_error(error: ConfigFailure) -> AdapterFailure {
@@ -41,11 +49,14 @@ fn config_error(error: ConfigFailure) -> AdapterFailure {
     }
 }
 
-fn endpoint(origin: &str) -> String {
-    format!(
-        "{}/chat/completions",
-        crate::provider_presets::openai_base(origin)
-    )
+fn endpoint_for(origin: &str, transport: crate::tool_credentials::WorkBuddyTransport) -> String {
+    let base = crate::provider_presets::openai_base(origin);
+    match transport {
+        crate::tool_credentials::WorkBuddyTransport::ChatCompletions => {
+            format!("{base}/chat/completions")
+        }
+        crate::tool_credentials::WorkBuddyTransport::Responses => format!("{base}/responses"),
+    }
 }
 
 fn parse(existing: Option<&[u8]>) -> Result<Value, ()> {
@@ -55,7 +66,13 @@ fn parse(existing: Option<&[u8]>) -> Result<Value, ()> {
     }
 }
 
-fn configured_model(id: &str, key: &str, endpoint: &str, previous: Option<&Value>) -> Value {
+fn configured_model(
+    id: &str,
+    key: &str,
+    url: &str,
+    transport: crate::tool_credentials::WorkBuddyTransport,
+    previous: Option<&Value>,
+) -> Value {
     let mut model = previous
         .and_then(Value::as_object)
         .cloned()
@@ -68,10 +85,20 @@ fn configured_model(id: &str, key: &str, endpoint: &str, previous: Option<&Value
     // room wasted on repeating it.
     model.insert("name".into(), VENDOR_MARK.into());
     model.insert("vendor".into(), VENDOR.into());
-    model.insert("url".into(), endpoint.into());
+    model.insert("url".into(), url.into());
     model.insert("apiKey".into(), key.into());
-    // Full /v1/chat/completions URL. WorkBuddy otherwise appends that path again.
+    // Full /v1/chat/completions or /v1/responses URL. WorkBuddy otherwise appends a path again.
     model.insert("useCustomProtocol".into(), true.into());
+    match transport {
+        crate::tool_credentials::WorkBuddyTransport::Responses => {
+            model.insert("api".into(), "openai-responses".into());
+        }
+        crate::tool_credentials::WorkBuddyTransport::ChatCompletions => {
+            if model.get("api").and_then(Value::as_str) == Some("openai-responses") {
+                model.remove("api");
+            }
+        }
+    }
 
     apply_profile(&mut model, id);
     Value::Object(model)
@@ -104,7 +131,7 @@ fn apply_profile(model: &mut Map<String, Value>, id: &str) {
             "supportsReasoning".into(),
             (!profile.reasoning_levels.is_empty()).into(),
         );
-        if let Some(value) = profile.context_window {
+        if let Some(value) = profile.effective_context_window() {
             model.insert("maxInputTokens".into(), value.into());
         }
         if let Some(value) = profile.max_output_tokens {
@@ -143,9 +170,8 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn update_models(
     models: &mut Vec<Value>,
-    endpoint: &str,
     credential: &ToolCredential,
-) -> Result<Vec<(String, String)>, ()> {
+) -> Result<Vec<ExpectedModel>, ()> {
     let ids = credential.model_ids();
     let selected = ids.iter().collect::<std::collections::HashSet<_>>();
     let mut previous = std::collections::HashMap::<String, Value>::new();
@@ -161,44 +187,53 @@ fn update_models(
     let mut expected = Vec::with_capacity(ids.len());
     for id in ids {
         let route = credential.resolve_model(&id).map_err(|_| ())?;
+        let transport = crate::tool_credentials::WorkBuddyTransport::from_credential_value(
+            route.workbuddy_transport.as_deref(),
+        );
+        let url = endpoint_for(&route.origin, transport);
         retained.push(configured_model(
             &id,
             route.upstream_key(),
-            endpoint,
+            &url,
+            transport,
             previous.get(&id),
         ));
-        expected.push((id, route.upstream_key().to_owned()));
+        expected.push(ExpectedModel {
+            id,
+            key: route.upstream_key().to_owned(),
+            url,
+            transport,
+        });
     }
     *models = retained;
     Ok(expected)
 }
 
-/// Rendered catalog bytes, plus the (model id, display name) pairs written
+/// Rendered catalog bytes, plus the expected per-model wire metadata written
 /// into it so the caller can read them back without re-parsing.
-type RenderedCatalog = (Vec<u8>, Vec<(String, String)>);
+type RenderedCatalog = (Vec<u8>, Vec<ExpectedModel>);
 
-fn render(
-    existing: Option<&[u8]>,
-    endpoint: &str,
-    credential: &ToolCredential,
-) -> Result<RenderedCatalog, ()> {
+fn render(existing: Option<&[u8]>, credential: &ToolCredential) -> Result<RenderedCatalog, ()> {
     let mut root = parse(existing)?;
     let expected = match &mut root {
-        Value::Array(models) => update_models(models, endpoint, credential)?,
+        Value::Array(models) => update_models(models, credential)?,
         Value::Object(object) => {
             let models = object
                 .entry("models")
                 .or_insert_with(|| Value::Array(Vec::new()))
                 .as_array_mut()
                 .ok_or(())?;
-            let expected = update_models(models, endpoint, credential)?;
+            let expected = update_models(models, credential)?;
             if let Some(available) = object
                 .get_mut("availableModels")
                 .and_then(Value::as_array_mut)
             {
-                for (id, _) in &expected {
-                    if !available.iter().any(|value| value.as_str() == Some(id)) {
-                        available.push(id.clone().into());
+                for item in &expected {
+                    if !available
+                        .iter()
+                        .any(|value| value.as_str() == Some(&item.id))
+                    {
+                        available.push(item.id.clone().into());
                     }
                 }
             }
@@ -219,25 +254,54 @@ fn model_array(root: &Value) -> Option<&Vec<Value>> {
     }
 }
 
+/// 按本机已经存在的配置目录决定写哪几份 `models.json`；两份都还没建过（刚装好还没打开）
+/// 时两边都写，确保不论用户装的是国内版 WorkBuddy 还是海外版 WorkBuddy AI，首次打开都能直接读到。
+fn catalog_paths(home: &Path) -> Vec<PathBuf> {
+    let existing = CONFIG_DIRS
+        .into_iter()
+        .map(|dir| home.join(dir))
+        .filter(|dir| dir.is_dir())
+        .map(|dir| dir.join("models.json"))
+        .collect::<Vec<_>>();
+    if existing.is_empty() {
+        CONFIG_DIRS
+            .into_iter()
+            .map(|dir| home.join(dir).join("models.json"))
+            .collect()
+    } else {
+        existing
+    }
+}
+
 pub(crate) fn prepare_catalog(
     home: &Path,
     credential: &ToolCredential,
 ) -> Result<Prepared, AdapterFailure> {
-    let path = home.join(".workbuddy").join("models.json");
-    let before = common::snapshot(&path)
-        .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_read_failed"))?;
-    let endpoint = endpoint(&credential.origin);
-    if endpoint.starts_with("http://127.") || endpoint.starts_with("http://localhost") {
+    let base = crate::provider_presets::openai_base(&credential.origin);
+    if base.starts_with("http://127.") || base.starts_with("http://localhost") {
         return Err(AdapterFailure::ConfigurationFailed("invalid_request"));
     }
-    let (after, expected) = render(before.as_deref(), &endpoint, credential)
-        .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_parse_failed"))?;
-    let transaction =
-        FileTransaction::stage_with_snapshot(path.clone(), before, after).map_err(config_error)?;
+    let paths = catalog_paths(home);
+    let mut transaction = FileTransaction::default();
+    let mut expected = Vec::new();
+    for path in &paths {
+        let before = common::snapshot(path)
+            .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_read_failed"))?;
+        let (after, rendered_expected) = render(before.as_deref(), credential)
+            .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_parse_failed"))?;
+        if rendered_expected.iter().any(|item| {
+            item.url.starts_with("http://127.") || item.url.starts_with("http://localhost")
+        }) {
+            return Err(AdapterFailure::ConfigurationFailed("invalid_request"));
+        }
+        transaction
+            .push_with_snapshot(path.clone(), before, after)
+            .map_err(config_error)?;
+        expected = rendered_expected;
+    }
     Ok(Prepared {
         transaction,
-        path,
-        endpoint,
+        paths,
         expected,
     })
 }
@@ -260,13 +324,22 @@ impl Prepared {
         // fails closed; this one *is* the activation — refusing to write it
         // would just mean WorkBuddy cannot be connected at all. The user is told
         // in `readyWorkBuddy` that this app keeps its key on disk.
-        let _ = common::narrow_third_party_file(&self.path);
+        for path in &self.paths {
+            let _ = common::narrow_third_party_file(path);
+        }
         self.transaction.commit().map_err(config_error)?;
         self.validate_existing()
     }
 
     pub(crate) fn validate_existing(&self) -> Result<(), AdapterFailure> {
-        let bytes = common::snapshot(&self.path)
+        for path in &self.paths {
+            self.validate_path(path)?;
+        }
+        Ok(())
+    }
+
+    fn validate_path(&self, path: &Path) -> Result<(), AdapterFailure> {
+        let bytes = common::snapshot(path)
             .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_readback_failed"))?
             .ok_or(AdapterFailure::ConfigurationFailed(
                 "configuration_readback_failed",
@@ -276,19 +349,30 @@ impl Prepared {
         let models = model_array(&root).ok_or(AdapterFailure::ConfigurationFailed(
             "configuration_readback_failed",
         ))?;
-        let valid = self.expected.iter().all(|(id, key)| {
+        let valid = self.expected.iter().all(|expected| {
             let matching = models
                 .iter()
-                .filter(|model| model.get("id").and_then(Value::as_str) == Some(id))
+                .filter(|model| model.get("id").and_then(Value::as_str) == Some(&expected.id))
                 .collect::<Vec<_>>();
-            matching.len() == 1
-                && matching[0].get("vendor").and_then(Value::as_str) == Some(VENDOR)
-                && matching[0].get("url").and_then(Value::as_str) == Some(self.endpoint.as_str())
-                && matching[0].get("apiKey").and_then(Value::as_str) == Some(key)
+            if matching.len() != 1 {
+                return false;
+            }
+            let api_matches = match expected.transport {
+                crate::tool_credentials::WorkBuddyTransport::Responses => {
+                    matching[0].get("api").and_then(Value::as_str) == Some("openai-responses")
+                }
+                crate::tool_credentials::WorkBuddyTransport::ChatCompletions => {
+                    matching[0].get("api").and_then(Value::as_str) != Some("openai-responses")
+                }
+            };
+            matching[0].get("vendor").and_then(Value::as_str) == Some(VENDOR)
+                && matching[0].get("url").and_then(Value::as_str) == Some(expected.url.as_str())
+                && matching[0].get("apiKey").and_then(Value::as_str) == Some(expected.key.as_str())
                 && matching[0]
                     .get("useCustomProtocol")
                     .and_then(Value::as_bool)
                     == Some(true)
+                && api_matches
         });
         valid
             .then_some(())
@@ -302,14 +386,15 @@ impl Prepared {
     }
 }
 
-/// `~/.workbuddy/models.json`。第一次接入时我们新建它，顶层是数组；之后 WorkBuddy 自己
-/// 保存的是对象。
+/// `~/.workbuddy/models.json` 或 `~/.workbuddy-ai/models.json`。第一次接入时我们新建它，
+/// 顶层是数组；之后 WorkBuddy 自己保存的是对象。
 pub(crate) fn is_catalog(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == "models.json")
         && path
             .parent()
             .and_then(Path::file_name)
-            .is_some_and(|name| name == ".workbuddy")
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| CONFIG_DIRS.contains(&name))
 }
 
 fn json_string_set(value: Option<&Value>) -> BTreeSet<String> {
@@ -366,7 +451,8 @@ impl super::recovery::ToolRecovery for Recovery {
     }
 
     fn legacy_clean(&self, legacy: &Legacy, value: &mut Value) -> Result<LegacyOutcome, ()> {
-        let expected_url = format!("{}/chat/completions", legacy.origin_v1);
+        let expected_chat_url = format!("{}/chat/completions", legacy.origin_v1);
+        let expected_responses_url = format!("{}/responses", legacy.origin_v1);
         let owned = |model: &Value| {
             let Some(id) = model.get("id").and_then(Value::as_str) else {
                 return false;
@@ -374,8 +460,10 @@ impl super::recovery::ToolRecovery for Recovery {
             let Ok(route) = legacy.credential.resolve_model(id) else {
                 return false;
             };
+            let url = model.get("url").and_then(Value::as_str);
             model.get("vendor").and_then(Value::as_str) == Some(VENDOR)
-                && model.get("url").and_then(Value::as_str) == Some(expected_url.as_str())
+                && (url == Some(expected_chat_url.as_str())
+                    || url == Some(expected_responses_url.as_str()))
                 && model.get("apiKey").and_then(Value::as_str) == Some(route.upstream_key())
         };
         match value {
@@ -409,32 +497,62 @@ pub(crate) const DESKTOP: crate::desktop_app_discovery_core::DesktopSpec =
         primary_v1: false,
         requires_reload: false,
         loopback_no_proxy: false,
-        macos_app_names: &["WorkBuddy.app"],
+        macos_app_names: &["WorkBuddy.app", "WorkBuddy AI.app"],
+        macos_extra_bundle_ids: &["com.workbuddy.workbuddy-ai", "com.workbuddy.workbuddy"],
         windows: crate::desktop_app_discovery_core::WindowsDesktopSpec {
-            executables: &["workbuddy.exe"],
-            picker_filter: "WorkBuddy.exe",
-            app_paths_names: &["WorkBuddy.exe"],
+            executables: &["workbuddy.exe", "workbuddyai.exe", "workbuddy ai.exe"],
+            picker_filter: "WorkBuddy.exe;WorkBuddyAI.exe;WorkBuddy AI.exe",
+            app_paths_names: &["WorkBuddy.exe", "WorkBuddyAI.exe", "WorkBuddy AI.exe"],
             relative_executables: &[
                 "WorkBuddy.exe",
                 "app\\WorkBuddy.exe",
                 "WorkBuddy\\WorkBuddy.exe",
+                "WorkBuddyAI.exe",
+                "app\\WorkBuddyAI.exe",
+                "WorkBuddyAI\\WorkBuddyAI.exe",
+                "WorkBuddy AI\\WorkBuddyAI.exe",
+                "WorkBuddy AI.exe",
+                "WorkBuddy AI\\WorkBuddy AI.exe",
             ],
             local_app_data_paths: &[
                 "Programs\\WorkBuddy\\WorkBuddy.exe",
                 "WorkBuddy\\WorkBuddy.exe",
+                "Programs\\WorkBuddy AI\\WorkBuddyAI.exe",
+                "Programs\\WorkBuddyAI\\WorkBuddyAI.exe",
+                "Programs\\workbuddy-ai\\WorkBuddyAI.exe",
+                "WorkBuddy AI\\WorkBuddyAI.exe",
+                "WorkBuddyAI\\WorkBuddyAI.exe",
+                "Programs\\WorkBuddy AI\\WorkBuddy AI.exe",
             ],
-            program_files_paths: &["WorkBuddy\\WorkBuddy.exe"],
-            protocol_schemes: &[],
-            package_names: &["workbuddy", "tencent.workbuddy", "tencentworkbuddy"],
+            program_files_paths: &[
+                "WorkBuddy\\WorkBuddy.exe",
+                "WorkBuddy AI\\WorkBuddyAI.exe",
+                "WorkBuddyAI\\WorkBuddyAI.exe",
+                "WorkBuddy AI\\WorkBuddy AI.exe",
+            ],
+            protocol_schemes: &["workbuddy", "workbuddy-ai"],
+            package_names: &[
+                "workbuddy",
+                "tencent.workbuddy",
+                "tencentworkbuddy",
+                "workbuddyai",
+                "workbuddy.workbuddyai",
+                "tencent.workbuddyai",
+                "tencentworkbuddyai",
+            ],
             matches_file_identity: |product, company, raw_company| {
-                matches!(product, "workbuddy" | "tencentworkbuddy")
-                    && (company.contains("tencent") || raw_company.contains("腾讯"))
+                matches!(
+                    product,
+                    "workbuddy" | "tencentworkbuddy" | "workbuddyai" | "tencentworkbuddyai"
+                ) && (company.contains("tencent") || raw_company.contains("腾讯"))
             },
             matches_registered_name: |name, compact_publisher, raw_publisher| {
-                (name == "workbuddy" || name == "tencentworkbuddy")
-                    && (compact_publisher.is_empty()
-                        || compact_publisher.contains("tencent")
-                        || raw_publisher.contains("腾讯"))
+                matches!(
+                    name,
+                    "workbuddy" | "tencentworkbuddy" | "workbuddyai" | "tencentworkbuddyai"
+                ) && (compact_publisher.is_empty()
+                    || compact_publisher.contains("tencent")
+                    || raw_publisher.contains("腾讯"))
             },
         },
         linux: None,
@@ -488,7 +606,10 @@ impl super::ToolAdapter for Adapter {
     }
 
     fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
-        Ok(vec![home.join(".workbuddy/models.json")])
+        Ok(CONFIG_DIRS
+            .into_iter()
+            .map(|dir| home.join(dir).join("models.json"))
+            .collect())
     }
 
     fn install_guide(&self) -> Option<&'static super::InstallGuide> {
@@ -512,6 +633,7 @@ mod tests {
                 origin: "https://yeschoy.com".into(),
                 claude_transport: None,
                 codex_transport: None,
+                workbuddy_transport: None,
             })
             .collect::<Vec<_>>();
         ToolCredential {
@@ -522,8 +644,63 @@ mod tests {
             local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
             models: routes,
         }
+    }
+
+    #[test]
+    fn responses_transport_writes_openai_responses_api_and_endpoint_per_model() {
+        let home = common::temporary_working_directory("workbuddy-responses").unwrap();
+        let path = home.join(".workbuddy-ai/models.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let routes = vec![
+            ToolModelRoute {
+                model_id: "gpt-5.3-codex".into(),
+                billing_group: "codex-group".into(),
+                api_key: "synthetic-workbuddy-key-codex".into(),
+                origin: "https://yeschoy.com".into(),
+                claude_transport: None,
+                codex_transport: None,
+                workbuddy_transport: Some("responses".into()),
+            },
+            ToolModelRoute {
+                model_id: "deepseek-v4.1-flash".into(),
+                billing_group: "ds-group".into(),
+                api_key: "synthetic-workbuddy-key-ds".into(),
+                origin: "https://yeschoy.com".into(),
+                claude_transport: None,
+                codex_transport: None,
+                workbuddy_transport: Some("chat_completions".into()),
+            },
+        ];
+        let cred = ToolCredential {
+            pasted_key: false,
+            api_key: routes[0].api_key.clone(),
+            origin: "https://yeschoy.com".into(),
+            model_id: routes[0].model_id.clone(),
+            local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
+            claude_transport: None,
+            codex_transport: None,
+            workbuddy_transport: Some("responses".into()),
+            models: routes,
+        };
+        let mut prepared = prepare_catalog(&home, &cred).unwrap();
+        prepared.commit().unwrap();
+        let root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let models = root.as_array().unwrap();
+        let codex = models.iter().find(|m| m["id"] == "gpt-5.3-codex").unwrap();
+        assert_eq!(codex["url"], "https://yeschoy.com/v1/responses");
+        assert_eq!(codex["api"], "openai-responses");
+        assert_eq!(codex["useCustomProtocol"], true);
+        let ds = models
+            .iter()
+            .find(|m| m["id"] == "deepseek-v4.1-flash")
+            .unwrap();
+        assert_eq!(ds["url"], "https://yeschoy.com/v1/chat/completions");
+        assert!(ds.get("api").is_none());
+        assert_eq!(ds["useCustomProtocol"], true);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -584,12 +761,7 @@ mod tests {
             "future": {"keep": true}
         }))
         .unwrap();
-        let (bytes, _) = render(
-            Some(&source),
-            "https://api.yeschoy.com/v1/chat/completions",
-            &credential(),
-        )
-        .unwrap();
+        let (bytes, _) = render(Some(&source), &credential()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["future"]["keep"], true);
         let available = value["availableModels"].as_array().unwrap();
@@ -602,12 +774,7 @@ mod tests {
 
     #[test]
     fn malformed_or_tampered_catalog_fails_closed() {
-        assert!(render(
-            Some(br#"{"models":"wrong"}"#),
-            "https://yeschoy.com/v1/chat/completions",
-            &credential()
-        )
-        .is_err());
+        assert!(render(Some(br#"{"models":"wrong"}"#), &credential()).is_err());
         let home = common::temporary_working_directory("workbuddy-tamper").unwrap();
         let mut prepared = prepare_catalog(&home, &credential()).unwrap();
         prepared.commit().unwrap();
@@ -617,5 +784,81 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         assert!(prepared.validate_existing().is_err());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn oversea_workbuddy_ai_directory_is_configured_without_creating_cn_dir() {
+        let home = common::temporary_working_directory("workbuddy-ai-only").unwrap();
+        let ai_path = home.join(".workbuddy-ai/models.json");
+        std::fs::create_dir_all(ai_path.parent().unwrap()).unwrap();
+        let original = br#"[{"id":"custom-model","vendor":"Custom","apiKey":"keep"}]"#;
+        std::fs::write(&ai_path, original).unwrap();
+
+        let mut prepared = prepare_catalog(&home, &credential()).unwrap();
+        assert_eq!(prepared.changes().len(), 1);
+        assert_eq!(prepared.changes()[0].path, ai_path);
+        prepared.commit().unwrap();
+        assert!(!home.join(".workbuddy").exists());
+        assert!(prepared.validate_existing().is_ok());
+
+        let root: Value = serde_json::from_slice(&std::fs::read(&ai_path).unwrap()).unwrap();
+        let models = root.as_array().unwrap();
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0]["id"], "custom-model");
+
+        prepared.rollback().unwrap();
+        assert_eq!(std::fs::read(&ai_path).unwrap(), original);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn both_cn_and_oversea_directories_are_updated_and_rolled_back_together() {
+        let home = common::temporary_working_directory("workbuddy-both-dirs").unwrap();
+        let cn_path = home.join(".workbuddy/models.json");
+        let ai_path = home.join(".workbuddy-ai/models.json");
+        std::fs::create_dir_all(cn_path.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(ai_path.parent().unwrap()).unwrap();
+        let cn_original = br#"[{"id":"cn-only","vendor":"Custom","apiKey":"keep-cn"}]"#;
+        let ai_original = br#"[{"id":"ai-only","vendor":"Custom","apiKey":"keep-ai"}]"#;
+        std::fs::write(&cn_path, cn_original).unwrap();
+        std::fs::write(&ai_path, ai_original).unwrap();
+
+        let mut prepared = prepare_catalog(&home, &credential()).unwrap();
+        assert_eq!(prepared.changes().len(), 2);
+        prepared.commit().unwrap();
+        assert!(prepared.validate_existing().is_ok());
+
+        for (path, kept) in [(&cn_path, "cn-only"), (&ai_path, "ai-only")] {
+            let root: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let models = root.as_array().unwrap();
+            assert_eq!(models.len(), 3);
+            assert!(models.iter().any(|m| m["id"] == kept));
+            assert!(models.iter().any(|m| m["id"] == "gpt-6-astra"));
+        }
+
+        prepared.rollback().unwrap();
+        assert_eq!(std::fs::read(&cn_path).unwrap(), cn_original);
+        assert_eq!(std::fs::read(&ai_path).unwrap(), ai_original);
+
+        // Tampering with either file fails validation.
+        let mut prepared = prepare_catalog(&home, &credential()).unwrap();
+        prepared.commit().unwrap();
+        let mut tampered: Value =
+            serde_json::from_slice(&std::fs::read(&ai_path).unwrap()).unwrap();
+        tampered[1]["url"] = "https://other.invalid/v1/chat/completions".into();
+        std::fs::write(&ai_path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert!(prepared.validate_existing().is_err());
+
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn is_catalog_matches_both_cn_and_oversea_models_json() {
+        assert!(is_catalog(Path::new("/Users/a/.workbuddy/models.json")));
+        assert!(is_catalog(Path::new("/Users/a/.workbuddy-ai/models.json")));
+        assert!(!is_catalog(Path::new("/Users/a/.codebuddy/models.json")));
+        assert!(!is_catalog(Path::new(
+            "/Users/a/.workbuddy-ai/settings.json"
+        )));
     }
 }

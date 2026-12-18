@@ -430,7 +430,7 @@ async fn finish_interrupted(
     }
     crate::request_diagnostics::clear(&request.tool_id);
     let restarted = match (ctx.tool, previous) {
-        (ToolId::ClaudeCode, Some(previous)) if previous.has_model_set() => {
+        (ToolId::ClaudeCode, Some(previous)) if needs_background("claude_code", &previous) => {
             ctx.runtimes.claude_code.start(previous).await.is_ok()
         }
         (ToolId::ClaudeDesktop, Some(previous)) => {
@@ -455,7 +455,7 @@ struct Authenticated {
     pasted_key: Option<String>,
     /// 请求里的全部型号和各自的格式，铸令牌之前的样子。
     bindings: Vec<ModelBinding>,
-    transports: Vec<Option<ModelTransport>>,
+    transports: Vec<protocol::ResolvedTransport>,
     /// 接入前钥匙串里那份凭据的原样，提交后失败时照它还原。
     credential_before: Option<String>,
     previous_record: Option<ToolCredential>,
@@ -592,38 +592,58 @@ pub(super) async fn mint_tokens(
     Ok(skipped)
 }
 
-/// 接入时探一次真实请求，把每个型号该走哪种格式落进凭据 —— 桥之后按型号读它。
-/// 云厂商说哪种格式已经从表里查好了（`pasted_key::preset_transport`），不探。
+/// 接入时对尚未由云厂商预设表拍板的型号解析传输方式：优先命中本地跨应用协议缓存
+/// （24h TTL），仅对缓存未命中的端点做最小实探，并把最终传输方式落进凭据 ——
+/// 桥与直连配置之后按型号读它。
 async fn probe_transports(
     ctx: &Context<'_>,
     origin: &str,
     bindings: &[ModelBinding],
     leases: &[(String, TokenLease)],
-    transports: &mut [Option<ModelTransport>],
+    transports: &mut [protocol::ResolvedTransport],
 ) -> Step<()> {
     if crate::provider_presets::for_origin(origin).is_some() {
         return Ok(());
     }
+    let unsettled: Vec<usize> = transports
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| (!item.settled && item.transport.is_some()).then_some(index))
+        .collect();
+    if unsettled.is_empty() {
+        return Ok(());
+    }
+    let probe_bindings: Vec<ModelBinding> = unsettled
+        .iter()
+        .map(|&index| bindings[index].clone())
+        .collect();
+    let mut probed_transports: Vec<Option<ModelTransport>> = unsettled
+        .iter()
+        .map(|&index| transports[index].transport)
+        .collect();
     let started = crate::probe_marks::now_ms();
-    match ctx.tool {
+    let network_probed = match ctx.tool {
         // 要用 lease 铸出来的受限 key：`/v1/*` 不收账户令牌，而 lease 到上一步才存在。
         //
         // 不另发进度事件：这一步用的就是刚铸出来的 key，本来就属于
         // `securing_access`（上一条已经发过）。为它复用 `checking_models`
         // 会让界面从「获取访问权限」倒退回「检查模型」，看着像出错了。
         ToolId::CodexDesktop => {
-            ctx.bounded(apply_codex_probes(origin, bindings, leases, transports))
-                .await?
+            ctx.bounded(apply_codex_probes(
+                origin,
+                &probe_bindings,
+                leases,
+                &mut probed_transports,
+            ))
+            .await?
         }
-        // 授权登录的站也要问：站点说某个型号支持 Anthropic 格式，分组背后的
-        // 线路不一定真的收。
         ToolId::ClaudeCode | ToolId::ClaudeDesktop => {
             ctx.bounded(pasted_key::apply_claude_probes(
                 origin,
                 &ctx.request.tool_id,
-                bindings,
+                &probe_bindings,
                 leases,
-                transports,
+                &mut probed_transports,
             ))
             .await?
         }
@@ -631,20 +651,34 @@ async fn probe_transports(
             ctx.bounded(pasted_key::apply_cursorpp_probes(
                 origin,
                 &ctx.request.tool_id,
-                bindings,
+                &probe_bindings,
                 leases,
-                transports,
+                &mut probed_transports,
+            ))
+            .await?
+        }
+        ToolId::Workbuddy => {
+            ctx.bounded(pasted_key::apply_workbuddy_probes(
+                origin,
+                &probe_bindings,
+                leases,
+                &mut probed_transports,
             ))
             .await?
         }
         _ => return Ok(()),
+    };
+    for (index, probed) in unsettled.into_iter().zip(probed_transports) {
+        transports[index] = protocol::ResolvedTransport::settled(probed);
     }
-    crate::probe_marks::record(
-        &ctx.request.tool_id,
-        bindings.iter().map(|b| b.model_id.clone()).collect(),
-        started,
-        crate::probe_marks::now_ms(),
-    );
+    if !network_probed.is_empty() {
+        crate::probe_marks::record(
+            &ctx.request.tool_id,
+            network_probed,
+            started,
+            crate::probe_marks::now_ms(),
+        );
+    }
     Ok(())
 }
 
@@ -720,13 +754,15 @@ async fn stage(
     )
     .await?;
     ctx.mark("tokens_start");
+    let final_transports: Vec<Option<ModelTransport>> =
+        transports.iter().map(|item| item.transport).collect();
     let credential = ToolCredential {
         pasted_key: auth.pasted_key.is_some(),
         ..credential_for_models(
             request,
             &auth.origin,
             &bindings,
-            &transports,
+            &final_transports,
             &footprint.leases,
             auth.previous_record.as_ref(),
         )?
@@ -735,7 +771,7 @@ async fn stage(
     let default_transport = bindings
         .iter()
         .position(|m| m.model_id == request.model_id)
-        .and_then(|i| transports[i]);
+        .and_then(|i| final_transports[i]);
     let store = match store {
         Some(store) => store,
         None => match Store::open(true) {
@@ -1192,13 +1228,13 @@ impl Footprint {
 /// - **默认模型所在的分组没成**：默认模型是用户不选时应用实际会用的那个，价格
 ///   也跟着它。悄悄换成另一个幸存模型，等于替他改了计费对象 —— 那比失败更糟。
 ///   所以这里失败，但**点名是谁**，界面据此给出「移除它」的出路。
-pub(super) fn surviving_bindings(
+pub(super) fn surviving_bindings<T>(
     bindings: Vec<ModelBinding>,
-    transports: Vec<Option<ModelTransport>>,
+    transports: Vec<T>,
     leased_groups: &[String],
     skipped: &[SkippedBinding],
     default_model_id: &str,
-) -> Result<(Vec<ModelBinding>, Vec<Option<ModelTransport>>), SkippedBinding> {
+) -> Result<(Vec<ModelBinding>, Vec<T>), SkippedBinding> {
     if let Some(blocker) = skipped
         .iter()
         .find(|s| s.model_id == default_model_id)
@@ -1250,6 +1286,10 @@ pub(super) fn credential_for_models(
                     Some(ModelTransport::Codex(t)) => Some(t.credential_value().into()),
                     _ => None,
                 },
+                workbuddy_transport: match transport {
+                    Some(ModelTransport::WorkBuddy(t)) => Some(t.credential_value().into()),
+                    _ => None,
+                },
             })
         })
         .collect::<Result<Vec<_>, ActivationFailure>>()?;
@@ -1280,6 +1320,7 @@ pub(super) fn credential_for_models(
         origin: origin.into(),
         claude_transport: default.claude_transport.clone(),
         codex_transport: default.codex_transport.clone(),
+        workbuddy_transport: default.workbuddy_transport.clone(),
         local_gateway_token: Some(local_token),
         models,
     })
@@ -1643,7 +1684,7 @@ mod tests {
             access_token: String::new(),
             pasted_key: Some(key.into()),
             bindings: request.bindings(),
-            transports: vec![None],
+            transports: vec![protocol::ResolvedTransport::settled(None)],
             credential_before: tool_credentials::snapshot(TOOL).unwrap(),
             previous_record: tool_credentials::load(TOOL).ok(),
         }

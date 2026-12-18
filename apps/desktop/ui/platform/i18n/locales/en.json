@@ -468,6 +468,28 @@
       "accept": "I know it. Connect",
       "retry": "That didn't go through — the app didn't answer. Choose again."
     },
+    "forceUpdate": {
+      "title": "Update required",
+      "badge": "Required update",
+      "ask": "v{{version}} is a required update. Please upgrade before continuing.",
+      "checking": "Checking the latest release again…",
+      "downloading": "Downloading v{{version}}. YesChoy will install and restart automatically.",
+      "downloadingPercent": "Downloading v{{version}} ({{percent}}%)",
+      "restarting": "The update is ready. Restarting now…",
+      "failed": "The update didn't finish. Your current version and settings are untouched. Try again or download it from the website.",
+      "unavailable": "Couldn't reach the update server right now. Check your network and retry, or download the latest version from the website.",
+      "versionSpan": "v{{current}} → v{{available}}",
+      "versionOnly": "v{{available}}",
+      "keepNote": "Your connected app settings and keys stay intact during the update, and local bridges resume automatically afterward.",
+      "manualHint": "If automatic download keeps failing, you can also",
+      "install": "Update and restart",
+      "retryInstall": "Retry download",
+      "retryCheck": "Check again",
+      "workingChecking": "Checking…",
+      "workingDownloading": "Downloading…",
+      "workingRestarting": "Restarting…",
+      "quit": "Quit"
+    },
     "join": {
       "moreApps_one": "{{count}} more ▾",
       "moreApps_other": "{{count}} more ▾",

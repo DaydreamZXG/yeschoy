@@ -144,6 +144,7 @@ async fn serve(surface: &Surface, origin: &str) -> Bridge {
         origin: origin.into(),
         claude_transport: None,
         codex_transport: None,
+        workbuddy_transport: None,
     };
     let local_token = format!("ycg-{}", LOCAL_TOKEN_DIGITS.repeat(64));
     let (events, receiver) = broadcast::channel(8);
@@ -156,6 +157,7 @@ async fn serve(surface: &Surface, origin: &str) -> Bridge {
             local_gateway_token: Some(local_token.clone()),
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![route("model-a", "a"), route("model-b", "b")],
         },
         local_token: local_token.clone(),
@@ -472,6 +474,7 @@ fn plain_state(models: Vec<ToolModelRoute>) -> BridgeState {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models,
         },
         local_token: format!("ycg-{}", "b".repeat(64)),
@@ -491,6 +494,7 @@ fn the_key_follows_the_model_and_only_an_old_credential_may_fall_back() {
         origin: "https://relay.example".into(),
         claude_transport: None,
         codex_transport: None,
+        workbuddy_transport: None,
     };
     let state = plain_state(vec![route("model-a", "sk-a"), route("model-b", "sk-b")]);
     assert_eq!(
@@ -542,6 +546,7 @@ fn bridge_credential(api_key: &str) -> ToolCredential {
         local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
         claude_transport: None,
         codex_transport: None,
+        workbuddy_transport: None,
         models: Vec::new(),
     }
 }

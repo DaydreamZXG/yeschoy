@@ -18,7 +18,8 @@ use yeschoy_credentials::tool_credentials;
 use yeschoy_install::{app_installation, app_localization};
 use yeschoy_net as net_route;
 use yeschoy_platform::{
-    events, legacy, logging, login_item, platform, shutdown_coordinator, storage, ui_language,
+    events, legacy, logging, login_item, platform, protocol_cache, shutdown_coordinator, storage,
+    ui_language,
 };
 use yeschoy_recovery::connection_recovery;
 #[cfg(target_os = "windows")]
@@ -155,18 +156,43 @@ pub fn run() {
             }
             station_trust::initialize(storage::state_dir());
             probe_marks::initialize(storage::state_dir());
+            protocol_cache::initialize(storage::state_dir());
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             if let Err(error) = deep_link::wire(app.handle()) {
                 log::warn!("station_connect stage=wire_deep_link_failed error={error}");
             }
             register_runtime_stops(app.handle())?;
+            app_update::spawn_background_checker(app.handle().clone());
             #[cfg(target_os = "windows")]
             register_installer_shutdown_listener(app.handle().clone())?;
+            // 登录项里记的是程序位置，开机自启默认开着，第一次启动时登记一次。它不碰
+            // 工具配置与本地转发，独立并发执行，免得拖慢开机后本地桥监听端口。开发时
+            // 跑的是 target/ 下的程序，不能让它把正式安装的那份登记抢过去。
+            if !cfg!(debug_assertions) {
+                tauri::async_runtime::spawn(async {
+                    let Ok(permit) = shutdown().admit_operation() else {
+                        return;
+                    };
+                    if permit.is_cancelled() {
+                        return;
+                    }
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        login_item::follow_executable();
+                        if let Some(state) = storage::state_dir() {
+                            login_item::enable_by_default(&state);
+                        }
+                    })
+                    .await;
+                });
+            }
+            // 登录 shell 探测只读外部 shell rc，与配置维护并行提早启动，缩短开机后
+            // Codex / Hermes / OpenClaw 监听端口的等待窗口。
+            tauri::async_runtime::spawn(tool_adapters::initialize_shell_environment());
             tauri::async_runtime::spawn(async move {
                 let Ok(permit) = shutdown().admit_operation() else {
                     return;
                 };
-                let Ok(_guard) = permit
+                let Ok(guard) = permit
                     .cancel_safe(tool_activation::ACTIVATION_LOCK.lock())
                     .await
                 else {
@@ -181,18 +207,6 @@ pub fn run() {
                     connection_recovery::follow_client_location,
                 )
                 .await;
-                // 登录项里记的也是程序的位置，一样要跟着改；开机自启默认开着，第一次
-                // 启动时登记一次。开发时跑的是 target/ 下的程序，不能让它把正式安装的
-                // 那份登记抢过去，也不该替开发机登记。
-                if !cfg!(debug_assertions) {
-                    let _ = tauri::async_runtime::spawn_blocking(|| {
-                        login_item::follow_executable();
-                        if let Some(state) = storage::state_dir() {
-                            login_item::enable_by_default(&state);
-                        }
-                    })
-                    .await;
-                }
                 // 型号目录更新过的话，已接好应用里的型号能力（能不能看图、思考档位、
                 // 上下文长度）跟着改，不用用户重新接。
                 let _ = tauri::async_runtime::spawn_blocking(
@@ -203,7 +217,28 @@ pub fn run() {
                 // adapters whose managed settings still point to our loopback
                 // endpoints; adapters that declare `needs_shell_environment()`
                 // wait for the probe while the rest resume concurrently.
-                tool_adapters::resume_runtimes(resume_runtimes).await;
+                tool_adapters::resume_runtimes(resume_runtimes.clone()).await;
+                drop(guard);
+                drop(permit);
+                // 开机瞬间磁盘/CPU 竞争可能导致首次登录 shell 探测超时。不要把空结果
+                // 锁死一整次开机：先释放锁避免阻碍退出或接入，隔几秒补探一次，成功后
+                // 再补起依赖 shell 环境变量的转发。
+                if !tool_adapters::shell_environment_resolved() {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    let Ok(retry_permit) = shutdown().admit_operation() else {
+                        return;
+                    };
+                    let Ok(_retry_guard) = retry_permit
+                        .cancel_safe(tool_activation::ACTIVATION_LOCK.lock())
+                        .await
+                    else {
+                        return;
+                    };
+                    if retry_permit.is_cancelled() {
+                        return;
+                    }
+                    tool_adapters::resume_shell_dependent_after_retry(resume_runtimes).await;
+                }
             });
             // Launched by the installer or Explorer, the first window can land
             // behind the window that started it; ask for the foreground once.
@@ -272,6 +307,28 @@ fn ask_how_to_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 
 fn focus_main_webview<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let _ = native_shell::show_main_window(app);
+    ensure_runtimes_on_window_open(app);
+}
+
+/// 从托盘或程序坞重新打开主窗口时，非阻塞地核查并补起还没在跑的本地转发。
+/// 已在跑的桥是无干扰空操作；若启动恢复、接入或还原正在持有锁则直接跳过。
+fn ensure_runtimes_on_window_open<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(state) = app.try_state::<tool_adapters::AdapterRuntimes>() else {
+        return;
+    };
+    let runtimes = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let Ok(permit) = shutdown().admit_operation() else {
+            return;
+        };
+        let Ok(_guard) = tool_activation::ACTIVATION_LOCK.try_lock() else {
+            return;
+        };
+        if permit.is_cancelled() {
+            return;
+        }
+        tool_adapters::resume_runtimes(runtimes).await;
+    });
 }
 
 fn register_runtime_stops(app: &tauri::AppHandle) -> Result<(), std::io::Error> {

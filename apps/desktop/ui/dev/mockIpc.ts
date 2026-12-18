@@ -880,21 +880,43 @@ const handlers: Record<string, (a: Args) => unknown> = {
   app_ui_language_set: () => null,
   app_ui_theme_set: () => true,
   update_manage: (a) => {
-    // `?s=update_ready` 报有新版本；其余场景查完就是「已经是最新」。
-    const asked =
-      (a as { request?: { action?: string } }).request?.action === "check";
-    const ready = asked && scenario === "update_ready";
+    // `?s=update_ready` 报普通新版本，`?s=force_update` 报必升强制更新；其余场景查完就是「已经是最新」。
+    const req = (a as { request?: { action?: string } }).request;
+    const asked = req?.action === "check";
+    const installing = req?.action === "install";
+    const forced = scenario === "force_update";
+    const ready = asked && (scenario === "update_ready" || forced);
+    if (installing && forced) {
+      return {
+        schemaVersion: 1,
+        requestId: rid(a) || "idle",
+        phase: "downloading",
+        currentVersion: "0.5.13",
+        availableVersion: "0.6.0",
+        notes:
+          "重要协议升级与本地缓存优化，旧版本已不再受支持，请更新后继续使用。",
+        downloadedBytes: 42,
+        totalBytes: 100,
+        reasonCode: "downloading",
+        mandatory: true,
+        minVersion: "0.6.0",
+      };
+    }
     const phase = ready ? "available" : asked ? "current" : "idle";
     return {
       schemaVersion: 1,
       requestId: rid(a) || "idle",
       phase,
-      currentVersion: "0.4.22",
-      availableVersion: ready ? "0.5.0" : "",
-      notes: "",
+      currentVersion: forced ? "0.5.13" : "0.4.22",
+      availableVersion: ready ? (forced ? "0.6.0" : "0.5.0") : "",
+      notes: forced
+        ? "重要协议升级与本地缓存优化，旧版本已不再受支持，请更新后继续使用。"
+        : "",
       downloadedBytes: 0,
       totalBytes: 0,
-      reasonCode: phase,
+      reasonCode: ready ? "update_available" : phase,
+      mandatory: ready && forced,
+      minVersion: ready && forced ? "0.6.0" : "",
     };
   },
 };

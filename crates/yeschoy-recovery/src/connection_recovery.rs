@@ -904,6 +904,7 @@ mod tests {
             local_gateway_token: None,
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![],
         }
     }
@@ -1451,6 +1452,56 @@ mod tests {
         assert!(!preserved);
     }
 
+    #[test]
+    fn workbuddy_ai_oversea_catalog_restores_cleanly() {
+        let f = Fixture::new();
+        std::fs::create_dir_all(f.path(".workbuddy-ai")).unwrap();
+        let before = serde_json::to_vec(&json!({
+            "models": [{"id": "user-model", "vendor": "Custom", "apiKey": "keep"}],
+            "availableModels": ["user-model"]
+        }))
+        .unwrap();
+        let after = serde_json::to_vec(&json!({
+            "models": [
+                {"id": "user-model", "vendor": "Custom", "apiKey": "keep"},
+                {
+                    "id": "gpt-6-astra",
+                    "name": "YesChoy",
+                    "vendor": "野菜API",
+                    "url": "https://yeschoy.com/v1/chat/completions",
+                    "apiKey": "synthetic-workbuddy-key",
+                    "useCustomProtocol": true
+                }
+            ],
+            "availableModels": ["user-model", "gpt-6-astra"]
+        }))
+        .unwrap();
+        let file = f.change(".workbuddy-ai/models.json", Some(&before), &after);
+        let now = json!({
+            "models": [
+                {"id": "user-model", "vendor": "Custom", "apiKey": "keep"},
+                {
+                    "id": "gpt-6-astra",
+                    "name": "YesChoy",
+                    "vendor": "野菜API",
+                    "url": "https://yeschoy.com/v1/chat/completions",
+                    "apiKey": "synthetic-workbuddy-key",
+                    "useCustomProtocol": true,
+                    "temperature": 0.2
+                }
+            ],
+            "availableModels": ["user-model", "gpt-6-astra", "added-by-user"]
+        });
+        let (restored, preserved) = merged("workbuddy", &file, now);
+        assert!(preserved);
+        assert_eq!(restored["models"].as_array().unwrap().len(), 1);
+        assert_eq!(restored["models"][0]["id"], "user-model");
+        assert_eq!(
+            restored["availableModels"],
+            json!(["user-model", "added-by-user"])
+        );
+    }
+
     /// Cline 每跑一次就把它在用的那一项的 `updatedAt` 改掉。改回原样时这不算
     /// 用户的改动：原来没有文件就删掉文件，原来有就一字不差地还回去。
     #[test]
@@ -1991,6 +2042,7 @@ mod tests {
             local_gateway_token: None,
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
             models: vec![],
         };
         let bytes = serde_json::to_vec(&json!({
@@ -3029,7 +3081,8 @@ mod tests {
         let model = &value["provider"]["yeschoy"]["models"]["gpt-6.2-sol"];
         assert_eq!(model["attachment"], true);
         assert_eq!(model["modalities"]["input"], json!(["text", "image"]));
-        assert_eq!(model["limit"]["context"], 1_050_000);
+        // GPT 系统一按 1M 写，不看目录原值 1_050_000。
+        assert_eq!(model["limit"]["context"], 1_000_000);
         common::atomic_write(&file.path, &done).unwrap();
         assert!(!configuration_matches(
             &f.0.load("opencode").unwrap().unwrap()
@@ -3050,7 +3103,8 @@ mod tests {
         let value: Value = serde_json::from_slice(&refreshed("pi", pi_models).unwrap()).unwrap();
         let sol = &value["providers"]["yeschoy"]["models"][0];
         assert_eq!(sol["input"], json!(["text", "image"]));
-        assert_eq!(sol["contextWindow"], 1_050_000);
+        // GPT 系统一按 1M 写，不看目录原值 1_050_000。
+        assert_eq!(sol["contextWindow"], 1_000_000);
         assert_eq!(sol["maxTokens"], 4096);
         assert!(
             value["providers"]["yeschoy"]["models"][1]["thinkingLevelMap"]
@@ -3067,12 +3121,12 @@ mod tests {
         let value: Value = serde_json::from_slice(&refreshed("cursorpp", cpp).unwrap()).unwrap();
         assert_eq!(
             value["providers"][0]["models"][0]["contextTokenLimit"],
-            1_050_000
+            1_000_000
         );
 
         let cc = br#"{"model":"gpt-6.2-sol","availableModels":["gpt-6.2-sol"],"modelPicker":{"replaceBuiltInOptions":true,"options":[{"model":"gpt-6.2-sol","label":"gpt-6.2-sol","description":"gpt-6.2-sol"}]}}"#;
         let value: Value = serde_json::from_slice(&refreshed("claude_code", cc).unwrap()).unwrap();
-        assert_eq!(value["contextWindowByModel"]["gpt-6.2-sol"], 1_050_000);
+        assert_eq!(value["contextWindowByModel"]["gpt-6.2-sol"], 1_000_000);
         assert_eq!(value["autoCompactWindow"], 1_000_000);
 
         let oc = format!(
@@ -3154,6 +3208,7 @@ mod tests {
             api_key: "synthetic-test-key-only".into(),
             claude_transport: None,
             codex_transport: None,
+            workbuddy_transport: None,
         };
         ToolCredential {
             models: vec![route("test-model"), route("other-model")],
@@ -3266,6 +3321,84 @@ mod tests {
             covered.len() >= 12,
             "跳过的应用太多：{covered:?}（只有 Claude Desktop 在非 macOS、或设了 *_HOME 变量才许跳）"
         );
+    }
+
+    /// GPT 默认型号会让 Codex 接入多写 `model_context_window` 和
+    /// `model_auto_compact_token_limit`。通用的往返测试用的不是 GPT 型号，碰不到这两项，
+    /// 这里单独钉住：原来没有的还原后没了；原来有的回到原值；接入后用户自己改过的留下。
+    #[cfg(unix)]
+    #[test]
+    fn codex_restores_the_gpt_context_settings_it_wrote() {
+        use crate::tool_adapters::prepare_catalog;
+        use crate::tool_registry::ToolId;
+
+        let tool = ToolId::CodexDesktop;
+        if recovery_env_overrides(tool)
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            return;
+        }
+        let mut credential = catalog_credential();
+        credential.model_id = "gpt-6.2-sol".into();
+        credential.models[0].model_id = "gpt-6.2-sol".into();
+        let read = |path: &std::path::Path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|text| text.parse::<toml_edit::DocumentMut>().unwrap())
+        };
+        let window = |doc: &Option<toml_edit::DocumentMut>, key: &str| {
+            doc.as_ref()
+                .and_then(|doc| doc.get(key))
+                .and_then(toml_edit::Item::as_integer)
+        };
+
+        for (original, user_edit, expected) in [
+            (None, None, (None, None)),
+            (
+                Some("model_context_window = 200000\nmodel_auto_compact_token_limit = 150000\n"),
+                None,
+                (Some(200_000), Some(150_000)),
+            ),
+            (None, Some(700_000), (None, Some(700_000))),
+        ] {
+            let f = Fixture::new();
+            let home = f.path("home");
+            let config = home.join(".codex").join("config.toml");
+            if let Some(original) = original {
+                std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+                std::fs::write(&config, original).unwrap();
+            }
+            let mut prepared =
+                prepare_catalog(&home, tool, &credential, recovery_transport(tool), None).unwrap();
+            let changes = prepared.changes().to_vec();
+            let mut record = f.0.begin(receipt("codex_desktop"), &changes, None).unwrap();
+            prepared.commit().unwrap();
+            f.0.finish(&mut record).unwrap();
+
+            let written = read(&config);
+            assert_eq!(window(&written, "model_context_window"), Some(1_000_000));
+            assert_eq!(
+                window(&written, "model_auto_compact_token_limit"),
+                Some(900_000)
+            );
+            if let Some(limit) = user_edit {
+                let mut edited = written.unwrap();
+                edited["model_auto_compact_token_limit"] = toml_edit::value(limit);
+                common::atomic_write(&config, edited.to_string().as_bytes()).unwrap();
+            }
+
+            restore_files(&record).unwrap();
+            let restored = read(&config);
+            assert_eq!(
+                (
+                    window(&restored, "model_context_window"),
+                    window(&restored, "model_auto_compact_token_limit"),
+                ),
+                expected,
+                "original={original:?} user_edit={user_edit:?}"
+            );
+        }
     }
 
     /// ZCode 会自己整理文件：给我们的供应商补默认值、往 `providerOrder` 里加别的。

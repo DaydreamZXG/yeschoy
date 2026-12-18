@@ -245,6 +245,7 @@ mod tests {
             local_gateway_token: Some(format!("ycg-{}", "a".repeat(64))),
             codex_transport: None,
             claude_transport: None,
+            workbuddy_transport: None,
             models: vec![],
         };
         let mut prepared = claude_desktop::prepare(

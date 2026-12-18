@@ -13,11 +13,18 @@
 //! 把自己的 `dispatch` 挂上去。用函数指针而不是泛型，是为了让这个类型
 //! 保持可以直接存进 adapter 结构体里，不必带类型参数传染上去。
 
+pub(crate) mod context_overflow;
 pub(crate) mod pipeline;
 pub mod upstream;
 
 use crate::net_route::StationRoute;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use axum::Router;
 use tokio::{
@@ -89,6 +96,7 @@ pub struct LocalBridgeRuntime {
     prefix: &'static str,
     router: RouterFactory,
     runtime: Arc<Mutex<Option<Running>>>,
+    retrying: Arc<AtomicBool>,
 }
 
 impl LocalBridgeRuntime {
@@ -98,6 +106,7 @@ impl LocalBridgeRuntime {
             prefix,
             router,
             runtime: Arc::new(Mutex::new(None)),
+            retrying: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -211,14 +220,41 @@ const PORT_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 /// 那个端口（0.5.1 及以前的监听套接字会被子进程继承，客户端退了它也不放）。
 /// 用户关掉那个窗口端口就空出来了，不该还要再重开一次客户端。所以在后台隔几秒
 /// 再试，直到起来，或者 `wanted` 说这份接入已经不指向桥了。
+struct RetryGuard(Arc<AtomicBool>);
+
+impl Drop for RetryGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub fn retry_while_port_busy<W>(bridge: LocalBridgeRuntime, label: &'static str, wanted: W)
 where
     W: Fn() -> Option<ToolCredential> + Send + 'static,
 {
+    retry_while_port_busy_every(bridge, label, PORT_RETRY_INTERVAL, wanted);
+}
+
+fn retry_while_port_busy_every<W>(
+    bridge: LocalBridgeRuntime,
+    label: &'static str,
+    interval: Duration,
+    wanted: W,
+) -> bool
+where
+    W: Fn() -> Option<ToolCredential> + Send + 'static,
+{
+    // 多次恢复检查（如开机后又点开窗口）可能先后遇到端口占用；同一座桥只留
+    // 一条后台重试循环，避免重复起协程。
+    if bridge.retrying.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let guard = RetryGuard(bridge.retrying.clone());
     log::warn!("{label} stage=resume_start_failed reason=local_port_busy retry=background");
     tokio::spawn(async move {
+        let _guard = guard;
         loop {
-            tokio::time::sleep(PORT_RETRY_INTERVAL).await;
+            tokio::time::sleep(interval).await;
             let Some(credential) = wanted() else {
                 log::info!("{label} stage=resume_retry outcome=no_longer_configured");
                 return;
@@ -236,6 +272,7 @@ where
             }
         }
     });
+    true
 }
 
 /// 端口被占着时单独报出来：多半是上次开的终端窗口还留着，界面要能说清楚。
@@ -285,12 +322,70 @@ pub fn secure_equal(left: &str, right: &str) -> bool {
 
 #[cfg(test)]
 mod secure_equal_tests {
-    use super::secure_equal;
+    use super::{retry_while_port_busy_every, secure_equal, LocalBridgeRuntime, SharedState};
+    use axum::Router;
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        time::Duration,
+    };
+
+    fn empty_router(_: SharedState) -> Router {
+        Router::new()
+    }
 
     #[test]
     fn secure_comparison_requires_exact_value() {
         assert!(secure_equal("sk-example", "sk-example"));
         assert!(!secure_equal("sk-example", "sk-other"));
         assert!(!secure_equal("", "sk-example"));
+    }
+
+    #[tokio::test]
+    async fn port_busy_retry_deduplicates_and_releases_flag_on_exit() {
+        let bridge = LocalBridgeRuntime::new("127.0.0.1:0", "/test", empty_router);
+        let keep_waiting = Arc::new(AtomicBool::new(true));
+        let flag = keep_waiting.clone();
+        assert!(retry_while_port_busy_every(
+            bridge.clone(),
+            "test_bridge",
+            Duration::from_millis(20),
+            move || {
+                // Keep returning None once flag flips so the loop exits cleanly.
+                if flag.load(Ordering::Acquire) {
+                    Some(crate::tool_credentials::ToolCredential {
+                        origin: "https://example.com".into(),
+                        model_id: "m".into(),
+                        api_key: "sk-test".into(),
+                        local_gateway_token: None,
+                        claude_transport: None,
+                        codex_transport: None,
+                        workbuddy_transport: None,
+                        pasted_key: false,
+                        models: Vec::new(),
+                    })
+                } else {
+                    None
+                }
+            },
+        ));
+        // Second call while first retry task is active must be suppressed.
+        assert!(!retry_while_port_busy_every(
+            bridge.clone(),
+            "test_bridge",
+            Duration::from_millis(20),
+            || None,
+        ));
+        keep_waiting.store(false, Ordering::Release);
+        // Wait for task to exit and drop RetryGuard.
+        for _ in 0..40 {
+            if !bridge.retrying.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!bridge.retrying.load(Ordering::Acquire));
     }
 }

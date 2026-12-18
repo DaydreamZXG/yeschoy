@@ -13,7 +13,7 @@ use yeschoy_catalog::provider_presets;
 use yeschoy_credentials::tool_credentials;
 use yeschoy_install::app_installation;
 use yeschoy_net as net_route;
-use yeschoy_platform::{events, legacy, platform, shutdown_coordinator};
+use yeschoy_platform::{events, legacy, platform, protocol_cache, shutdown_coordinator};
 use yeschoy_recovery::connection_recovery;
 use yeschoy_registry as tool_registry;
 use yeschoy_station::{
