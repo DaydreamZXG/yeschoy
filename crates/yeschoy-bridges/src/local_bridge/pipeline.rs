@@ -339,14 +339,34 @@ pub(crate) fn with_app_headers(
     request
 }
 
-/// 应用自己的会话标记。厂商认得其中几个，但经过翻译的那条路上它们带不过去，
-/// 所以拿来当种子：同一段对话里它不变。
-const NATIVE_SESSION_HEADERS: [&str; 4] = [
+/// 应用自己的会话标记。除了作种子外，翻译桥也必须原样透传这些头，
+/// 否则号池（如 CLIProxyAPI / new-api）的会话亲和与 KV Prefix Cache 全部失效。
+pub(crate) const NATIVE_SESSION_HEADERS: [&str; 5] = [
     "x-claude-code-session-id",
+    "session-id",
     "session_id",
     "conversation_id",
     "x-session-id",
 ];
+
+pub(crate) fn is_native_session_header(name: &str) -> bool {
+    NATIVE_SESSION_HEADERS
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
+pub(crate) fn native_session_id(headers: &AppHeaders) -> Option<String> {
+    NATIVE_SESSION_HEADERS.iter().find_map(|candidate| {
+        headers.iter().find_map(|(name, value)| {
+            (name.as_str().eq_ignore_ascii_case(candidate))
+                .then(|| value.to_str().ok())
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+    })
+}
 
 /// 有的厂商要求每段对话带一个固定的会话标记，不带就拒绝（OpenCode Go 的
 /// `x-opencode-session`）。应用自己带了就用它的；没带的由桥补一个。
@@ -368,7 +388,7 @@ pub(crate) fn session_mark<'a>(
         if sent.eq_ignore_ascii_case(name) {
             return None;
         }
-        if native.is_none() && NATIVE_SESSION_HEADERS.contains(&sent) && !value.is_empty() {
+        if native.is_none() && is_native_session_header(sent) && !value.is_empty() {
             native = Some(value.to_owned());
         }
     }

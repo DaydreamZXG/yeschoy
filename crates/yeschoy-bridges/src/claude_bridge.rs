@@ -359,10 +359,18 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
             return error(StatusCode::BAD_REQUEST, "invalid request");
         };
         value["model"] = json!(model);
+        let client_model = (!requested.is_empty()).then_some(requested.as_str());
         if responses::applies(&upstream_credential) {
-            return responses::forward(state, &upstream_credential, &forwarded, value).await;
+            return responses::forward(
+                state,
+                &upstream_credential,
+                &forwarded,
+                client_model,
+                value,
+            )
+            .await;
         }
-        return chat::forward(state, &upstream_credential, &forwarded, value).await;
+        return chat::forward(state, &upstream_credential, &forwarded, client_model, value).await;
     }
     // 最常见的一条路：只换掉顶层的 model，其余字节原样发走。长会话的请求体
     // 动辄几 MB，整段建树再序列化是每次请求都要付的钱。会话标记要读整段对话
@@ -444,9 +452,14 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
         },
     };
     let requested_max_tokens = value.get("max_tokens").and_then(Value::as_u64);
+    let thinking_budget = value
+        .pointer("/thinking/budget_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     if overflow.messages < overflow.maximum && requested_max_tokens == Some(overflow.completion) {
         let available = overflow.maximum - overflow.messages;
-        if available > 0 && available < overflow.completion {
+        // Anthropic 要求开启 thinking 时 max_tokens 必须严格大于 thinking.budget_tokens。
+        if available > thinking_budget && available < overflow.completion {
             value["max_tokens"] = json!(available);
             let retry = Outgoing::Json(value);
             let retry = match send_upstream(state, &upstream_credential, &forwarded, &retry).await {
@@ -1941,6 +1954,68 @@ mod tests {
         assert!(
             received.try_recv().is_err(),
             "input overflow must not retry"
+        );
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn overflow_retry_does_not_shrink_max_tokens_at_or_below_thinking_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().route(
+            "/v1/messages",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let sent = sent.clone();
+                async move {
+                    sent.send(body).unwrap();
+                    // remaining = 200000 - 195000 = 5000 <= thinking.budget_tokens (8000)
+                    (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(json!({
+                            "error": {
+                                "message": "This model's maximum context length is 200000 tokens. However, you requested 227000 tokens (195000 in the messages, 32000 in the completion)."
+                            }
+                        })),
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut state = state();
+        state.prefix = "/claude-code";
+        state.credential.origin = origin.clone();
+        for route in &mut state.credential.models {
+            route.origin = origin.clone();
+        }
+        state.client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+
+        let request = Request::builder()
+            .method("POST")
+            .uri("/claude-code/v1/messages")
+            .header("x-api-key", &state.local_token)
+            .body(Body::from(
+                json!({
+                    "model": "claude-sonnet-5",
+                    "max_tokens": 32_000,
+                    "thinking": {"type": "enabled", "budget_tokens": 8_000},
+                    "messages": [{"role": "user", "content": "large context"}]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let response = messages(&state, request).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(received.recv().await.is_some());
+        assert!(
+            received.try_recv().is_err(),
+            "must not retry when remaining capacity <= thinking.budget_tokens"
         );
         server.abort();
         let _ = server.await;

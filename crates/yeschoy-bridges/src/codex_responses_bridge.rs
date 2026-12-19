@@ -31,11 +31,12 @@ use axum::{
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 use crate::{
     local_bridge::{
         pipeline::{
-            add_session_mark, app_headers, credential_for, locally_authorized,
+            add_session_mark, app_headers, credential_for, locally_authorized, native_session_id,
             note_upstream_protocol_status, post_upstream, read_body, relay, requested_model,
             verified, AppHeaders, BodyFailure, KeyHeader,
         },
@@ -48,6 +49,8 @@ use crate::proxy::{
     cache_injector,
     error::ProxyError,
     providers::{
+        codex_chat_common::fill_gemini_thought_signature_fallback,
+        codex_chat_history::{record_responses_sse_stream, CodexChatHistoryStore},
         streaming_codex_anthropic::{
             create_responses_sse_stream_from_anthropic_with_context,
             responses_sse_events_from_anthropic_message,
@@ -119,9 +122,13 @@ pub(crate) fn responses_to_chat(mut body: Value, model: &str) -> Result<Converte
         .map(str::to_owned);
     // 别名不能发给中转：中转不认识我们铸的名字。
     body["model"] = Value::String(model.to_owned());
-    // 第三个参数是上游后来加的：`false` 只给对未知字段报 422 的端点（Mistral 官方）用。
-    // 我们后面是中转，照旧把 `reasoning_content` 带在历史里。
-    let mut chat = responses_to_chat_completions_with_reasoning(body, None, true)?;
+    // 仅对需要 `reasoning_content` 的家族（DeepSeek / Kimi / Moonshot / MiMo）保留该字段，
+    // 避免向严格上游（如 Mistral）发送未知字段触发 422 `extra_forbidden`。
+    let preserve_reasoning = crate::tool_model_profile::preserves_chat_reasoning_content(model);
+    let mut chat = responses_to_chat_completions_with_reasoning(body, None, preserve_reasoning)?;
+    // Gemini 3+ 在 Chat 工具循环中要求当前轮第一个工具调用带 thought_signature；
+    // 代理重启丢失内存缓存时补合规占位，避免 400。
+    fill_gemini_thought_signature_fallback(&mut chat);
     if let Some(effort) = effort {
         crate::tool_model_profile::apply_chat_effort(&mut chat, model, &effort);
     }
@@ -246,6 +253,77 @@ fn codex_anthropic_max_tokens(model: &str) -> u64 {
 /// 转换交给上游。它会**拒绝**几种转了也发不出去的请求（最常见的一种：不能关思考
 /// 的型号，上一步工具调用却没带回签名过的思考块），调用方拿到 `Err` 就退回原样
 /// 透传 —— 那是这条路出现之前的行为，站点自己转。
+/// 将 Responses `input` 中途（首个非 system/developer 条目之后）出现的 `developer`/`system`
+/// 消息原地降级为 `user`，避免上游把中途动态指令（`<permissions instructions>`、`<cwd>`、
+/// `<collaboration_mode>` 等）提升进顶层 Anthropic `system`，进而每轮破坏 Anthropic
+/// KV Prefix Cache。
+///
+/// 若中途 `developer`/`system` 夹在未配对的 `function_call` 与 `function_call_output`
+/// 之间，延后到所有未配对工具调用都收到结果后再插入，确保符合 Anthropic
+/// `tool_use` 后紧邻 `tool_result` 的相邻约束。
+fn demote_mid_conversation_developer_items(body: &mut Value) {
+    let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut seen_conversation = false;
+    let mut pending_call_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut deferred: Vec<Value> = Vec::new();
+    let mut rewritten: Vec<Value> = Vec::with_capacity(items.len());
+
+    for mut item in std::mem::take(items) {
+        let role = item.get("role").and_then(Value::as_str);
+        let is_system_like = matches!(role, Some("system" | "developer"));
+
+        if is_system_like {
+            if !seen_conversation {
+                rewritten.push(item);
+                continue;
+            }
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("role".into(), Value::String("user".into()));
+            }
+            if !pending_call_ids.is_empty() {
+                deferred.push(item);
+            } else {
+                rewritten.push(item);
+            }
+            continue;
+        }
+
+        seen_conversation = true;
+        let item_type = item.get("type").and_then(Value::as_str);
+        let call_id = item
+            .get("call_id")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        match item_type {
+            Some("function_call" | "custom_tool_call" | "tool_search_call")
+                if item.get("status").and_then(Value::as_str) != Some("incomplete") =>
+            {
+                if let Some(id) = call_id {
+                    pending_call_ids.insert(id);
+                }
+            }
+            Some("function_call_output" | "custom_tool_call_output" | "tool_search_output") => {
+                if let Some(id) = call_id {
+                    pending_call_ids.remove(&id);
+                }
+            }
+            _ => {}
+        }
+        rewritten.push(item);
+        if pending_call_ids.is_empty() && !deferred.is_empty() {
+            rewritten.append(&mut deferred);
+        }
+    }
+    if !deferred.is_empty() {
+        rewritten.append(&mut deferred);
+    }
+    *items = rewritten;
+}
+
 pub(crate) fn responses_to_messages(
     mut body: Value,
     model: &str,
@@ -256,6 +334,7 @@ pub(crate) fn responses_to_messages(
     if let Some(object) = body.as_object_mut() {
         object.insert("model".into(), Value::String(model.to_owned()));
     }
+    demote_mid_conversation_developer_items(&mut body);
     let mut messages = responses_request_to_anthropic(body, codex_anthropic_max_tokens(model))?;
     flatten_tool_schemas(&mut messages);
     cache_injector::inject(&mut messages, &PROMPT_CACHE);
@@ -320,16 +399,23 @@ fn flattened_schema(schema: &Value, root: &Value, depth: usize) -> Option<Value>
         })
         .unwrap_or_default();
     let mut required = string_list(flat.remove("required").as_ref());
+    let mut relax_additional_properties = false;
     for key in TOP_LEVEL_COMBINATORS {
-        let Some(Value::Array(branches)) = flat.remove(key) else {
+        let Some(Value::Array(raw_branches)) = flat.remove(key) else {
             continue;
         };
-        let branches: Vec<Value> = branches
+        let branches: Vec<Value> = raw_branches
             .iter()
             .filter_map(|branch| object_branch(branch, root, depth))
             .collect();
+        if branches.len() < raw_branches.len() {
+            relax_additional_properties = true;
+        }
         let mut shared: Option<Vec<String>> = None;
         for branch in &branches {
+            if branch.get("additionalProperties") != Some(&json!(false)) {
+                relax_additional_properties = true;
+            }
             if let Some(Value::Object(fields)) = branch.get("properties") {
                 for (name, field) in fields {
                     properties
@@ -352,6 +438,9 @@ fn flattened_schema(schema: &Value, root: &Value, depth: usize) -> Option<Value>
         }
         required.extend(shared.unwrap_or_default());
     }
+    if relax_additional_properties && flat.get("additionalProperties") == Some(&json!(false)) {
+        flat.remove("additionalProperties");
+    }
     let mut seen = std::collections::HashSet::new();
     required.retain(|name| properties.contains_key(name) && seen.insert(name.clone()));
     flat.insert("type".into(), json!("object"));
@@ -362,14 +451,46 @@ fn flattened_schema(schema: &Value, root: &Value, depth: usize) -> Option<Value>
     Some(Value::Object(flat))
 }
 
-/// 组合里的一个分支：展开 `$ref`，分支自己又是组合的先展平。不是对象表的分支
-/// （比如 `{"type": "null"}`）没有字段可并，丢掉。
+/// 解码 URI Fragment JSON Pointer 中的百分号编码（RFC 6901 §6），如 `#/$defs/My%20Type`。
+fn percent_decode_pointer(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 组合里的一个分支：展开 `$ref`（支持 `%XX` URI 片段解码），分支自己又是组合的先展平。
+/// 不是对象表的分支（比如 `{"type": "null"}`）没有字段可并，丢掉。
 fn object_branch(branch: &Value, root: &Value, depth: usize) -> Option<Value> {
     if depth == 0 {
         return None;
     }
     let branch = match branch.get("$ref").and_then(Value::as_str) {
-        Some(reference) => root.pointer(reference.strip_prefix('#')?)?,
+        Some(reference) => {
+            let fragment = reference.strip_prefix('#')?;
+            let decoded = percent_decode_pointer(fragment);
+            root.pointer(&decoded)?
+        }
         None => branch,
     };
     let branch = flattened_schema(branch, root, depth - 1).unwrap_or_else(|| branch.clone());
@@ -400,8 +521,24 @@ pub fn codex_runtime(address: &'static str, prefix: &'static str) -> LocalBridge
     LocalBridgeRuntime::new(address, prefix, router)
 }
 
+#[derive(Clone)]
+struct CodexRouterState {
+    bridge: SharedState,
+    history: Arc<CodexChatHistoryStore>,
+}
+
 pub(crate) fn router(state: SharedState) -> Router {
-    Router::new().fallback(any(dispatch)).with_state(state)
+    let router_state = CodexRouterState {
+        bridge: state,
+        history: Arc::new(CodexChatHistoryStore::default()),
+    };
+    Router::new()
+        .fallback(any(dispatch_route))
+        .with_state(router_state)
+}
+
+async fn dispatch_route(State(state): State<CodexRouterState>, request: Request<Body>) -> Response {
+    dispatch_with_history(state.bridge, state.history, request).await
 }
 
 /// 请求路径写进日志时用的标签。
@@ -417,7 +554,16 @@ fn log_label(method: &str, path: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 async fn dispatch(State(state): State<SharedState>, request: Request<Body>) -> Response {
+    dispatch_with_history(state, Arc::new(CodexChatHistoryStore::default()), request).await
+}
+
+async fn dispatch_with_history(
+    state: SharedState,
+    history: Arc<CodexChatHistoryStore>,
+    request: Request<Body>,
+) -> Response {
     let state = state.read().await.clone();
     let Some(path) = request.uri().path().strip_prefix(state.prefix) else {
         return error(StatusCode::NOT_FOUND, "unsupported Codex endpoint");
@@ -431,7 +577,7 @@ async fn dispatch(State(state): State<SharedState>, request: Request<Body>) -> R
         log_label(request.method().as_str(), path),
     );
     match (request.method().as_str(), path) {
-        ("POST", "/v1/responses") => responses(&state, request).await,
+        ("POST", "/v1/responses") => responses(&state, history, request).await,
         _ => error(StatusCode::NOT_FOUND, "unsupported Codex endpoint"),
     }
 }
@@ -480,7 +626,11 @@ fn codex_authorized(headers: &axum::http::HeaderMap, state: &BridgeState) -> boo
     presented.is_some_and(|value| !key.is_empty() && crate::local_bridge::secure_equal(value, key))
 }
 
-async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
+async fn responses(
+    state: &BridgeState,
+    history: Arc<CodexChatHistoryStore>,
+    request: Request<Body>,
+) -> Response {
     if !codex_authorized(request.headers(), state) {
         return error(StatusCode::UNAUTHORIZED, "local token required");
     }
@@ -528,7 +678,7 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     {
         return forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse).await;
     }
-    let body = match parsed {
+    let mut body = match parsed {
         Some(body) => body,
         None => match serde_json::from_slice::<Value>(&bytes) {
             Ok(body) => body,
@@ -565,7 +715,14 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         CodexTransport::ChatBridge => {}
     }
 
-    let converted = match responses_to_chat(body, &model) {
+    // 跨轮工具调用恢复：按客户端会话作用域，用已记录的上一轮 function_call / reasoning /
+    // thought_signature 补全 Codex 的 `previous_response_id + function_call_output` 续轮请求。
+    let session_scope = native_session_id(&app_headers);
+    history
+        .enrich_request(&mut body, session_scope.as_deref())
+        .await;
+
+    let mut converted = match responses_to_chat(body, &model) {
         Ok(converted) => converted,
         Err(failure) => return failure.into_response(),
     };
@@ -581,8 +738,11 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
     let Ok(upstream) = upstream else {
         return error(StatusCode::BAD_GATEWAY, "upstream request failed");
     };
-    let status = upstream.status();
-    if !status.is_success() {
+    let upstream = if upstream.status().is_success() {
+        upstream
+    } else {
+        let status =
+            StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         note_upstream_protocol_status(
             "codex_bridge",
             state,
@@ -590,20 +750,72 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
             &model,
             status.as_u16(),
         );
-        // 中转的原话原样转达。它比我们更清楚为什么拒绝，替它改写只会让
-        // 用户拿到一句更模糊的话。
-        return passthrough_error(upstream).await;
-    }
+        let Ok(failed_bytes) = to_bytes_limited(upstream, MAX_ERROR_RESPONSE_BODY_BYTES).await
+        else {
+            return error(status, "upstream error");
+        };
+        if let Some(overflow) =
+            crate::local_bridge::context_overflow::parse_context_overflow(&failed_bytes)
+        {
+            let limit_key = if converted.chat.get("max_completion_tokens").is_some() {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            let requested_limit = converted.chat.get(limit_key).and_then(Value::as_u64);
+            if overflow.messages < overflow.maximum && requested_limit == Some(overflow.completion)
+            {
+                let available = overflow.maximum - overflow.messages;
+                if available > 0 && available < overflow.completion {
+                    converted.chat[limit_key] = json!(available);
+                    match post_upstream(state, &credential, &url, &app_headers, KeyHeader::Bearer)
+                        .json(&converted.chat)
+                        .send_with_fallback()
+                        .await
+                    {
+                        Ok(retry) if retry.status().is_success() => retry,
+                        Ok(retry) => {
+                            let retry_status = StatusCode::from_u16(retry.status().as_u16())
+                                .unwrap_or(StatusCode::BAD_GATEWAY);
+                            let Ok(retry_bytes) =
+                                to_bytes_limited(retry, MAX_ERROR_RESPONSE_BODY_BYTES).await
+                            else {
+                                return error(retry_status, "upstream error");
+                            };
+                            if crate::local_bridge::context_overflow::is_context_overflow(
+                                &retry_bytes,
+                            ) {
+                                return context_length_exceeded_error(&retry_bytes);
+                            }
+                            return passthrough_error_bytes(retry_status, retry_bytes);
+                        }
+                        Err(_) => return context_length_exceeded_error(&failed_bytes),
+                    }
+                } else {
+                    return context_length_exceeded_error(&failed_bytes);
+                }
+            } else {
+                return context_length_exceeded_error(&failed_bytes);
+            }
+        } else if crate::local_bridge::context_overflow::is_context_overflow(&failed_bytes) {
+            return context_length_exceeded_error(&failed_bytes);
+        } else {
+            // 中转的原话原样转达。它比我们更清楚为什么拒绝，替它改写只会让
+            // 用户拿到一句更模糊的话。
+            return passthrough_error_bytes(status, failed_bytes);
+        }
+    };
     verified(state);
     if stream {
         let chunks = upstream
             .bytes_stream()
             .map(|chunk| chunk.map_err(std::io::Error::other));
         let events = converted.response_stream_from_chat(chunks);
+        let recorded = record_responses_sse_stream(events, history, session_scope);
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "text/event-stream")
-            .body(Body::from_stream(events))
+            .body(Body::from_stream(recorded))
             .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"));
     }
     let Ok(bytes) = to_bytes_from(upstream).await else {
@@ -613,7 +825,12 @@ async fn responses(state: &BridgeState, request: Request<Body>) -> Response {
         return error(StatusCode::BAD_GATEWAY, "upstream response was not JSON");
     };
     match converted.response_from_chat(chat) {
-        Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
+        Ok(value) => {
+            history
+                .record_response(&value, session_scope.as_deref())
+                .await;
+            (StatusCode::OK, axum::Json(value)).into_response()
+        }
         Err(failure) => failure.into_response(),
     }
 }
@@ -924,17 +1141,12 @@ async fn to_bytes_limited(upstream: reqwest::Response, max_bytes: usize) -> Resu
     Ok(Bytes::from(collected))
 }
 
-async fn passthrough_error(upstream: reqwest::Response) -> Response {
-    let status =
-        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    match to_bytes_from(upstream).await {
-        Ok(bytes) => Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(bytes))
-            .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed")),
-        Err(()) => error(status, "upstream error"),
-    }
+fn passthrough_error_bytes(status: StatusCode, bytes: Bytes) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
 }
 
 /// OpenAI 形状的错误体 —— Codex 认的是这个，不是 Anthropic 那个形状。
@@ -2489,5 +2701,269 @@ mod tests {
             let value: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(value["error"]["message"], expected, "{reply:?}");
         }
+    }
+
+    /// 中途插入的 developer 消息（如权限/目录变更提示）必须原地降级为 user，不能并入
+    /// Anthropic 顶层 `system` 破坏前缀缓存；夹在工具调用与结果之间时要延后到结果之后。
+    #[test]
+    fn mid_conversation_developer_items_stay_out_of_anthropic_system_and_preserve_tool_adjacency() {
+        let turn1 = responses_to_messages(
+            json!({
+                "model": "claude-sonnet-4-6",
+                "instructions": "Base instructions.",
+                "input": [
+                    {"role": "developer", "content": "Leading policy."},
+                    {"role": "user", "content": "hello"}
+                ]
+            }),
+            "claude-sonnet-4-6",
+        )
+        .unwrap();
+        let turn2 = responses_to_messages(
+            json!({
+                "model": "claude-sonnet-4-6",
+                "instructions": "Base instructions.",
+                "input": [
+                    {"role": "developer", "content": "Leading policy."},
+                    {"role": "user", "content": "hello"},
+                    {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
+                    {"role": "developer", "content": "<permissions instructions>updated</permissions instructions>"},
+                    {"type": "function_call_output", "call_id": "c1", "output": "file body"},
+                    {"role": "user", "content": "continue"}
+                ]
+            }),
+            "claude-sonnet-4-6",
+        )
+        .unwrap();
+
+        assert_eq!(
+            turn1.messages["system"], turn2.messages["system"],
+            "mid-conversation developer notice must not mutate Anthropic system prefix"
+        );
+        // 工具结果必须紧跟在 tool_use 后的第一条 user 消息首块，不能被降级的 developer 插队。
+        let messages = turn2.messages["messages"].as_array().unwrap();
+        let tool_use_pos = messages
+            .iter()
+            .position(|m| {
+                m["role"] == "assistant"
+                    && m["content"]
+                        .as_array()
+                        .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_use"))
+            })
+            .expect("assistant tool_use");
+        let next_user = &messages[tool_use_pos + 1];
+        assert_eq!(next_user["role"], "user");
+        assert_eq!(next_user["content"][0]["type"], "tool_result");
+        assert_eq!(next_user["content"][0]["tool_use_id"], "c1");
+    }
+
+    /// ChatBridge 接线 CodexChatHistoryStore 后，续轮仅发 `previous_response_id` +
+    /// `function_call_output` 时能够自动补回上一轮的 assistant tool_call 与 reasoning_content。
+    #[tokio::test]
+    async fn chat_bridge_records_and_enriches_multi_turn_tool_calls_via_history_store() {
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let seen_c = seen.clone();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_c = attempts.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let seen = seen_c.clone();
+                let attempts = attempts_c.clone();
+                async move {
+                    let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    seen.lock().await.push(body);
+                    if n == 0 {
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "id": "chatcmpl_turn1",
+                                "model": "kimi-k3",
+                                "choices": [{
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "reasoning_content": "need to inspect workspace",
+                                        "content": null,
+                                        "tool_calls": [{
+                                            "id": "call_ls_1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "list_dir",
+                                                "arguments": "{\"path\":\".\"}"
+                                            }
+                                        }]
+                                    },
+                                    "finish_reason": "tool_calls"
+                                }],
+                                "usage": {"prompt_tokens": 10, "completion_tokens": 8}
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({
+                                "id": "chatcmpl_turn2",
+                                "model": "kimi-k3",
+                                "choices": [{
+                                    "index": 0,
+                                    "message": {"role": "assistant", "content": "done"},
+                                    "finish_reason": "stop"
+                                }],
+                                "usage": {"prompt_tokens": 20, "completion_tokens": 4}
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+        let history = Arc::new(CodexChatHistoryStore::default());
+
+        let turn1_req = Request::builder()
+            .method("POST")
+            .uri("/codex/v1/responses")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("session-id", "codex-sess-1")
+            .body(Body::from(
+                json!({
+                    "model": "kimi-k3",
+                    "stream": false,
+                    "input": [{"role": "user", "content": "list files"}]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let turn1_resp = dispatch_with_history(shared.clone(), history.clone(), turn1_req).await;
+        assert_eq!(turn1_resp.status(), StatusCode::OK);
+        let turn1_bytes = to_bytes(turn1_resp.into_body(), 1024 * 1024).await.unwrap();
+        let turn1_json: Value = serde_json::from_slice(&turn1_bytes).unwrap();
+        let response_id = turn1_json["id"].as_str().expect("response id").to_owned();
+
+        // 第二轮 Codex 只发 previous_response_id + function_call_output，不重发 function_call。
+        let turn2_req = Request::builder()
+            .method("POST")
+            .uri("/codex/v1/responses")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header("session-id", "codex-sess-1")
+            .body(Body::from(
+                json!({
+                    "model": "kimi-k3",
+                    "stream": false,
+                    "previous_response_id": response_id,
+                    "input": [{
+                        "type": "function_call_output",
+                        "call_id": "call_ls_1",
+                        "output": "Cargo.toml"
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let turn2_resp = dispatch_with_history(shared, history, turn2_req).await;
+        assert_eq!(turn2_resp.status(), StatusCode::OK);
+
+        let recorded = seen.lock().await;
+        assert_eq!(recorded.len(), 2);
+        let turn2_messages = recorded[1]["messages"].as_array().unwrap();
+        let assistant = turn2_messages
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .expect("restored assistant tool call message");
+        assert_eq!(assistant["tool_calls"][0]["id"], "call_ls_1");
+        assert_eq!(assistant["reasoning_content"], "need to inspect workspace");
+    }
+
+    /// Gemini 3+ 走 ChatBridge 时补齐 thought_signature 占位且不注入 reasoning_content；
+    /// Mistral 等严格模型也不带 reasoning_content。
+    #[test]
+    fn gemini_chat_bridge_fills_thought_signature_fallback_and_strips_reasoning_content() {
+        let converted = responses_to_chat(
+            json!({
+                "model": "gemini-3.1-pro",
+                "input": [
+                    {"role": "user", "content": "read"},
+                    {"type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}"},
+                    {"type": "function_call_output", "call_id": "c1", "output": "ok"}
+                ]
+            }),
+            "gemini-3.1-pro",
+        )
+        .unwrap();
+        let assistant = converted.chat["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .unwrap();
+        assert!(assistant.get("reasoning_content").is_none());
+        assert_eq!(
+            assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "skip_thought_signature_validator"
+        );
+    }
+
+    /// ChatBridge 遇到上下文溢出时归一化成 Codex 认得的 `context_length_exceeded` 错误码。
+    #[tokio::test]
+    async fn chat_bridge_normalizes_context_overflow_to_context_length_exceeded() {
+        let (origin, _received) = stub_upstream_with_status(
+            StatusCode::BAD_REQUEST,
+            "application/json",
+            r#"{"error":{"message":"This model's maximum context length is 128000 tokens. However, you requested 140000 tokens (130000 in the messages, 10000 in the completion)."}}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "kimi-k3", "input": "too long"}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["error"]["code"], "context_length_exceeded");
+    }
+
+    /// MCP 工具 schema 中的百分号编码 `$ref`（如空格 `%20`）应正确解码展开，
+    /// 展平后若分支允许额外属性则移除互相冲突的顶层 `additionalProperties: false`。
+    #[test]
+    fn percent_encoded_ref_and_additional_properties_are_handled_when_flattening_tool_schemas() {
+        let schema = json!({
+            "$defs": {
+                "By Name": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"]
+                },
+                "By Id": {
+                    "type": "object",
+                    "properties": {"id": {"type": "integer"}},
+                    "required": ["id"]
+                }
+            },
+            "additionalProperties": false,
+            "oneOf": [
+                {"$ref": "#/$defs/By%20Name"},
+                {"$ref": "#/$defs/By%20Id"}
+            ]
+        });
+        let flat = flattened_schema(&schema, &schema, SCHEMA_FLATTEN_DEPTH).expect("flattened");
+        assert!(flat.get("oneOf").is_none());
+        assert!(flat["properties"].get("name").is_some(), "{flat}");
+        assert!(flat["properties"].get("id").is_some(), "{flat}");
+        assert!(flat.get("additionalProperties").is_none(), "{flat}");
     }
 }

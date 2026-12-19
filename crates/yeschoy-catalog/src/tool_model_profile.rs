@@ -618,9 +618,45 @@ pub fn is_deepseek(id: &str) -> bool {
         || is_deepseek_reasoning_alias(id)
 }
 
+/// Chat Completions 工具循环中要求在 assistant `tool_calls` 消息上保留
+/// `reasoning_content` 的模型家族。其余严格上游（如 Mistral）收到该未知字段会 422。
+pub fn preserves_chat_reasoning_content(id: &str) -> bool {
+    if is_deepseek(id) {
+        return true;
+    }
+    let bare = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    bare.starts_with("kimi") || bare.starts_with("moonshot") || bare.starts_with("mimo")
+}
+
+fn resolved_reasoning_levels(id: &str) -> Option<(Vec<&'static str>, Option<&'static str>)> {
+    if let Some(model) = resolve_profile_with_aliases(id) {
+        return Some((
+            model.reasoning_levels.iter().map(String::as_str).collect(),
+            model.default_reasoning.as_deref(),
+        ));
+    }
+    let (levels, default) = fallback_reasoning_levels(id);
+    if !levels.is_empty() {
+        return Some((levels.to_vec(), default));
+    }
+    None
+}
+
+pub fn model_supports_reasoning(id: &str) -> bool {
+    resolved_reasoning_levels(id).is_some_and(|(levels, _)| !levels.is_empty())
+}
+
+pub fn model_supports_effort_none(id: &str) -> bool {
+    model_supports_effort(id, "none")
+}
+
+pub fn model_supports_effort(id: &str, effort: &str) -> bool {
+    resolved_reasoning_levels(id).is_some_and(|(levels, _)| levels.contains(&effort))
+}
+
 #[allow(dead_code)] // 供 vendored 转换器使用；桌面直连路径不再需要。
 pub(crate) fn supports_reasoning_level(id: &str, effort: &str) -> bool {
-    profile(id).is_some_and(|model| model.reasoning_levels.iter().any(|level| level == effort))
+    model_supports_effort(id, effort)
 }
 
 fn effort_rank(effort: &str) -> Option<usize> {
@@ -631,17 +667,11 @@ fn effort_rank(effort: &str) -> Option<usize> {
     .position(|candidate| *candidate == effort)
 }
 
-/// Convert a client-visible effort to one that the exact real model supports.
-/// Unknown models remain untouched because the account metadata is the only
-/// authority for them; known models are never sent an unsupported level.
-pub(crate) fn normalize_supported_effort(id: &str, effort: &str) -> Option<String> {
-    let Some(model) = profile(id) else {
-        return Some(effort.to_owned());
-    };
-    if model.reasoning_levels.iter().any(|level| level == effort) {
+fn clamp_against_levels(id: &str, supported: &[&str], effort: &str) -> Option<String> {
+    if supported.contains(&effort) {
         return Some(effort.to_owned());
     }
-    if model.reasoning_levels.is_empty() || effort == "none" {
+    if supported.is_empty() || effort == "none" {
         return None;
     }
     if is_deepseek(id) {
@@ -654,31 +684,48 @@ pub(crate) fn normalize_supported_effort(id: &str, effort: &str) -> Option<Strin
     }
     let requested = effort_rank(effort)?;
     // 要了思考就不能退成关掉：只有 none 和 high 的型号，low 要给 high。
-    model
-        .reasoning_levels
+    supported
         .iter()
+        .copied()
         .filter(|candidate| *candidate != "none")
         .filter_map(|candidate| effort_rank(candidate).map(|rank| (rank, candidate)))
         .filter(|(rank, _)| *rank <= requested)
         .max_by_key(|(rank, _)| *rank)
-        .map(|(_, candidate)| candidate.clone())
+        .map(|(_, candidate)| candidate.to_owned())
         .or_else(|| {
-            model
-                .reasoning_levels
+            supported
                 .iter()
+                .copied()
                 .filter(|candidate| *candidate != "none")
                 .filter_map(|candidate| effort_rank(candidate).map(|rank| (rank, candidate)))
                 .min_by_key(|(rank, _)| *rank)
-                .map(|(_, candidate)| candidate.clone())
+                .map(|(_, candidate)| candidate.to_owned())
         })
         // 只有 adaptive 这类不分高低的档位时，开思考就用它。
         .or_else(|| {
-            model
-                .reasoning_levels
+            supported
                 .iter()
+                .copied()
                 .find(|candidate| *candidate != "none")
-                .cloned()
+                .map(str::to_owned)
         })
+}
+
+/// 将请求中的思考档位夹紧到模型实际支持的档位（含 `max` / `ultra` 全 8 档序）。
+/// 已知非推理或未知模型返回 `None`。
+pub fn clamp_effort_for_model(id: &str, effort: &str) -> Option<String> {
+    let (supported, _) = resolved_reasoning_levels(id)?;
+    clamp_against_levels(id, &supported, effort)
+}
+
+/// Convert a client-visible effort to one that the exact real model supports.
+/// Unknown models remain untouched because the account metadata is the only
+/// authority for them; known models are never sent an unsupported level.
+pub(crate) fn normalize_supported_effort(id: &str, effort: &str) -> Option<String> {
+    let Some((supported, _)) = resolved_reasoning_levels(id) else {
+        return Some(effort.to_owned());
+    };
+    clamp_against_levels(id, &supported, effort)
 }
 
 /// Explicit semantic effort is not a request to choose the strongest setting.
@@ -706,11 +753,13 @@ pub fn apply_chat_effort(body: &mut Value, id: &str, effort: &str) {
 
 /// Adapt documented nested custom-provider efforts and DeepSeek's
 /// off toggle. Unknown models and unrelated payload fields remain untouched.
+/// Returns `true` only when the payload actually changed, avoiding unnecessary
+/// re-serialization (and key reordering) on the passthrough byte path.
 pub fn normalize_chat_reasoning(body: &mut Value) -> bool {
     let Some(id) = body["model"].as_str().map(str::to_owned) else {
         return false;
     };
-    if profile(&id).is_none() {
+    if resolved_reasoning_levels(&id).is_none() {
         return false;
     }
     let nested = body.get("reasoning").and_then(Value::as_object);
@@ -736,6 +785,9 @@ pub fn normalize_chat_reasoning(body: &mut Value) -> bool {
     let Some(effort) = effort else {
         return false;
     };
+    let prev_reasoning = body.get("reasoning").cloned();
+    let prev_effort = body.get("reasoning_effort").cloned();
+    let prev_thinking = body.get("thinking").cloned();
     if nested_effort.is_some() {
         if let Some(reasoning) = body["reasoning"].as_object_mut() {
             reasoning.remove("enabled");
@@ -746,7 +798,9 @@ pub fn normalize_chat_reasoning(body: &mut Value) -> bool {
         }
     }
     apply_chat_effort(body, &id, &effort);
-    true
+    body.get("reasoning") != prev_reasoning.as_ref()
+        || body.get("reasoning_effort") != prev_effort.as_ref()
+        || body.get("thinking") != prev_thinking.as_ref()
 }
 
 #[derive(Clone, Copy)]
@@ -1599,5 +1653,70 @@ mod tests {
         ] {
             assert_eq!(fallback_reasoning_levels(model), (&[][..], None), "{model}");
         }
+    }
+
+    #[test]
+    fn reasoning_content_alias_clamp_and_idempotent_chat_normalization() {
+        // DeepSeek / Kimi / Moonshot / MiMo 需要保留 reasoning_content；其余严格模型不保留。
+        for keep in [
+            "deepseek-v4-pro",
+            "deepseek/deepseek-r1",
+            "kimi-k3",
+            "moonshotai/kimi-k2.5",
+            "moonshot-v1-32k",
+            "xiaomi/mimo-v2-pro",
+        ] {
+            assert!(preserves_chat_reasoning_content(keep), "{keep}");
+        }
+        for drop in [
+            "gpt-5.4",
+            "gemini-3.1-pro",
+            "mistral-large-latest",
+            "claude-sonnet-4-6",
+        ] {
+            assert!(!preserves_chat_reasoning_content(drop), "{drop}");
+        }
+
+        // max 在支持 max 的模型上原样保留，ultra 向下夹紧到模型支持的最高档而非丢失。
+        assert_eq!(
+            clamp_effort_for_model("gpt-6-astra", "max").as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            clamp_effort_for_model("gpt-6-astra", "ultra").as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            clamp_effort_for_model("gpt-5.3-codex", "max").as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            clamp_effort_for_model("gpt-5.3-codex", "ultra").as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            clamp_effort_for_model("openai/gpt-6-astra-2026-04-01", "max").as_deref(),
+            Some("max")
+        );
+
+        // 已规范化的请求不再返回 true，避免 opencode_bridge 无意义重序列化破坏键序。
+        let mut already_clean = json!({
+            "model": "gpt-5.4",
+            "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert!(!normalize_chat_reasoning(&mut already_clean));
+
+        // 带厂商前缀或日期戳的模型也能触发规范化。
+        let mut prefixed = json!({
+            "model": "deepseek/deepseek-v4-pro",
+            "reasoning_effort": "medium",
+            "messages": []
+        });
+        assert!(normalize_chat_reasoning(&mut prefixed));
+        assert_eq!(prefixed["thinking"]["type"], "enabled");
+        assert_eq!(prefixed["reasoning_effort"], "high");
+        // 第二次调用已幂等，返回 false。
+        assert!(!normalize_chat_reasoning(&mut prefixed));
     }
 }

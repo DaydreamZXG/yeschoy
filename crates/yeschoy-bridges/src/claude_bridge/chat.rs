@@ -15,30 +15,34 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::StreamExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::{
     anthropic_error, buffer_upstream, context_too_long_error, error, error_type,
-    is_context_overflow, upstream_message,
+    is_context_overflow, parse_context_overflow, upstream_message,
 };
 use crate::{
     codex_responses_bridge::normalize_openai_reasoning_params,
     local_bridge::{
         pipeline::{
-            add_session_mark, note_upstream_protocol_status, post_upstream, verified, AppHeaders,
-            KeyHeader,
+            add_session_mark, is_native_session_header, note_upstream_protocol_status,
+            post_upstream, verified, AppHeaders, KeyHeader,
         },
         BridgeState,
     },
     proxy::providers::{
         streaming::create_anthropic_sse_stream,
         transform::{
-            anthropic_to_openai_with_reasoning_content, inject_openai_stream_include_usage,
+            anthropic_to_openai_with_reasoning_content, demote_mid_conversation_system_messages,
+            inject_openai_stream_include_usage, make_default_adaptive_thinking_explicit,
             openai_to_anthropic, resolve_reasoning_effort,
         },
     },
     tool_credentials::ToolCredential,
-    tool_model_profile::{apply_chat_effort, is_deepseek},
+    tool_model_profile::{
+        apply_chat_effort, is_deepseek, model_supports_effort, model_supports_effort_none,
+        model_supports_reasoning, preserves_chat_reasoning_content,
+    },
 };
 
 /// 非流式回复整段读进内存再翻译，给个上限。
@@ -49,39 +53,67 @@ pub(super) fn applies(credential: &ToolCredential) -> bool {
         == Some(super::ClaudeTransport::ChatBridge.credential_value())
 }
 
+#[cfg(test)]
+fn to_chat(value: Value) -> Option<Value> {
+    to_chat_with_client_model(value, None)
+}
+
 /// Anthropic 请求 → 这个模型真正收得下的 Chat 请求。
 ///
-/// 结构转换交给上游；这里补三件它不管、而各家又不一样的事，和 Codex 那座桥
+/// 结构转换交给上游；这里补几件它不管、而各家又不一样的事，和 Codex 那座桥
 /// 用的是同一套规则：
 ///
-/// * DeepSeek 开着思考做工具调用时，续轮必须把上一步的思考原样带回去
-///   （`reasoning_content`），丢了它整轮工具调用就被拒；
-/// * 思考开关和档位：DeepSeek 要 `thinking: {type}` 且只有 low/high/max，
-///   OpenAI 系按模型实际支持的档位落；
+/// * 若客户端用支持默认 adaptive thinking 的 Claude 别名发来未显式写 `thinking`
+///   的请求，按客户端原模型名补显式 `thinking: {type: "adaptive"}`；
+/// * DeepSeek / Kimi / Moonshot / MiMo 开着思考做工具调用时，续轮必须把上一步的思考
+///   原样带回去（`reasoning_content`），丢了整轮工具调用就被拒；
+/// * 中途插入的 `system` 消息原地降级为 `user`，避免破坏头部系统消息与 KV Cache 前缀；
+/// * 思考开关和档位按模型目录实际支持的档位落（覆盖 OpenAI/DeepSeek/Gemini/Qwen/GLM/Kimi 等）；
 /// * gpt-5/6 不收 `max_tokens`，要 `max_completion_tokens`。
-fn to_chat(value: Value) -> Option<Value> {
+fn to_chat_with_client_model(mut value: Value, client_model: Option<&str>) -> Option<Value> {
+    make_default_adaptive_thinking_explicit(&mut value, client_model);
     let model = value.get("model").and_then(Value::as_str)?.to_owned();
     let deepseek = is_deepseek(&model);
+    let preserve_reasoning = preserves_chat_reasoning_content(&model);
+    let supports_reasoning = model_supports_reasoning(&model);
     // 关掉思考是显式状态，优先于界面上残留的档位。
     let asked = value
         .pointer("/output_config/effort")
         .and_then(Value::as_str);
-    let effort = match value.pointer("/thinking/type").and_then(Value::as_str) {
+    let thinking_type = value.pointer("/thinking/type").and_then(Value::as_str);
+    let effort = match thinking_type {
         Some("disabled") => Some("none"),
         _ => match resolve_reasoning_effort(&value) {
-            // 上游把 Claude 的 max 说成 OpenAI 的 xhigh；DeepSeek 自己就有 max，
-            // 经 xhigh 转一道会落到 high，用户选不到最高档。
+            // 上游把 Claude 的 max 说成 OpenAI 的 xhigh；本身支持 max 的模型（DeepSeek、
+            // GPT-6、GLM-5 等）经 xhigh 转一道会被降档，用户选不到最高档。
             // 只在上游确实解析出 xhigh 时改回去：请求里没带 `thinking` 时上游给的是
             // 最低档（Claude Code 关掉思考后仍会发残留的档位），那不是用户要的 max。
-            Some("xhigh") if deepseek && asked == Some("max") => Some("max"),
+            Some("xhigh") if asked == Some("max") && model_supports_effort(&model, "max") => {
+                Some("max")
+            }
+            None if asked == Some("ultra") => {
+                if thinking_type.is_none() {
+                    Some("low")
+                } else {
+                    Some("ultra")
+                }
+            }
             resolved => resolved,
         },
     };
-    let mut chat = anthropic_to_openai_with_reasoning_content(value, deepseek).ok()?;
+    let mut chat = anthropic_to_openai_with_reasoning_content(value, preserve_reasoning).ok()?;
+    demote_mid_conversation_system_messages(&mut chat);
     if let Some(effort) = effort {
-        // 只动「确实有思考档位」的模型：DeepSeek，或上游已经判定该带档位的。
-        // 别的模型多一个 `reasoning_effort` 字段，严格的后端会直接拒。
-        if deepseek || chat.get("reasoning_effort").is_some() {
+        if effort == "none" {
+            // 显式关闭思考：支持 none 档或 DeepSeek 时显式落关；其余模型移除残留 reasoning_effort。
+            if deepseek || model_supports_effort_none(&model) {
+                apply_chat_effort(&mut chat, &model, "none");
+            } else if let Some(object) = chat.as_object_mut() {
+                object.remove("reasoning_effort");
+            }
+        } else if deepseek || supports_reasoning || chat.get("reasoning_effort").is_some() {
+            // 只动「确实有思考档位」的模型：目录或家族声明支持推理，或上游已经判定该带档位的。
+            // 别的模型多一个 `reasoning_effort` 字段，严格的后端会直接拒。
             apply_chat_effort(&mut chat, &model, effort);
         }
     }
@@ -94,6 +126,7 @@ pub(super) async fn forward(
     state: &BridgeState,
     credential: &ToolCredential,
     forwarded: &AppHeaders,
+    client_model: Option<&str>,
     value: Value,
 ) -> Response {
     let streaming = value.get("stream").and_then(Value::as_bool) == Some(true);
@@ -102,7 +135,7 @@ pub(super) async fn forward(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let Some(chat) = to_chat(value) else {
+    let Some(mut chat) = to_chat_with_client_model(value, client_model) else {
         return anthropic_error(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
@@ -114,13 +147,14 @@ pub(super) async fn forward(
         "{}/chat/completions",
         crate::provider_presets::openai_base(&credential.origin)
     );
-    // 应用自报的名字照原样带过去。`anthropic-*` 那些头不带：对面是 Chat 接口，
-    // 用不上。厂商要会话标记的：应用带了就带它的，没带就补一个。
+    // 保留客户端 UA、原生会话亲和头（X-Claude-Code-Session-Id 等，决定号池粘性与
+    // prompt cache 命中），以及厂商声明的会话标记头；`anthropic-*` 协议头不带过去。
     let wanted_session = crate::provider_presets::session_header(&credential.origin);
     let mut headers: AppHeaders = forwarded
         .iter()
         .filter(|(name, _)| {
             name == header::USER_AGENT
+                || is_native_session_header(name.as_str())
                 || wanted_session.is_some_and(|wanted| name.as_str().eq_ignore_ascii_case(wanted))
         })
         .cloned()
@@ -140,7 +174,9 @@ pub(super) async fn forward(
         }
     };
 
-    if !upstream.status().is_success() {
+    let upstream = if upstream.status().is_success() {
+        upstream
+    } else {
         note_upstream_protocol_status(
             "claude_bridge",
             state,
@@ -154,16 +190,60 @@ pub(super) async fn forward(
                 "relay returned an oversized error response",
             );
         };
-        // 和直连那条路同一个理由：Claude 只有收到「请求太长」才会去压缩对话。
-        if is_context_overflow(&failed.body) {
-            return context_too_long_error();
+        if let Some(overflow) = parse_context_overflow(&failed.body) {
+            let limit_key = if chat.get("max_completion_tokens").is_some() {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            let requested_limit = chat.get(limit_key).and_then(Value::as_u64);
+            if overflow.messages < overflow.maximum && requested_limit == Some(overflow.completion)
+            {
+                let available = overflow.maximum - overflow.messages;
+                if available > 0 && available < overflow.completion {
+                    chat[limit_key] = json!(available);
+                    match post_upstream(state, credential, &url, &headers, KeyHeader::Bearer)
+                        .json(&chat)
+                        .send_with_fallback()
+                        .await
+                    {
+                        Ok(retry) if retry.status().is_success() => retry,
+                        Ok(retry) => {
+                            let Ok(retry_failed) = buffer_upstream(retry).await else {
+                                return error(
+                                    StatusCode::BAD_GATEWAY,
+                                    "relay returned an oversized error response",
+                                );
+                            };
+                            if is_context_overflow(&retry_failed.body) {
+                                return context_too_long_error();
+                            }
+                            return anthropic_error(
+                                retry_failed.status,
+                                error_type(retry_failed.status),
+                                upstream_message(&retry_failed.body),
+                            );
+                        }
+                        Err(_) => return context_too_long_error(),
+                    }
+                } else {
+                    return context_too_long_error();
+                }
+            } else {
+                return context_too_long_error();
+            }
+        } else {
+            // 和直连那条路同一个理由：Claude 只有收到「请求太长」才会去压缩对话。
+            if is_context_overflow(&failed.body) {
+                return context_too_long_error();
+            }
+            return anthropic_error(
+                failed.status,
+                error_type(failed.status),
+                upstream_message(&failed.body),
+            );
         }
-        return anthropic_error(
-            failed.status,
-            error_type(failed.status),
-            upstream_message(&failed.body),
-        );
-    }
+    };
 
     verified(state);
     if streaming {
@@ -414,5 +494,244 @@ mod tests {
             upstream_message(b"<html>"),
             "The relay rejected this request."
         );
+    }
+
+    #[test]
+    fn kimi_preserves_reasoning_content_non_openai_gets_effort_and_mid_system_is_demoted() {
+        // Kimi 工具循环保留 reasoning_content，且获得夹紧后的 reasoning_effort。
+        let kimi = to_chat(json!({
+            "model": "kimi-k3",
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 16000},
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "inspect file", "signature": ""},
+                    {"type": "tool_use", "id": "t1", "name": "read", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let assistant = kimi["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .unwrap();
+        assert_eq!(assistant["reasoning_content"], "inspect file");
+        assert_eq!(kimi["reasoning_effort"], "high");
+
+        // Gemini / GLM 等非 OpenAI 推理模型也能收到 reasoning_effort；Gemini 不带 reasoning_content。
+        let gemini = to_chat(json!({
+            "model": "gemini-3.1-pro",
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 16000},
+            "messages": [
+                {"role": "user", "content": "check"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "plan", "signature": ""},
+                    {"type": "tool_use", "id": "t1", "name": "read", "input": {}}
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+                ]}
+            ]
+        }))
+        .unwrap();
+        let gem_assistant = gemini["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .unwrap();
+        assert!(gem_assistant.get("reasoning_content").is_none());
+        assert_eq!(gemini["reasoning_effort"], "high");
+
+        // 支持 none 的非 DeepSeek 模型在 thinking.disabled 时显式落 reasoning_effort: "none"。
+        let gpt_off = to_chat(json!({
+            "model": "gpt-5.6-sol",
+            "max_tokens": 512,
+            "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        assert_eq!(gpt_off["reasoning_effort"], "none");
+
+        // 不支持 none 的模型在 thinking.disabled 时不发 reasoning_effort。
+        let astra_off = to_chat(json!({
+            "model": "gpt-6-astra",
+            "max_tokens": 512,
+            "thinking": {"type": "disabled"},
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        assert!(astra_off.get("reasoning_effort").is_none());
+
+        // 客户端原模型为默认 adaptive thinking 的 Claude 别名（如 claude-sonnet-5）且未显式写 thinking 时，
+        // 补出显式 adaptive，避免高思考档位被误降成 low。
+        let adaptive = to_chat_with_client_model(
+            json!({
+                "model": "gpt-6-astra",
+                "max_tokens": 1024,
+                "output_config": {"effort": "max"},
+                "messages": [{"role": "user", "content": "solve"}]
+            }),
+            Some("claude-sonnet-5"),
+        )
+        .unwrap();
+        assert_eq!(adaptive["reasoning_effort"], "max");
+
+        // 中途 system 消息被原地降级为 user，保持头部系统消息前缀稳定。
+        let mid_sys = to_chat(json!({
+            "model": "gpt-5.4",
+            "max_tokens": 256,
+            "system": "base system",
+            "messages": [
+                {"role": "user", "content": "turn 1"},
+                {"role": "system", "content": "mid notice"},
+                {"role": "user", "content": "turn 2"}
+            ]
+        }))
+        .unwrap();
+        let roles: Vec<&str> = mid_sys["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["role"].as_str())
+            .collect();
+        assert_eq!(roles[0], "system");
+        assert!(roles[1..].iter().all(|role| *role != "system"), "{roles:?}");
+    }
+
+    #[tokio::test]
+    async fn forward_preserves_session_headers_and_retries_completion_overflow_once() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::sync::{broadcast, Mutex};
+
+        use crate::tool_credentials::ToolModelRoute;
+
+        let seen_headers = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_limits = Arc::new(Mutex::new(Vec::<Option<u64>>::new()));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let sh = seen_headers.clone();
+        let sl = seen_limits.clone();
+        let at = attempts.clone();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| {
+                    let sh = sh.clone();
+                    let sl = sl.clone();
+                    let at = at.clone();
+                    async move {
+                        let n = at.fetch_add(1, Ordering::SeqCst);
+                        sh.lock().await.push(
+                            headers
+                                .get("x-claude-code-session-id")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned),
+                        );
+                        let limit = body.get("max_tokens").and_then(Value::as_u64);
+                        sl.lock().await.push(limit);
+                        if n == 0 {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({
+                                    "error": {
+                                        "message": "This model's maximum context length is 100000 tokens. However, you requested 108000 tokens (96000 in the messages, 12000 in the completion)."
+                                    }
+                                })),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "id": "chatcmpl_1",
+                                    "model": "kimi-k3",
+                                    "choices": [{
+                                        "index": 0,
+                                        "message": {"role": "assistant", "content": "ok"},
+                                        "finish_reason": "stop"
+                                    }],
+                                    "usage": {"prompt_tokens": 10, "completion_tokens": 2}
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let credential = ToolCredential {
+            api_key: "sk-upstream".into(),
+            origin: origin.clone(),
+            model_id: "kimi-k3".into(),
+            local_gateway_token: Some("ycg-local".into()),
+            codex_transport: None,
+            claude_transport: Some(
+                super::super::ClaudeTransport::ChatBridge
+                    .credential_value()
+                    .into(),
+            ),
+            workbuddy_transport: None,
+            models: vec![ToolModelRoute {
+                model_id: "kimi-k3".into(),
+                billing_group: "default".into(),
+                api_key: "sk-upstream".into(),
+                origin: origin.clone(),
+                claude_transport: Some(
+                    super::super::ClaudeTransport::ChatBridge
+                        .credential_value()
+                        .into(),
+                ),
+                codex_transport: None,
+                workbuddy_transport: None,
+            }],
+            pasted_key: false,
+        };
+        let (tx, _rx) = broadcast::channel(4);
+        let state = BridgeState {
+            prefix: "/claude-code",
+            local_token: "ycg-local".into(),
+            credential: credential.clone(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            events: tx,
+        };
+
+        let forwarded = vec![(
+            axum::http::HeaderName::from_static("x-claude-code-session-id"),
+            axum::http::HeaderValue::from_static("cc-sess-42"),
+        )];
+        let response = forward(
+            &state,
+            &credential,
+            &forwarded,
+            None,
+            json!({
+                "model": "kimi-k3",
+                "max_tokens": 12000,
+                "messages": [{"role": "user", "content": "hi"}]
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            *seen_headers.lock().await,
+            vec![Some("cc-sess-42".into()), Some("cc-sess-42".into())]
+        );
+        assert_eq!(*seen_limits.lock().await, vec![Some(12000), Some(4000)]);
     }
 }
