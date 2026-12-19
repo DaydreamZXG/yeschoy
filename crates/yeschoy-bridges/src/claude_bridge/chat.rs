@@ -37,6 +37,10 @@ use crate::{
             inject_openai_stream_include_usage, make_default_adaptive_thinking_explicit,
             openai_to_anthropic, resolve_reasoning_effort,
         },
+        transform_codex_chat_gemini_schema::adapt_chat_tools_for_gemini,
+        transform_codex_chat_moonshot_schema::{
+            upstream_requires_ref_sibling_all_of, wrap_ref_siblings_in_chat_tools,
+        },
     },
     tool_credentials::ToolCredential,
     tool_model_profile::{
@@ -47,6 +51,14 @@ use crate::{
 
 /// 非流式回复整段读进内存再翻译，给个上限。
 const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+fn requires_moonshot_ref_sibling_all_of(origin: &str) -> bool {
+    upstream_requires_ref_sibling_all_of(origin)
+        || reqwest::Url::parse(origin.trim())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|host| host == "kimi.ai" || host.ends_with(".kimi.ai"))
+}
 
 pub(super) fn applies(credential: &ToolCredential) -> bool {
     credential.claude_transport.as_deref()
@@ -103,6 +115,9 @@ fn to_chat_with_client_model(mut value: Value, client_model: Option<&str>) -> Op
     };
     let mut chat = anthropic_to_openai_with_reasoning_content(value, preserve_reasoning).ok()?;
     demote_mid_conversation_system_messages(&mut chat);
+    // Gemini 经 Chat 网关时工具参数落到只认字符串 enum 的旧字段，布尔/数值 enum 会触发 400；
+    // 仅对 Gemini 模型改写，其余模型保持逐字节不变。
+    adapt_chat_tools_for_gemini(&mut chat);
     if let Some(effort) = effort {
         if effort == "none" {
             // 显式关闭思考：支持 none 档或 DeepSeek 时显式落关；其余模型移除残留 reasoning_effort。
@@ -142,6 +157,9 @@ pub(super) async fn forward(
             "This request could not be converted for a Chat Completions relay.".into(),
         );
     };
+    if requires_moonshot_ref_sibling_all_of(&credential.origin) {
+        wrap_ref_siblings_in_chat_tools(&mut chat);
+    }
 
     let url = format!(
         "{}/chat/completions",
@@ -733,5 +751,50 @@ mod tests {
             vec![Some("cc-sess-42".into()), Some("cc-sess-42".into())]
         );
         assert_eq!(*seen_limits.lock().await, vec![Some(12000), Some(4000)]);
+    }
+
+    #[test]
+    fn gemini_tools_strip_non_string_enums_and_moonshot_ref_siblings_wrap_in_all_of() {
+        let mut request = json!({
+            "model": "gemini-3.1-pro",
+            "max_tokens": 256,
+            "tools": [{
+                "name": "create_worktree",
+                "description": "Create worktree",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "allowAsync": {"type": "boolean", "enum": [true]},
+                        "refProp": {"$ref": "#/$defs/item", "description": "item"}
+                    },
+                    "$defs": {
+                        "item": {"type": "string"}
+                    }
+                }
+            }],
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        let gemini = to_chat(request.clone()).unwrap();
+        let allow_async = &gemini["tools"][0]["function"]["parameters"]["properties"]["allowAsync"];
+        assert!(allow_async.get("enum").is_none(), "{allow_async}");
+        assert_eq!(allow_async["type"], "boolean");
+
+        request["model"] = json!("kimi-k3");
+        let mut kimi = to_chat(request).unwrap();
+        assert_eq!(
+            kimi["tools"][0]["function"]["parameters"]["properties"]["allowAsync"]["enum"],
+            json!([true])
+        );
+        assert!(requires_moonshot_ref_sibling_all_of(
+            "https://api.moonshot.cn"
+        ));
+        assert!(requires_moonshot_ref_sibling_all_of("https://api.kimi.com"));
+        assert!(requires_moonshot_ref_sibling_all_of("https://api.kimi.ai"));
+        assert!(!requires_moonshot_ref_sibling_all_of("https://yeschoy.com"));
+        wrap_ref_siblings_in_chat_tools(&mut kimi);
+        let ref_prop = &kimi["tools"][0]["function"]["parameters"]["properties"]["refProp"];
+        assert!(ref_prop.get("$ref").is_none(), "{ref_prop}");
+        assert_eq!(ref_prop["allOf"], json!([{"$ref": "#/$defs/item"}]));
+        assert_eq!(ref_prop["description"], "item");
     }
 }

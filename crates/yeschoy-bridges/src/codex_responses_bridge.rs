@@ -51,6 +51,9 @@ use crate::proxy::{
     providers::{
         codex_chat_common::fill_gemini_thought_signature_fallback,
         codex_chat_history::{record_responses_sse_stream, CodexChatHistoryStore},
+        codex_responses_arguments::dedupe_duplicate_argument_keys,
+        codex_responses_sse::stamp_sequence_numbers,
+        responses_late_arguments::create_late_arguments_repair_stream,
         streaming_codex_anthropic::{
             create_responses_sse_stream_from_anthropic_with_context,
             responses_sse_events_from_anthropic_message,
@@ -64,6 +67,10 @@ use crate::proxy::{
             build_codex_tool_context_from_request, chat_completion_to_response_with_context,
             chat_error_to_response_error, responses_to_chat_completions_with_reasoning,
             CodexToolContext,
+        },
+        transform_codex_chat_gemini_schema::adapt_chat_tools_for_gemini,
+        transform_codex_chat_moonshot_schema::{
+            upstream_requires_ref_sibling_all_of, wrap_ref_siblings_in_chat_tools,
         },
     },
     types::OptimizerConfig,
@@ -89,7 +96,7 @@ impl Converted {
         chat_completion_to_response_with_context(chat, &self.tool_context)
     }
 
-    /// 流式回程：Chat 的 SSE → Responses 的 SSE。
+    /// 流式回程：Chat 的 SSE → Responses 的 SSE（统一盖上单调递增 `sequence_number`）。
     ///
     /// 消费 `self`：上下文要交给流一直用到结束，借不出去。
     pub(crate) fn response_stream_from_chat<E>(
@@ -99,7 +106,10 @@ impl Converted {
     where
         E: std::error::Error + Send + 'static,
     {
-        create_responses_sse_stream_from_chat_with_context(stream, self.tool_context)
+        stamp_sequence_numbers(create_responses_sse_stream_from_chat_with_context(
+            stream,
+            self.tool_context,
+        ))
     }
 }
 
@@ -120,12 +130,16 @@ pub(crate) fn responses_to_chat(mut body: Value, model: &str) -> Result<Converte
         .pointer("/reasoning/effort")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    dedupe_duplicate_argument_keys(&mut body);
     // 别名不能发给中转：中转不认识我们铸的名字。
     body["model"] = Value::String(model.to_owned());
     // 仅对需要 `reasoning_content` 的家族（DeepSeek / Kimi / Moonshot / MiMo）保留该字段，
     // 避免向严格上游（如 Mistral）发送未知字段触发 422 `extra_forbidden`。
     let preserve_reasoning = crate::tool_model_profile::preserves_chat_reasoning_content(model);
     let mut chat = responses_to_chat_completions_with_reasoning(body, None, preserve_reasoning)?;
+    // Gemini 经 Chat 网关时工具参数落到只认字符串 enum 的旧字段，布尔/数值 enum 会触发 400；
+    // 仅对 Gemini 模型改写，其余模型的工具定义保持逐字节不变。
+    adapt_chat_tools_for_gemini(&mut chat);
     // Gemini 3+ 在 Chat 工具循环中要求当前轮第一个工具调用带 thought_signature；
     // 代理重启丢失内存缓存时补合规占位，避免 400。
     fill_gemini_thought_signature_fallback(&mut chat);
@@ -211,7 +225,7 @@ impl ConvertedMessages {
         anthropic_response_to_responses_with_context(message, &self.tool_context)
     }
 
-    /// 流式回程：Anthropic 的 SSE → Responses 的 SSE。
+    /// 流式回程：Anthropic 的 SSE → Responses 的 SSE（统一盖上单调递增 `sequence_number`）。
     pub(crate) fn response_stream_from_messages<E>(
         self,
         stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
@@ -219,7 +233,10 @@ impl ConvertedMessages {
     where
         E: std::error::Error + Send + 'static,
     {
-        create_responses_sse_stream_from_anthropic_with_context(stream, self.tool_context)
+        stamp_sequence_numbers(create_responses_sse_stream_from_anthropic_with_context(
+            stream,
+            self.tool_context,
+        ))
     }
 
     /// 客户端要的是流、站点却回了整条 message（有的网关不理会 `stream: true`）：
@@ -331,6 +348,7 @@ pub(crate) fn responses_to_messages(
     // 必须在转换**之前**从原始 Responses 体里抽，转换会把工具名拍平。
     let tool_context = build_codex_tool_context_from_request(&body);
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    dedupe_duplicate_argument_keys(&mut body);
     if let Some(object) = body.as_object_mut() {
         object.insert("model".into(), Value::String(model.to_owned()));
     }
@@ -673,10 +691,22 @@ async fn responses(
     let transport = transport_for(&credential, &model);
     // 最常见的一条路：原样透传、站点也不要会话标记。整段请求体用不着建树，
     // 长会话动辄几 MB，省下的是每次请求都要付的那次完整解析。
+    // 仅当非官方上游的原始字节中出现 `function_call` 且确实存在重复 JSON 键时，
+    // 才按「后值覆盖」合并参数避免火山方舟等严格上游永久 400；正常请求保持逐字节透传。
     if transport == CodexTransport::DirectResponses
         && crate::provider_presets::session_header(&credential.origin).is_none()
     {
-        return forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse).await;
+        let outgoing =
+            maybe_dedupe_direct_responses_bytes(&credential.origin, bytes, parsed.as_ref());
+        return forward_verbatim(
+            state,
+            &credential,
+            &app_headers,
+            &model,
+            outgoing,
+            accept_sse,
+        )
+        .await;
     }
     let mut body = match parsed {
         Some(body) => body,
@@ -691,8 +721,17 @@ async fn responses(
 
     match transport {
         CodexTransport::DirectResponses => {
-            return forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse)
-                .await;
+            let outgoing =
+                maybe_dedupe_direct_responses_bytes(&credential.origin, bytes, Some(&body));
+            return forward_verbatim(
+                state,
+                &credential,
+                &app_headers,
+                &model,
+                outgoing,
+                accept_sse,
+            )
+            .await;
         }
         CodexTransport::MessagesBridge => {
             return match responses_to_messages(body, &model) {
@@ -707,8 +746,17 @@ async fn responses(
                          fallback=direct_responses",
                         declined_reason(&declined)
                     );
-                    forward_verbatim(state, &credential, &app_headers, &model, bytes, accept_sse)
-                        .await
+                    let outgoing =
+                        maybe_dedupe_direct_responses_bytes(&credential.origin, bytes, None);
+                    forward_verbatim(
+                        state,
+                        &credential,
+                        &app_headers,
+                        &model,
+                        outgoing,
+                        accept_sse,
+                    )
+                    .await
                 }
             };
         }
@@ -726,6 +774,11 @@ async fn responses(
         Ok(converted) => converted,
         Err(failure) => return failure.into_response(),
     };
+    // Moonshot / Kimi 的 Chat Completions 接口按 draft-07 校验工具 schema，拒绝 `$ref` 带同级字段；
+    // 仅对命中 Moonshot / Kimi 域名的上游把 `$ref` 移进 `allOf`，其余上游保持逐字节不变。
+    if requires_moonshot_ref_sibling_all_of(&credential.origin) {
+        wrap_ref_siblings_in_chat_tools(&mut converted.chat);
+    }
     let stream = converted.stream;
     let url = format!(
         "{}/chat/completions",
@@ -998,9 +1051,9 @@ async fn forward_as_messages(
     };
     if converted.stream {
         let events = converted.response_events_from_message(&message);
-        return event_stream(futures::stream::iter(
+        return event_stream(stamp_sequence_numbers(futures::stream::iter(
             events.into_iter().map(Ok::<Bytes, std::io::Error>),
-        ));
+        )));
     }
     match converted.response_from_message(message) {
         Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
@@ -1080,10 +1133,55 @@ fn context_length_exceeded_error(bytes: &[u8]) -> Response {
     (StatusCode::BAD_REQUEST, axum::Json(mapped)).into_response()
 }
 
+fn requires_moonshot_ref_sibling_all_of(origin: &str) -> bool {
+    upstream_requires_ref_sibling_all_of(origin)
+        || reqwest::Url::parse(origin.trim())
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+            .is_some_and(|host| host == "kimi.ai" || host.ends_with(".kimi.ai"))
+}
+
+fn is_official_openai_origin(origin: &str) -> bool {
+    reqwest::Url::parse(origin.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "api.openai.com")
+}
+
+/// 原生 Responses 透传前的最小化参数键去重：
+/// OpenAI 官方接受重复 JSON 键，直接原样透传；其他上游只有在原始字节里真的出现
+/// `function_call` 且解析确认存在重复键时才重写，其余请求保持原字节一字不动。
+fn maybe_dedupe_direct_responses_bytes(
+    origin: &str,
+    bytes: Bytes,
+    parsed: Option<&Value>,
+) -> Bytes {
+    if is_official_openai_origin(origin)
+        || !bytes
+            .windows(b"function_call".len())
+            .any(|window| window == b"function_call")
+    {
+        return bytes;
+    }
+    let mut body = match parsed {
+        Some(value) => value.clone(),
+        None => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) => value,
+            Err(_) => return bytes,
+        },
+    };
+    if dedupe_duplicate_argument_keys(&mut body) == 0 {
+        return bytes;
+    }
+    serde_json::to_vec(&body).map(Bytes::from).unwrap_or(bytes)
+}
+
 /// 不需要转换的模型：请求体原样发给中转的 `/v1/responses`，响应原样回来。
 ///
 /// 原样是重点 —— 反序列化再序列化一遍会重排字段、丢掉未知字段，而
 /// `encrypted_content` 这类东西正是我们不认识也不该动的。
+/// 非 OpenAI 官方上游的成功 SSE 流套一层 `create_late_arguments_repair_stream`，
+/// 顺序正常的事件原样发出上游字节，仅在命中 MiniMax 迟到参数或 MiMo 空身份时修补。
 async fn forward_verbatim(
     state: &BridgeState,
     credential: &ToolCredential,
@@ -1118,6 +1216,34 @@ async fn forward_verbatim(
                 model,
                 upstream.status().as_u16(),
             );
+            let is_sse = upstream
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
+            if upstream.status().is_success()
+                && is_sse
+                && !is_official_openai_origin(&credential.origin)
+            {
+                verified(state);
+                let content_type = upstream
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("text/event-stream")
+                    .to_owned();
+                let chunks = upstream
+                    .bytes_stream()
+                    .map(|chunk| chunk.map_err(std::io::Error::other));
+                let repaired = create_late_arguments_repair_stream(chunks);
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(Body::from_stream(repaired))
+                    .unwrap_or_else(|_| {
+                        error(StatusCode::INTERNAL_SERVER_ERROR, "response failed")
+                    });
+            }
             relay(state, upstream)
         }
         Err(_) => error(StatusCode::BAD_GATEWAY, "upstream request failed"),
@@ -2965,5 +3091,257 @@ mod tests {
         assert!(flat["properties"].get("name").is_some(), "{flat}");
         assert!(flat["properties"].get("id").is_some(), "{flat}");
         assert!(flat.get("additionalProperties").is_none(), "{flat}");
+    }
+
+    #[tokio::test]
+    async fn converted_codex_streams_stamp_monotonic_sequence_numbers() {
+        // ChatBridge SSE 出口必须为每个事件盖上从 0 开始单调递增的 sequence_number。
+        let (chat_origin, _rx) = stub_upstream("text/event-stream", CHAT_SSE).await;
+        let state = pointed_at(&chat_origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "kimi-k3", "stream": true, "input": "hi"}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let events: Vec<Value> = std::str::from_utf8(&body)
+            .unwrap()
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .filter_map(|data| serde_json::from_str(data).ok())
+            .collect();
+        assert!(!events.is_empty());
+        let seqs: Vec<Option<u64>> = events
+            .iter()
+            .map(|e| e.get("sequence_number").and_then(Value::as_u64))
+            .collect();
+        let expected: Vec<Option<u64>> = (0..events.len() as u64).map(Some).collect();
+        assert_eq!(
+            seqs, expected,
+            "ChatBridge SSE sequence_number 必须连续单调"
+        );
+
+        // MessagesBridge 流式出口与 JSON-to-SSE 回退同样必须带连续单调 sequence_number。
+        const ANTHROPIC_SSE: &str = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-fable-5\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        let (msg_origin, _rx) = stub_upstream("text/event-stream", ANTHROPIC_SSE).await;
+        let state = pointed_at(&msg_origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "claude-fable-5", "stream": true, "input": "hi"}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let events: Vec<Value> = std::str::from_utf8(&body)
+            .unwrap()
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .filter_map(|data| serde_json::from_str(data).ok())
+            .collect();
+        assert!(!events.is_empty());
+        let seqs: Vec<Option<u64>> = events
+            .iter()
+            .map(|e| e.get("sequence_number").and_then(Value::as_u64))
+            .collect();
+        let expected: Vec<Option<u64>> = (0..events.len() as u64).map(Some).collect();
+        assert_eq!(
+            seqs, expected,
+            "MessagesBridge SSE sequence_number 必须连续单调"
+        );
+    }
+
+    #[test]
+    fn gemini_chat_tools_drop_non_string_enums_while_other_models_stay_identical() {
+        let request = json!({
+            "model": "gemini-3.1-pro",
+            "tools": [{
+                "type": "function",
+                "name": "create_worktree",
+                "description": "Create worktree",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "allowAsync": {"type": "boolean", "enum": [true]}
+                    }
+                }
+            }],
+            "input": [{"role": "user", "content": "hi"}]
+        });
+        let gemini = responses_to_chat(request.clone(), "gemini-3.1-pro").unwrap();
+        let allow_async =
+            &gemini.chat["tools"][0]["function"]["parameters"]["properties"]["allowAsync"];
+        assert!(allow_async.get("enum").is_none(), "{allow_async}");
+        assert_eq!(allow_async["type"], "boolean");
+        assert!(allow_async["description"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("true"));
+
+        let other = responses_to_chat(request, "kimi-k3").unwrap();
+        assert_eq!(
+            other.chat["tools"][0]["function"]["parameters"]["properties"]["allowAsync"]["enum"],
+            json!([true])
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_responses_dedupes_repeated_argument_keys_and_preserves_clean_bytes() {
+        let (origin, mut received) = stub_upstream(
+            "application/json",
+            r#"{"object":"response","output":[],"status":"completed"}"#,
+        )
+        .await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        // 无重复键的 function_call 必须保持逐字节原样透传。
+        let clean_body = concat!(
+            "{\"model\":\"gpt-5.6-sol\",  \"input\":[{\"type\":\"function_call\",",
+            "\"call_id\":\"c1\",\"name\":\"search\",\"arguments\":\"{\\\"b\\\":2,\\\"a\\\":1}\"}]}"
+        );
+        let resp = dispatch(
+            State(shared.clone()),
+            Request::builder()
+                .method("POST")
+                .uri("/codex/v1/responses")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(clean_body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let (_path, arrived) = received.recv().await.unwrap();
+        assert_eq!(std::str::from_utf8(&arrived).unwrap(), clean_body);
+
+        // 含重复键的 function_call.arguments 按后值覆盖合并，防止严格上游（如火山方舟）永久 400。
+        let dup_body = json!({
+            "model": "gpt-5.6-sol",
+            "input": [{
+                "type": "function_call",
+                "call_id": "c2",
+                "name": "web_run",
+                "arguments": r#"{"time":null,"time":"later","limit":10}"#
+            }]
+        })
+        .to_string();
+        let resp = dispatch(
+            State(shared),
+            Request::builder()
+                .method("POST")
+                .uri("/codex/v1/responses")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(dup_body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let (_path, arrived) = received.recv().await.unwrap();
+        let parsed: Value = serde_json::from_slice(&arrived).unwrap();
+        assert_eq!(
+            parsed["input"][0]["arguments"],
+            r#"{"limit":10,"time":"later"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_responses_sse_repairs_mimo_empty_identity_and_late_arguments() {
+        const BROKEN_SSE: &str = concat!(
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"\"}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"\",\"name\":\"\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"\",\"name\":\"\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}]}}\n\n",
+        );
+        let (origin, _rx) = stub_upstream("text/event-stream", BROKEN_SSE).await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "gpt-5.6-sol", "stream": true, "input": "read a.rs"}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let events: Vec<Value> = std::str::from_utf8(&body)
+            .unwrap()
+            .split("\n\n")
+            .filter_map(|block| block.lines().find_map(|line| line.strip_prefix("data: ")))
+            .filter_map(|data| serde_json::from_str(data).ok())
+            .collect();
+        let done_item = events
+            .iter()
+            .find(|e| e["type"] == "response.output_item.done")
+            .expect("output_item.done");
+        assert_eq!(done_item["item"]["name"], "read_file");
+        assert_eq!(done_item["item"]["call_id"], "call_1");
+        assert_eq!(done_item["item"]["arguments"], r#"{"path":"a.rs"}"#);
+    }
+
+    #[test]
+    fn moonshot_ref_sibling_rewrite_covers_kimi_and_moonshot_origins() {
+        assert!(requires_moonshot_ref_sibling_all_of(
+            "https://api.moonshot.cn"
+        ));
+        assert!(requires_moonshot_ref_sibling_all_of(
+            "https://api.moonshot.ai"
+        ));
+        assert!(requires_moonshot_ref_sibling_all_of("https://api.kimi.com"));
+        assert!(requires_moonshot_ref_sibling_all_of("https://api.kimi.ai"));
+        assert!(!requires_moonshot_ref_sibling_all_of("https://yeschoy.com"));
+
+        let mut converted = responses_to_chat(
+            json!({
+                "model": "kimi-k3",
+                "tools": [{
+                    "type": "function",
+                    "name": "automation_update",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "schedule": {"$ref": "#/$defs/sched", "type": "string"}
+                        },
+                        "$defs": {
+                            "sched": {"type": "string"}
+                        }
+                    }
+                }],
+                "input": [{"role": "user", "content": "hi"}]
+            }),
+            "kimi-k3",
+        )
+        .unwrap();
+        wrap_ref_siblings_in_chat_tools(&mut converted.chat);
+        let schedule =
+            &converted.chat["tools"][0]["function"]["parameters"]["properties"]["schedule"];
+        assert!(schedule.get("$ref").is_none(), "{schedule}");
+        assert_eq!(schedule["allOf"], json!([{"$ref": "#/$defs/sched"}]));
+        assert_eq!(schedule["type"], "string");
     }
 }

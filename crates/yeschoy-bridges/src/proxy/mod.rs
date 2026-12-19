@@ -36,10 +36,9 @@ pub(crate) mod usage;
 mod tests {
     use sha2::{Digest, Sha256};
 
-    /// 这块代码只有两个门，一个应用家族一个：Codex 的
-    /// `codex_responses_bridge.rs`、Claude 的 `claude_bridge/chat.rs`。别的文件
-    /// 要用协议转换，走这两个文件里我们自己写的入口。这样将来把这块换成自己写
-    /// 的实现时，要改的只有这两个文件。
+    /// 这块代码只开三扇门，按协议边界隔离：Codex 的 `codex_responses_bridge.rs`，
+    /// 以及 Claude 的 `claude_bridge/chat.rs` 与 `claude_bridge/responses.rs`。
+    /// 别的文件要用协议转换，走这几个文件里我们自己写的入口。
     #[test]
     fn only_the_bridges_reach_into_the_vendored_code() {
         fn visit(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
@@ -111,7 +110,12 @@ mod tests {
         (
             "providers/codex_compaction.rs",
             include_str!("providers/codex_compaction.rs"),
-            "1a6102b612ee1fc871e0fcf4ed75d43794267e2b6c7fbe4441c917d30014add5",
+            "7308bd29dd78dd08d3dd2fc8e57c3b2e708f3c6e103587423bb9f7534fd6e323",
+        ),
+        (
+            "providers/codex_responses_arguments.rs",
+            include_str!("providers/codex_responses_arguments.rs"),
+            "a1f117571180471fe0303c1f8bab32050067b8b720057d52003e7af7eee1beee",
         ),
         (
             "providers/codex_responses_sse.rs",
@@ -129,6 +133,11 @@ mod tests {
             "8607e9bd5bd48f404eda3755711614293b7851b457bbca5360fd5e1c745cfb30",
         ),
         (
+            "providers/responses_late_arguments.rs",
+            include_str!("providers/responses_late_arguments.rs"),
+            "2f742e19c6504546bebc2c2136282cc97b5823baa4827e1a26f4bcc3cf952526",
+        ),
+        (
             "providers/streaming.rs",
             include_str!("providers/streaming.rs"),
             "b730878b336b4780bba05435d7bee61623a00c237de3fb8fc1b755d1a624d5f1",
@@ -144,9 +153,19 @@ mod tests {
             "b1c6e0a67e770fd63e8ea7749060fc011b436c6d0d140f41fd5a74cb70e6f60b",
         ),
         (
+            "providers/streaming_responses.rs",
+            include_str!("providers/streaming_responses.rs"),
+            "eb39a1a62d309f9d706c6e866f6cc8f86d6a8b00998888b3ce5a590d01629b05",
+        ),
+        (
+            "providers/streaming_responses/tests.rs",
+            include_str!("providers/streaming_responses/tests.rs"),
+            "803657a4affab76cd8e5954bd13d82cb9227377684b201618a3dff22565d7506",
+        ),
+        (
             "providers/transform.rs",
             include_str!("providers/transform.rs"),
-            "53cb7051c227421deceed7b3e1cf7b6ddf942954f9a8c1356203dcb67e473ca8",
+            "ba16bf1ad5cb99bf86951d21f3f022773b6b94883640a702ee2ab06709edfeb7",
         ),
         (
             "providers/transform_codex_anthropic.rs",
@@ -156,12 +175,22 @@ mod tests {
         (
             "providers/transform_codex_chat.rs",
             include_str!("providers/transform_codex_chat.rs"),
-            "296219082086b62a89ed1bb58779565fa7875d67a1f681e3954d11b26a410e31",
+            "219e39d0d13bf58c79e102f4d0a839637fde1ddb3ecdb530608c25b0695645ab",
         ),
         (
             "providers/transform_codex_chat/tests.rs",
             include_str!("providers/transform_codex_chat/tests.rs"),
             "dffeeeedba6735c38d0c05f1596aff5f6ffa61200b0a62a6f8b93d793156ef44",
+        ),
+        (
+            "providers/transform_codex_chat_gemini_schema.rs",
+            include_str!("providers/transform_codex_chat_gemini_schema.rs"),
+            "0623918514645f59fb49c7cf46642bb896bd2fde93da9caaa8dcfdbc75d2a91c",
+        ),
+        (
+            "providers/transform_codex_chat_moonshot_schema.rs",
+            include_str!("providers/transform_codex_chat_moonshot_schema.rs"),
+            "b4496d32a70ca312a5b47588064686d98b02d6b480fd34126ceb8a651a6ad5b2",
         ),
         (
             "providers/transform_responses.rs",
@@ -176,7 +205,7 @@ mod tests {
         (
             "sse.rs",
             include_str!("sse.rs"),
-            "e811d69ffeff3efb9954a23d22932a4cc6972f39c6b294f077b8dd1ab59399a3",
+            "b72af790534be0ed3793459cad60c28ea3c930b3d6758aa3cd3b88c79cb01cb1",
         ),
         (
             "thinking_optimizer.rs",

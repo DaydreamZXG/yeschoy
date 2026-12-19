@@ -374,8 +374,11 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
     }
     // 最常见的一条路：只换掉顶层的 model，其余字节原样发走。长会话的请求体
     // 动辄几 MB，整段建树再序列化是每次请求都要付的钱。会话标记要读整段对话
-    // 算指纹，要标记的站只能走完整解析。
+    // 算指纹，DeepSeek 官方 Anthropic 端点在 thinking.type=disabled 时拒绝同时带
+    // effort 字段，这两类站走完整解析。
+    let is_deepseek_official = is_deepseek_official_anthropic_origin(&upstream_credential.origin);
     let fast = parsed.is_none()
+        && !is_deepseek_official
         && crate::provider_presets::session_header(&upstream_credential.origin).is_none();
     let outgoing = match fast.then(|| with_model(&body, &model)).flatten() {
         Some(bytes) => Outgoing::Raw(Bytes::from(bytes)),
@@ -384,6 +387,9 @@ async fn messages(state: &BridgeState, request: Request<Body>) -> Response {
                 return error(StatusCode::BAD_REQUEST, "invalid request");
             };
             value["model"] = json!(model);
+            if is_deepseek_official {
+                strip_deepseek_disabled_thinking_effort(&mut value);
+            }
             Outgoing::Json(value)
         }
     };
@@ -543,6 +549,36 @@ async fn count_tokens(state: &BridgeState, request: Request<Body>) -> Response {
         Body::from(json!({ "input_tokens": estimate.tokens }).to_string()),
     )
         .into_response()
+}
+
+fn is_deepseek_official_anthropic_origin(origin: &str) -> bool {
+    reqwest::Url::parse(origin.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "api.deepseek.com")
+}
+
+/// DeepSeek 官方 Anthropic 兼容端点把 `thinking: { type: "disabled" }` 与
+/// `output_config.effort` / `reasoning_effort` 视为互斥，同时发会返回 400
+/// （Claude Code 子代理/分类器常带 `thinking.type = "disabled"` 且残留 effort）。
+/// 尊重客户端关闭思考的意图，移除冲突的 effort 字段。
+fn strip_deepseek_disabled_thinking_effort(body: &mut Value) -> bool {
+    if body.pointer("/thinking/type").and_then(Value::as_str) != Some("disabled") {
+        return false;
+    }
+    let mut changed = false;
+    if let Some(output_config) = body.get_mut("output_config").and_then(Value::as_object_mut) {
+        changed |= output_config.remove("effort").is_some();
+        if output_config.is_empty() {
+            if let Some(root) = body.as_object_mut() {
+                root.remove("output_config");
+            }
+        }
+    }
+    if let Some(root) = body.as_object_mut() {
+        changed |= root.remove("reasoning_effort").is_some();
+    }
+    changed
 }
 
 /// 上游密钥怎么带：Claude Desktop 一向用 `Authorization: Bearer`，Claude Code
@@ -2019,5 +2055,55 @@ mod tests {
         );
         server.abort();
         let _ = server.await;
+    }
+
+    #[test]
+    fn deepseek_official_anthropic_strips_conflicting_effort_only_when_thinking_disabled() {
+        assert!(is_deepseek_official_anthropic_origin(
+            "https://api.deepseek.com"
+        ));
+        assert!(is_deepseek_official_anthropic_origin(
+            "https://api.deepseek.com/"
+        ));
+        assert!(!is_deepseek_official_anthropic_origin(
+            "https://yeschoy.com"
+        ));
+
+        // thinking.type == "disabled" 且仅有 output_config.effort → 删掉空 output_config 和 reasoning_effort
+        let mut body = json!({
+            "model": "deepseek-chat",
+            "thinking": {"type": "disabled"},
+            "output_config": {"effort": "high"},
+            "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        assert!(strip_deepseek_disabled_thinking_effort(&mut body));
+        assert!(body.get("output_config").is_none(), "{body}");
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+        assert_eq!(body["thinking"]["type"], "disabled");
+
+        // output_config 含其他字段时保留其他字段，只删 effort
+        let mut with_other = json!({
+            "model": "deepseek-chat",
+            "thinking": {"type": "disabled"},
+            "output_config": {"effort": "medium", "format": {"type": "json_schema"}},
+            "messages": []
+        });
+        assert!(strip_deepseek_disabled_thinking_effort(&mut with_other));
+        assert!(with_other["output_config"].get("effort").is_none());
+        assert_eq!(
+            with_other["output_config"]["format"],
+            json!({"type": "json_schema"})
+        );
+
+        // thinking 非 disabled 时不动
+        let mut enabled = json!({
+            "model": "deepseek-chat",
+            "thinking": {"type": "adaptive"},
+            "output_config": {"effort": "high"},
+            "messages": []
+        });
+        assert!(!strip_deepseek_disabled_thinking_effort(&mut enabled));
+        assert_eq!(enabled["output_config"]["effort"], "high");
     }
 }

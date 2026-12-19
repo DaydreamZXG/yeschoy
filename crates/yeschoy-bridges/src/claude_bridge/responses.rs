@@ -6,10 +6,8 @@
 //! 把 Anthropic Messages 请求转换为 OpenAI Responses 请求发给站点的 `/v1/responses`，
 //! 再把流式 SSE 或非流式 JSON 响应无损转回 Anthropic Messages 格式。
 //!
-//! 协议结构转换复用 vendored 的 `crate::proxy::providers::transform_responses` 与
-//! `reasoning_bridge`；本文件负责请求参数规整、流式 SSE 翻译与 Anthropic 错误适配。
-
-use std::collections::HashMap;
+//! 协议结构转换与流式 SSE 翻译复用 vendored 的 `crate::proxy::providers::transform_responses`、
+//! `streaming_responses` 与 `responses_late_arguments`；本文件负责请求参数规整与 Anthropic 错误适配。
 
 use crate::net_route::SendWithFallback;
 use axum::{
@@ -33,24 +31,17 @@ use crate::{
         },
         BridgeState,
     },
-    proxy::{
-        providers::{
-            reasoning_bridge::{encode_openai_reasoning_item, reasoning_summary_text},
-            streaming::hold_block_stops_until_next_event,
-            transform::{
-                is_openai_o_series, make_default_adaptive_thinking_explicit,
-                resolve_reasoning_effort,
-            },
-            transform_responses::{
-                anthropic_to_responses, anthropic_web_search_max_uses,
-                anthropic_web_search_tool_name, build_anthropic_usage_from_responses,
-                demote_mid_conversation_system_messages, derive_stable_responses_prompt_cache_key,
-                map_responses_stop_reason, output_text_with_url_citations,
-                responses_to_anthropic_with_web_search_options,
-                sanitize_anthropic_tool_use_input_json, text_with_url_citations,
-            },
+    proxy::providers::{
+        responses_late_arguments::create_late_arguments_repair_stream,
+        streaming_responses::create_anthropic_sse_stream_from_responses_with_web_search_options,
+        transform::{
+            is_openai_o_series, make_default_adaptive_thinking_explicit, resolve_reasoning_effort,
         },
-        sse::{strip_sse_field, SseBuffer},
+        transform_responses::{
+            anthropic_to_responses, anthropic_web_search_max_uses, anthropic_web_search_tool_name,
+            demote_mid_conversation_system_messages, derive_stable_responses_prompt_cache_key,
+            responses_to_anthropic_with_web_search_options, sanitize_anthropic_tool_use_input_json,
+        },
     },
     tool_credentials::ToolCredential,
     tool_model_profile,
@@ -674,815 +665,9 @@ fn emit_anthropic_content_block_sse(block: &Value, index: usize, events: &mut Ve
     }
 }
 
-/// 已流式输出完正文后，对 `output_item.done` 附带的 `url_citation` 注释生成未重复的来源后缀。
-fn trailing_url_citations_delta(part: &Value) -> Option<String> {
-    let raw_text = part.get("text").and_then(Value::as_str)?;
-    let annotations = part.get("annotations").and_then(Value::as_array)?;
-    if annotations.is_empty() {
-        return None;
-    }
-    let stripped: Vec<Value> = annotations
-        .iter()
-        .cloned()
-        .map(|mut ann| {
-            if let Some(obj) = ann.as_object_mut() {
-                obj.remove("start_index");
-                obj.remove("end_index");
-            }
-            ann
-        })
-        .collect();
-    let rendered = text_with_url_citations(raw_text, &stripped);
-    rendered
-        .strip_prefix(raw_text)
-        .filter(|suffix| !suffix.is_empty())
-        .map(str::to_owned)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ActiveBlockKind {
-    Thinking,
-    Text,
-    ToolUse,
-}
-
-struct ActiveBlock {
-    index: usize,
-    kind: ActiveBlockKind,
-    item_key: Option<String>,
-}
-
-struct BufferedToolCall {
-    call_id: String,
-    name: String,
-    args: String,
-    completed: bool,
-}
-
-struct ResponsesToAnthropicState {
-    message_id: String,
-    model: String,
-    web_search_name: Option<String>,
-    max_web_search_uses: Option<u64>,
-    web_search_seen: u64,
-    web_search_count: u64,
-    message_started: bool,
-    message_stopped: bool,
-    next_block_index: usize,
-    active_block: Option<ActiveBlock>,
-    has_tool_use: bool,
-    emitted_delta_items: HashMap<String, bool>,
-    buffered_tool_calls: HashMap<String, BufferedToolCall>,
-    buffered_tool_order: Vec<String>,
-}
-
-impl ResponsesToAnthropicState {
-    fn new(
-        model: String,
-        web_search_name: Option<String>,
-        max_web_search_uses: Option<u64>,
-    ) -> Self {
-        Self {
-            message_id: "msg_responses".into(),
-            model,
-            web_search_name,
-            max_web_search_uses,
-            web_search_seen: 0,
-            web_search_count: 0,
-            message_started: false,
-            message_stopped: false,
-            next_block_index: 0,
-            active_block: None,
-            has_tool_use: false,
-            emitted_delta_items: HashMap::new(),
-            buffered_tool_calls: HashMap::new(),
-            buffered_tool_order: Vec::new(),
-        }
-    }
-
-    fn ensure_message_start(&mut self, out: &mut Vec<Bytes>) {
-        if self.message_started {
-            return;
-        }
-        self.message_started = true;
-        out.push(format_sse(
-            "message_start",
-            &json!({
-                "type": "message_start",
-                "message": {
-                    "id": self.message_id,
-                    "type": "message",
-                    "role": "assistant",
-                    "model": self.model,
-                    "content": [],
-                    "stop_reason": null,
-                    "stop_sequence": null,
-                    "usage": { "input_tokens": 0, "output_tokens": 0 }
-                }
-            }),
-        ));
-    }
-
-    fn close_active_block(&mut self, out: &mut Vec<Bytes>) {
-        if let Some(active) = self.active_block.take() {
-            out.push(format_sse(
-                "content_block_stop",
-                &json!({
-                    "type": "content_block_stop",
-                    "index": active.index
-                }),
-            ));
-        }
-    }
-
-    fn emit_complete_tool_use(
-        &mut self,
-        call_id: &str,
-        name: &str,
-        raw_args: &str,
-        out: &mut Vec<Bytes>,
-    ) {
-        self.ensure_message_start(out);
-        self.close_active_block(out);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        self.has_tool_use = true;
-        let args = if raw_args.trim().is_empty() {
-            "{}".to_owned()
-        } else {
-            sanitize_anthropic_tool_use_input_json(name, raw_args)
-        };
-        out.push(format_sse(
-            "content_block_start",
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": call_id,
-                    "name": name,
-                    "input": {}
-                }
-            }),
-        ));
-        out.push(format_sse(
-            "content_block_delta",
-            &json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": { "type": "input_json_delta", "partial_json": args }
-            }),
-        ));
-        out.push(format_sse(
-            "content_block_stop",
-            &json!({ "type": "content_block_stop", "index": index }),
-        ));
-    }
-
-    fn drain_completed_buffered_tool_calls(&mut self, out: &mut Vec<Bytes>) {
-        if self
-            .active_block
-            .as_ref()
-            .is_some_and(|active| active.kind == ActiveBlockKind::ToolUse)
-        {
-            return;
-        }
-        let mut remaining = Vec::with_capacity(self.buffered_tool_order.len());
-        let order = std::mem::take(&mut self.buffered_tool_order);
-        for key in order {
-            let ready = self
-                .buffered_tool_calls
-                .get(&key)
-                .is_some_and(|entry| entry.completed);
-            if ready {
-                if let Some(entry) = self.buffered_tool_calls.remove(&key) {
-                    self.emit_complete_tool_use(&entry.call_id, &entry.name, &entry.args, out);
-                }
-            } else if self.buffered_tool_calls.contains_key(&key) {
-                remaining.push(key);
-            }
-        }
-        self.buffered_tool_order = remaining;
-    }
-
-    fn flush_all_buffered_tool_calls(&mut self, out: &mut Vec<Bytes>) {
-        let order = std::mem::take(&mut self.buffered_tool_order);
-        for key in order {
-            if let Some(entry) = self.buffered_tool_calls.remove(&key) {
-                self.emit_complete_tool_use(&entry.call_id, &entry.name, &entry.args, out);
-            }
-        }
-    }
-
-    fn open_thinking_block(&mut self, item_key: Option<String>, out: &mut Vec<Bytes>) -> usize {
-        self.ensure_message_start(out);
-        if let Some(active) = &self.active_block {
-            if active.kind == ActiveBlockKind::Thinking
-                && (item_key.is_none() || active.item_key == item_key || active.item_key.is_none())
-            {
-                return active.index;
-            }
-        }
-        self.close_active_block(out);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        out.push(format_sse(
-            "content_block_start",
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": { "type": "thinking", "thinking": "" }
-            }),
-        ));
-        self.active_block = Some(ActiveBlock {
-            index,
-            kind: ActiveBlockKind::Thinking,
-            item_key,
-        });
-        index
-    }
-
-    fn open_text_block(&mut self, item_key: Option<String>, out: &mut Vec<Bytes>) -> usize {
-        self.ensure_message_start(out);
-        if let Some(active) = &self.active_block {
-            if active.kind == ActiveBlockKind::Text
-                && (item_key.is_none() || active.item_key == item_key || active.item_key.is_none())
-            {
-                return active.index;
-            }
-        }
-        self.close_active_block(out);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        out.push(format_sse(
-            "content_block_start",
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": { "type": "text", "text": "" }
-            }),
-        ));
-        self.active_block = Some(ActiveBlock {
-            index,
-            kind: ActiveBlockKind::Text,
-            item_key,
-        });
-        index
-    }
-
-    fn open_tool_use_block(
-        &mut self,
-        item_key: Option<String>,
-        call_id: &str,
-        name: &str,
-        out: &mut Vec<Bytes>,
-    ) -> usize {
-        self.ensure_message_start(out);
-        if let Some(active) = &self.active_block {
-            if active.kind == ActiveBlockKind::ToolUse
-                && item_key.is_some()
-                && active.item_key == item_key
-            {
-                return active.index;
-            }
-        }
-        self.close_active_block(out);
-        let index = self.next_block_index;
-        self.next_block_index += 1;
-        self.has_tool_use = true;
-        out.push(format_sse(
-            "content_block_start",
-            &json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": call_id,
-                    "name": name,
-                    "input": {}
-                }
-            }),
-        ));
-        self.active_block = Some(ActiveBlock {
-            index,
-            kind: ActiveBlockKind::ToolUse,
-            item_key,
-        });
-        index
-    }
-
-    fn item_key_from_event(event: &Value) -> Option<String> {
-        event
-            .get("item_id")
-            .and_then(Value::as_str)
-            .or_else(|| event.pointer("/item/id").and_then(Value::as_str))
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                event
-                    .get("output_index")
-                    .and_then(Value::as_u64)
-                    .map(|idx| format!("out:{idx}"))
-            })
-    }
-
-    fn handle_event(&mut self, event_name: Option<&str>, data: &Value, out: &mut Vec<Bytes>) {
-        let kind = data
-            .get("type")
-            .and_then(Value::as_str)
-            .or(event_name)
-            .unwrap_or_default();
-
-        match kind {
-            "response.created" | "response.in_progress" => {
-                if let Some(id) = data.pointer("/response/id").and_then(Value::as_str) {
-                    if !id.is_empty() {
-                        self.message_id = id.to_owned();
-                    }
-                }
-                if let Some(model) = data.pointer("/response/model").and_then(Value::as_str) {
-                    if !model.is_empty() {
-                        self.model = model.to_owned();
-                    }
-                }
-                self.ensure_message_start(out);
-            }
-            "response.output_item.added" => {
-                let item_key = Self::item_key_from_event(data);
-                let Some(item) = data.get("item") else {
-                    return;
-                };
-                match item.get("type").and_then(Value::as_str) {
-                    Some("reasoning") => {
-                        self.open_thinking_block(item_key, out);
-                    }
-                    Some("function_call") => {
-                        let call_id = item
-                            .get("call_id")
-                            .or_else(|| item.get("id"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("call_0");
-                        let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-                        let other_tool_active = self.active_block.as_ref().is_some_and(|active| {
-                            active.kind == ActiveBlockKind::ToolUse && active.item_key != item_key
-                        });
-                        // 并行工具调用交错到来或 `Read` 需要收尾清洗 `pages: ""` 时，
-                        // 先按 `item_key` 独立缓冲，避免把参数碎片错拼到另一个 tool_use 块里。
-                        if other_tool_active || name == "Read" {
-                            let key = item_key.unwrap_or_else(|| call_id.to_owned());
-                            if !self.buffered_tool_calls.contains_key(&key) {
-                                self.buffered_tool_order.push(key.clone());
-                            }
-                            self.buffered_tool_calls.insert(
-                                key,
-                                BufferedToolCall {
-                                    call_id: call_id.to_owned(),
-                                    name: name.to_owned(),
-                                    args: String::new(),
-                                    completed: false,
-                                },
-                            );
-                        } else {
-                            self.open_tool_use_block(item_key, call_id, name, out);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                let delta = data
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if delta.is_empty() {
-                    return;
-                }
-                let item_key = Self::item_key_from_event(data);
-                if let Some(ref key) = item_key {
-                    self.emitted_delta_items.insert(key.clone(), true);
-                }
-                let index = self.open_thinking_block(item_key, out);
-                out.push(format_sse(
-                    "content_block_delta",
-                    &json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": { "type": "thinking_delta", "thinking": delta }
-                    }),
-                ));
-            }
-            "response.output_text.delta" | "response.refusal.delta" => {
-                let delta = data
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if delta.is_empty() {
-                    return;
-                }
-                let item_key = Self::item_key_from_event(data);
-                if let Some(ref key) = item_key {
-                    self.emitted_delta_items.insert(key.clone(), true);
-                }
-                let index = self.open_text_block(item_key, out);
-                out.push(format_sse(
-                    "content_block_delta",
-                    &json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": { "type": "text_delta", "text": delta }
-                    }),
-                ));
-            }
-            "response.function_call_arguments.delta" => {
-                let delta = data
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if delta.is_empty() {
-                    return;
-                }
-                let item_key = Self::item_key_from_event(data);
-                if let Some(ref key) = item_key {
-                    if let Some(buffered) = self.buffered_tool_calls.get_mut(key) {
-                        buffered.args.push_str(delta);
-                        return;
-                    }
-                }
-                let matches_active_tool = self.active_block.as_ref().is_some_and(|active| {
-                    active.kind == ActiveBlockKind::ToolUse
-                        && (item_key.is_none()
-                            || active.item_key.is_none()
-                            || active.item_key == item_key)
-                });
-                if matches_active_tool {
-                    if let Some(ref key) = item_key {
-                        self.emitted_delta_items.insert(key.clone(), true);
-                    }
-                    let index = self.active_block.as_ref().unwrap().index;
-                    out.push(format_sse(
-                        "content_block_delta",
-                        &json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": { "type": "input_json_delta", "partial_json": delta }
-                        }),
-                    ));
-                    return;
-                }
-                if self
-                    .active_block
-                    .as_ref()
-                    .is_some_and(|active| active.kind == ActiveBlockKind::ToolUse)
-                {
-                    if let Some(key) = item_key {
-                        self.buffered_tool_order.push(key.clone());
-                        self.buffered_tool_calls.insert(
-                            key,
-                            BufferedToolCall {
-                                call_id: "call_0".into(),
-                                name: String::new(),
-                                args: delta.to_owned(),
-                                completed: false,
-                            },
-                        );
-                        return;
-                    }
-                }
-                if let Some(ref key) = item_key {
-                    self.emitted_delta_items.insert(key.clone(), true);
-                }
-                let index = self.open_tool_use_block(item_key, "call_0", "", out);
-                out.push(format_sse(
-                    "content_block_delta",
-                    &json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": { "type": "input_json_delta", "partial_json": delta }
-                    }),
-                ));
-            }
-            "response.output_item.done" => {
-                let item_key = Self::item_key_from_event(data);
-                let had_deltas = item_key
-                    .as_ref()
-                    .and_then(|key| self.emitted_delta_items.get(key))
-                    .copied()
-                    .unwrap_or(false);
-                let Some(item) = data.get("item") else {
-                    self.close_active_block(out);
-                    self.drain_completed_buffered_tool_calls(out);
-                    return;
-                };
-                match item.get("type").and_then(Value::as_str) {
-                    Some("reasoning") => {
-                        let summary_text = reasoning_summary_text(item);
-                        let signature = encode_openai_reasoning_item(item);
-                        if !had_deltas && !summary_text.is_empty() {
-                            let index = self.open_thinking_block(item_key.clone(), out);
-                            out.push(format_sse(
-                                "content_block_delta",
-                                &json!({
-                                    "type": "content_block_delta",
-                                    "index": index,
-                                    "delta": { "type": "thinking_delta", "thinking": summary_text }
-                                }),
-                            ));
-                        }
-                        if let Some(signature) = signature {
-                            let index = self.open_thinking_block(item_key, out);
-                            out.push(format_sse(
-                                "content_block_delta",
-                                &json!({
-                                    "type": "content_block_delta",
-                                    "index": index,
-                                    "delta": { "type": "signature_delta", "signature": signature }
-                                }),
-                            ));
-                        }
-                        self.close_active_block(out);
-                        self.drain_completed_buffered_tool_calls(out);
-                    }
-                    Some("message") => {
-                        if let Some(parts) = item.get("content").and_then(Value::as_array) {
-                            if !had_deltas {
-                                for part in parts {
-                                    let text = match part.get("type").and_then(Value::as_str) {
-                                        Some("output_text") => output_text_with_url_citations(part),
-                                        Some("refusal") => part
-                                            .get("refusal")
-                                            .and_then(Value::as_str)
-                                            .filter(|t| !t.is_empty())
-                                            .map(str::to_owned),
-                                        _ => None,
-                                    };
-                                    if let Some(text) = text.filter(|t| !t.is_empty()) {
-                                        let index = self.open_text_block(item_key.clone(), out);
-                                        out.push(format_sse(
-                                            "content_block_delta",
-                                            &json!({
-                                                "type": "content_block_delta",
-                                                "index": index,
-                                                "delta": { "type": "text_delta", "text": text }
-                                            }),
-                                        ));
-                                    }
-                                }
-                            } else {
-                                for part in parts {
-                                    if part.get("type").and_then(Value::as_str)
-                                        == Some("output_text")
-                                    {
-                                        if let Some(suffix) = trailing_url_citations_delta(part) {
-                                            let index = self.open_text_block(item_key.clone(), out);
-                                            out.push(format_sse(
-                                                "content_block_delta",
-                                                &json!({
-                                                    "type": "content_block_delta",
-                                                    "index": index,
-                                                    "delta": {
-                                                        "type": "text_delta",
-                                                        "text": suffix
-                                                    }
-                                                }),
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        self.close_active_block(out);
-                        self.drain_completed_buffered_tool_calls(out);
-                    }
-                    Some("function_call") => {
-                        let call_id = item
-                            .get("call_id")
-                            .or_else(|| item.get("id"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("call_0");
-                        let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-                        let done_args = item
-                            .get("arguments")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.trim().is_empty());
-
-                        let matches_active_tool =
-                            self.active_block.as_ref().is_some_and(|active| {
-                                active.kind == ActiveBlockKind::ToolUse
-                                    && (item_key.is_none()
-                                        || active.item_key.is_none()
-                                        || active.item_key == item_key)
-                            });
-                        if matches_active_tool {
-                            let index = self.active_block.as_ref().unwrap().index;
-                            if !had_deltas {
-                                let args = sanitize_anthropic_tool_use_input_json(
-                                    name,
-                                    done_args.unwrap_or("{}"),
-                                );
-                                out.push(format_sse(
-                                    "content_block_delta",
-                                    &json!({
-                                        "type": "content_block_delta",
-                                        "index": index,
-                                        "delta": {
-                                            "type": "input_json_delta",
-                                            "partial_json": args
-                                        }
-                                    }),
-                                ));
-                            }
-                            self.close_active_block(out);
-                            self.drain_completed_buffered_tool_calls(out);
-                            return;
-                        }
-
-                        let key = item_key.unwrap_or_else(|| call_id.to_owned());
-                        let other_tool_active = self
-                            .active_block
-                            .as_ref()
-                            .is_some_and(|active| active.kind == ActiveBlockKind::ToolUse);
-                        if other_tool_active {
-                            if !self.buffered_tool_calls.contains_key(&key) {
-                                self.buffered_tool_order.push(key.clone());
-                            }
-                            let entry = self.buffered_tool_calls.entry(key).or_insert_with(|| {
-                                BufferedToolCall {
-                                    call_id: call_id.to_owned(),
-                                    name: name.to_owned(),
-                                    args: String::new(),
-                                    completed: false,
-                                }
-                            });
-                            entry.call_id = call_id.to_owned();
-                            entry.name = name.to_owned();
-                            if let Some(args) = done_args {
-                                entry.args = args.to_owned();
-                            }
-                            entry.completed = true;
-                            return;
-                        }
-
-                        let buffered = self.buffered_tool_calls.remove(&key);
-                        self.buffered_tool_order.retain(|existing| existing != &key);
-                        let final_args = done_args
-                            .map(str::to_owned)
-                            .or_else(|| {
-                                buffered
-                                    .map(|b| b.args)
-                                    .filter(|args| !args.trim().is_empty())
-                            })
-                            .unwrap_or_else(|| "{}".to_owned());
-                        self.emit_complete_tool_use(call_id, name, &final_args, out);
-                        self.drain_completed_buffered_tool_calls(out);
-                    }
-                    Some("web_search_call") => {
-                        self.ensure_message_start(out);
-                        self.close_active_block(out);
-                        let ordinal = self.web_search_seen;
-                        self.web_search_seen += 1;
-                        let limit_exceeded = self
-                            .max_web_search_uses
-                            .is_some_and(|limit| ordinal >= limit);
-                        if let Ok(converted) = responses_to_anthropic_with_web_search_options(
-                            json!({
-                                "id": self.message_id,
-                                "model": self.model,
-                                "status": "completed",
-                                "output": [item]
-                            }),
-                            self.web_search_name.as_deref(),
-                            if limit_exceeded { Some(0) } else { Some(1) },
-                        ) {
-                            if !limit_exceeded {
-                                self.web_search_count += 1;
-                            }
-                            if let Some(blocks) = converted.get("content").and_then(Value::as_array)
-                            {
-                                for block in blocks {
-                                    let idx = self.next_block_index;
-                                    if emit_anthropic_content_block_sse(block, idx, out) {
-                                        self.next_block_index += 1;
-                                    }
-                                }
-                            }
-                        }
-                        self.drain_completed_buffered_tool_calls(out);
-                    }
-                    _ => {
-                        self.close_active_block(out);
-                        self.drain_completed_buffered_tool_calls(out);
-                    }
-                }
-            }
-            "response.completed" | "response.incomplete" => {
-                self.ensure_message_start(out);
-                self.close_active_block(out);
-                self.flush_all_buffered_tool_calls(out);
-                let resp = data.get("response").unwrap_or(data);
-                let status = resp.get("status").and_then(Value::as_str).or(Some(
-                    if kind == "response.incomplete" {
-                        "incomplete"
-                    } else {
-                        "completed"
-                    },
-                ));
-                let incomplete_reason = resp
-                    .pointer("/incomplete_details/reason")
-                    .and_then(Value::as_str);
-                let stop_reason =
-                    map_responses_stop_reason(status, self.has_tool_use, incomplete_reason)
-                        .unwrap_or("end_turn");
-                let mut usage = build_anthropic_usage_from_responses(resp.get("usage"));
-                if self.web_search_count > 0 {
-                    usage["server_tool_use"] = json!({
-                        "web_search_requests": self.web_search_count
-                    });
-                }
-                out.push(format_sse(
-                    "message_delta",
-                    &json!({
-                        "type": "message_delta",
-                        "delta": { "stop_reason": stop_reason, "stop_sequence": null },
-                        "usage": usage
-                    }),
-                ));
-                out.push(format_sse(
-                    "message_stop",
-                    &json!({ "type": "message_stop" }),
-                ));
-                self.message_stopped = true;
-            }
-            "response.failed" | "error" => {
-                self.close_active_block(out);
-                let message = data
-                    .pointer("/response/error/message")
-                    .or_else(|| data.pointer("/error/message"))
-                    .or_else(|| data.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("The upstream Responses stream reported an error.");
-                out.push(format_sse(
-                    "error",
-                    &json!({
-                        "type": "error",
-                        "error": { "type": "api_error", "message": message }
-                    }),
-                ));
-                self.message_stopped = true;
-            }
-            _ => {}
-        }
-    }
-
-    fn finish(&mut self, out: &mut Vec<Bytes>) {
-        if self.message_stopped {
-            return;
-        }
-        self.ensure_message_start(out);
-        self.close_active_block(out);
-        self.flush_all_buffered_tool_calls(out);
-        let stop_reason = if self.has_tool_use {
-            "tool_use"
-        } else {
-            "end_turn"
-        };
-        out.push(format_sse(
-            "message_delta",
-            &json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": stop_reason, "stop_sequence": null },
-                "usage": { "input_tokens": 0, "output_tokens": 0 }
-            }),
-        ));
-        out.push(format_sse(
-            "message_stop",
-            &json!({ "type": "message_stop" }),
-        ));
-        self.message_stopped = true;
-    }
-}
-
-fn parse_sse_frame(frame: &str) -> (Option<&str>, Option<String>) {
-    let mut event_name: Option<&str> = None;
-    let mut data_lines = Vec::new();
-    for line in frame.lines() {
-        let line = line.trim_end_matches('\r');
-        if let Some(ev) = strip_sse_field(line, "event") {
-            event_name = Some(ev);
-        } else if let Some(d) = strip_sse_field(line, "data") {
-            data_lines.push(d);
-        }
-    }
-    let payload = if data_lines.is_empty() {
-        None
-    } else {
-        Some(data_lines.join("\n"))
-    };
-    (event_name, payload)
-}
-
-/// 将 OpenAI Responses API 的 SSE 字节流转换为 Anthropic Messages 的 SSE 字节流，
-/// 并经过 `hold_block_stops_until_next_event` 与原生 Anthropic 时序对齐，
-/// 避免 Claude Code 在 `message_delta` 之前把缓存命中记成 0。
+/// 将 OpenAI Responses API 的 SSE 字节流先经迟到参数/空身份修补，再转换为
+/// Anthropic Messages 的 SSE 字节流（内置 web_search 顺序整理与 `content_block_stop`
+/// 对齐，避免 Claude Code 在 `message_delta` 之前把缓存命中记成 0）。
 #[cfg(test)]
 pub(crate) fn create_anthropic_sse_stream_from_responses<E>(
     upstream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
@@ -1496,108 +681,45 @@ where
 
 pub(crate) fn create_anthropic_sse_stream_from_responses_with_options<E>(
     upstream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
-    model: String,
+    _model: String,
     web_search_name: Option<String>,
     max_web_search_uses: Option<u64>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send
 where
     E: std::error::Error + Send + 'static,
 {
-    let raw = async_stream::stream! {
-        futures::pin_mut!(upstream);
-        let mut buffer = SseBuffer::new();
-        let mut state =
-            ResponsesToAnthropicState::new(model, web_search_name, max_web_search_uses);
-
-        while let Some(chunk) = upstream.next().await {
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(_) => {
-                    let mut out = Vec::new();
-                    state.close_active_block(&mut out);
-                    for frame in out {
-                        yield Ok(frame);
-                    }
-                    yield Ok(format_sse(
-                        "error",
-                        &json!({
-                            "type": "error",
-                            "error": { "type": "api_error", "message": "the relay closed the connection" }
-                        }),
-                    ));
-                    return;
-                }
-            };
-            if buffer.try_push_bytes(&chunk).is_err() {
-                let mut out = Vec::new();
-                state.close_active_block(&mut out);
-                for frame in out {
-                    yield Ok(frame);
-                }
-                yield Ok(format_sse(
-                    "error",
-                    &json!({
-                        "type": "error",
-                        "error": { "type": "api_error", "message": "upstream SSE event exceeded size limit" }
-                    }),
-                ));
-                return;
-            }
-            while let Some(frame) = buffer.next_block() {
-                let (event_name, payload) = parse_sse_frame(frame);
-                let Some(payload) = payload else {
-                    continue;
-                };
-                if payload.trim() == "[DONE]" {
-                    let mut out = Vec::new();
-                    state.finish(&mut out);
-                    for bytes in out {
-                        yield Ok(bytes);
-                    }
-                    return;
-                }
-                let Ok(value) = serde_json::from_str::<Value>(&payload) else {
-                    continue;
-                };
-                let mut out = Vec::new();
-                state.handle_event(event_name, &value, &mut out);
-                for bytes in out {
-                    yield Ok(bytes);
-                }
-                if state.message_stopped {
-                    return;
-                }
-            }
-        }
-
-        let tail = buffer.take_tail();
-        if !tail.trim().is_empty() {
-            let (event_name, payload) = parse_sse_frame(&tail);
-            if let Some(payload) = payload {
-                if payload.trim() != "[DONE]" {
-                    if let Ok(value) = serde_json::from_str::<Value>(&payload) {
-                        let mut out = Vec::new();
-                        state.handle_event(event_name, &value, &mut out);
-                        for bytes in out {
-                            yield Ok(bytes);
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut out = Vec::new();
-        state.finish(&mut out);
-        for bytes in out {
-            yield Ok(bytes);
-        }
-    };
-    hold_block_stops_until_next_event(raw)
+    let repaired = create_late_arguments_repair_stream(upstream);
+    create_anthropic_sse_stream_from_responses_with_web_search_options(
+        repaired,
+        web_search_name,
+        max_web_search_uses,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::sse::strip_sse_field;
+    use std::collections::HashMap;
+
+    fn parse_sse_frame(frame: &str) -> (Option<&str>, Option<String>) {
+        let mut event_name: Option<&str> = None;
+        let mut data_lines = Vec::new();
+        for line in frame.lines() {
+            let line = line.trim_end_matches('\r');
+            if let Some(ev) = strip_sse_field(line, "event") {
+                event_name = Some(ev);
+            } else if let Some(d) = strip_sse_field(line, "data") {
+                data_lines.push(d);
+            }
+        }
+        let payload = if data_lines.is_empty() {
+            None
+        } else {
+            Some(data_lines.join("\n"))
+        };
+        (event_name, payload)
+    }
 
     #[test]
     fn converts_anthropic_request_with_reasoning_clamp_and_encrypted_content() {
@@ -1823,7 +945,7 @@ mod tests {
         assert_eq!(k1, k2, "prompt_cache_key must stay stable across turns");
         assert_ne!(k1, k3, "different system prompt must isolate cache key");
 
-        // gpt-6-astra 支持 max，ultra 向下夹紧到 max（不能删掉 reasoning）。
+        // gpt-6-astra 登记了 max 和 ultra，两档都原样发；没登记 ultra 的型号才夹紧（见下面 gpt-5.6）。
         let astra_max = to_responses(json!({
             "model": "gpt-6-astra",
             "max_tokens": 1024,
@@ -1841,7 +963,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(astra_max.body["reasoning"]["effort"], "max");
-        assert_eq!(astra_ultra.body["reasoning"]["effort"], "max");
+        assert_eq!(astra_ultra.body["reasoning"]["effort"], "ultra");
+        let older_ultra = to_responses(json!({
+            "model": "gpt-5.6",
+            "max_tokens": 1024,
+            "thinking": {"type": "enabled", "budget_tokens": 16000},
+            "output_config": {"effort": "ultra"},
+            "messages": [{"role": "user", "content": "step 1"}]
+        }))
+        .unwrap();
+        assert_eq!(older_ultra.body["reasoning"]["effort"], "max");
 
         // 非 OpenAI 推理模型（如 gemini-3.1-pro）也能拿到夹紧后的 reasoning.effort。
         let gemini = to_responses(json!({
@@ -1936,14 +1067,16 @@ mod tests {
         );
         assert_eq!(msg_delta["usage"]["cache_read_input_tokens"], 30);
 
-        // 3. url_citation 来源链接追加在文本流末尾
+        // 3. url_citation 按 start_index..end_index 原位渲染成行内链接
         let all_text: String = frames
             .iter()
             .filter(|f| f["type"] == "content_block_delta" && f["delta"]["type"] == "text_delta")
             .filter_map(|f| f["delta"]["text"].as_str())
             .collect();
-        assert!(all_text.contains("Rust is fast."));
-        assert!(all_text.contains("https://rust-lang.org"), "{all_text}");
+        assert!(
+            all_text.contains("[Rust](https://rust-lang.org) is fast."),
+            "{all_text}"
+        );
 
         // 4. 并行工具调用未串台：按 index 汇总每个 tool_use 的 JSON 均可独立解析，且 Read 去掉了空 pages
         let mut tool_names: HashMap<u64, String> = HashMap::new();
@@ -2131,5 +1264,54 @@ mod tests {
             vec![Some("cc-resp-99".into()), Some("cc-resp-99".into())]
         );
         assert_eq!(*seen_limits.lock().await, vec![Some(12000), Some(4000)]);
+    }
+
+    #[tokio::test]
+    async fn streams_late_arguments_and_empty_identity_repaired_into_valid_anthropic_tool_use() {
+        // 模拟 MiniMax/MiMo 上游：output_item.done 丢失 name/call_id，且参数 delta 晚到。
+        let raw = concat!(
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_late\",\"model\":\"mimo-v2\"}}\n\n",
+            "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"call_id\":\"call_late\",\"type\":\"function_call\",\"name\":\"read_file\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.done\ndata: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"\"}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"call_id\":\"\",\"type\":\"function_call\",\"name\":\"\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"file_path\\\":\\\"/tmp/x.rs\\\"}\"}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_1\",\"call_id\":\"\",\"type\":\"function_call\",\"name\":\"\",\"arguments\":\"{\\\"file_path\\\":\\\"/tmp/x.rs\\\"}\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+        );
+        let input = futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(Bytes::from(raw))]);
+        let chunks: Vec<Bytes> =
+            create_anthropic_sse_stream_from_responses(input, "mimo-v2".into())
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+        let frames: Vec<Value> = chunks
+            .iter()
+            .filter_map(|b| std::str::from_utf8(b).ok())
+            .flat_map(|s| s.split("\n\n"))
+            .filter_map(|frame| {
+                let (_, payload) = parse_sse_frame(frame);
+                payload.and_then(|p| serde_json::from_str::<Value>(&p).ok())
+            })
+            .collect();
+        let start = frames
+            .iter()
+            .find(|f| {
+                f["type"] == "content_block_start" && f["content_block"]["type"] == "tool_use"
+            })
+            .expect("tool_use start");
+        assert_eq!(start["content_block"]["name"], "read_file");
+        assert_eq!(start["content_block"]["id"], "call_late");
+        let args: String = frames
+            .iter()
+            .filter(|f| {
+                f["type"] == "content_block_delta" && f["delta"]["type"] == "input_json_delta"
+            })
+            .filter_map(|f| f["delta"]["partial_json"].as_str())
+            .collect();
+        assert_eq!(
+            serde_json::from_str::<Value>(&args).unwrap(),
+            json!({"file_path": "/tmp/x.rs"})
+        );
     }
 }

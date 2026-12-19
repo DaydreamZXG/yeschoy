@@ -1,8 +1,8 @@
 # vendored 自 cc-switch
 
 来源：`github.com/farion1231/cc-switch`
-提交：`3580f33c0860df60035ef643aeb44f96ca0c805b`（tag `v4.0.57`，2026-12-17）
-取回日期：2026-12-17
+提交：`f9b7253b182adb89e7e8196918e0faa25df4bc74`（tag `v4.0.59`，2026-12-19）
+取回日期：2026-12-20
 
 ## 规矩
 
@@ -15,12 +15,13 @@
 
 ## 边界
 
-这个目录是一个独立的「协议转换」模块，项目里只有两个文件引用它，一个应用家族
-一个（`proxy::tests::only_the_bridges_reach_into_the_vendored_code` 守着）：
+这个目录是一个独立的「协议转换」模块，项目里只有三个文件引用它
+（`proxy::tests::only_the_bridges_reach_into_the_vendored_code` 与 `check_module_boundaries.py` 守着）：
 
 - `codex_responses_bridge.rs`：Codex 的 Responses 格式 ↔ Chat 格式，以及
   ↔ Anthropic Messages 格式（转出去的请求在这里注入缓存断点）；
-- `claude_bridge/chat.rs`：Claude 的 Anthropic 格式 ↔ Chat 格式。
+- `claude_bridge/chat.rs`：Claude 的 Anthropic 格式 ↔ Chat 格式；
+- `claude_bridge/responses.rs`：Claude 的 Anthropic 格式 ↔ OpenAI Responses 格式。
 
 其余代码要做协议转换，调用这两个文件里我们自己写的入口。
 
@@ -64,20 +65,26 @@ shasum -a 256 $(find . -name '*.rs' ! -name mod.rs | sed 's|^\./||' | sort)
 | `providers/codex_chat_common.rs` | `34938fcb769ee044f7d46ee16e44ed8088fae7acf8f9dd08d1ca4e7c29193c19` |
 | `providers/codex_chat_history.rs` | `4cd3ae069a8857c5073221f6d69d8e32b868677915d3771b226b12f744c6157a` |
 | `providers/codex_chat_tool_history.rs` | `31ea22a5ecb5a450a307609884f63dcaac322c0b48b2275bcc52f9797b38f31c` |
-| `providers/codex_compaction.rs` | `1a6102b612ee1fc871e0fcf4ed75d43794267e2b6c7fbe4441c917d30014add5` |
+| `providers/codex_compaction.rs` | `7308bd29dd78dd08d3dd2fc8e57c3b2e708f3c6e103587423bb9f7534fd6e323` |
+| `providers/codex_responses_arguments.rs` | `a1f117571180471fe0303c1f8bab32050067b8b720057d52003e7af7eee1beee` |
 | `providers/codex_responses_sse.rs` | `8010bb6320e13170c5a5ac1a6bbcfb5f81aa950db0ffdac8ac728d9407e1ecc0` |
 | `providers/inline_think.rs` | `6c9da28dea48980a0334016b801926842f031b3e3bc7e35ccd7dd61e71062617` |
 | `providers/reasoning_bridge.rs` | `8607e9bd5bd48f404eda3755711614293b7851b457bbca5360fd5e1c745cfb30` |
+| `providers/responses_late_arguments.rs` | `2f742e19c6504546bebc2c2136282cc97b5823baa4827e1a26f4bcc3cf952526` |
 | `providers/streaming.rs` | `b730878b336b4780bba05435d7bee61623a00c237de3fb8fc1b755d1a624d5f1` |
 | `providers/streaming_codex_anthropic.rs` | `d18396671a62e1e104b1ef87a2144d6624c72e1fd01f3ec71ea6e5f622f1bdd2` |
 | `providers/streaming_codex_chat.rs` | `b1c6e0a67e770fd63e8ea7749060fc011b436c6d0d140f41fd5a74cb70e6f60b` |
-| `providers/transform.rs` | `53cb7051c227421deceed7b3e1cf7b6ddf942954f9a8c1356203dcb67e473ca8` |
+| `providers/streaming_responses.rs` | `eb39a1a62d309f9d706c6e866f6cc8f86d6a8b00998888b3ce5a590d01629b05` |
+| `providers/streaming_responses/tests.rs` | `803657a4affab76cd8e5954bd13d82cb9227377684b201618a3dff22565d7506` |
+| `providers/transform.rs` | `ba16bf1ad5cb99bf86951d21f3f022773b6b94883640a702ee2ab06709edfeb7` |
 | `providers/transform_codex_anthropic.rs` | `b8e53542bec107599da3b195c41de5de864c8184d00eef5ab20f502032f37ba6` |
-| `providers/transform_codex_chat.rs` | `296219082086b62a89ed1bb58779565fa7875d67a1f681e3954d11b26a410e31` |
+| `providers/transform_codex_chat.rs` | `219e39d0d13bf58c79e102f4d0a839637fde1ddb3ecdb530608c25b0695645ab` |
 | `providers/transform_codex_chat/tests.rs` | `dffeeeedba6735c38d0c05f1596aff5f6ffa61200b0a62a6f8b93d793156ef44` |
+| `providers/transform_codex_chat_gemini_schema.rs` | `0623918514645f59fb49c7cf46642bb896bd2fde93da9caaa8dcfdbc75d2a91c` |
+| `providers/transform_codex_chat_moonshot_schema.rs` | `b4496d32a70ca312a5b47588064686d98b02d6b480fd34126ceb8a651a6ad5b2` |
 | `providers/transform_responses.rs` | `4ddde52122457cd3bb123056c37dc2deb72c3f495f2024b0fdb1d2b16437c33f` |
 | `providers/transform_responses/tests.rs` | `eb88daa89d9c10c99b35d92ed01cd4e81ed2001a320fba8462ed8464c1b6f3bc` |
-| `sse.rs` | `e811d69ffeff3efb9954a23d22932a4cc6972f39c6b294f077b8dd1ab59399a3` |
+| `sse.rs` | `b72af790534be0ed3793459cad60c28ea3c930b3d6758aa3cd3b88c79cb01cb1` |
 | `thinking_optimizer.rs` | `8cd8af3a7d187be86d1b716ef4300ba684b781cd5c2d8ccee044f4be98bcd075` |
 | `tool_media.rs` | `e0c66c3c2cd9e4e8c1fc2a15ab6eeb81b79ff22fc07be7568d9e3fb4bf41432e` |
 | `types.rs` | `7676969e332b1a90bd4bca1cabf3043f78ef96e9ffa6e39a58714f2cb5130383` |
@@ -149,3 +156,4 @@ NO_PROXY=127.0.0.1,localhost cargo test -p yeschoy-bridges --lib
 | 2026-09-20 | `06082e18`（main，2026-09-15） | 首次按「原样拷贝、包着调用」取回，12 个文件 |
 | 2026-12-17 | `74136b06`（`v4.0.52`，2026-12-10） | 24 个文件。`responses_to_chat_completions_with_reasoning` 多了第三个参数（`codex_responses_bridge.rs` 传 `true`，行为照旧）；`resolve_reasoning_effort` 在请求没带 `thinking` 时把档位降到最低档（`claude_bridge/chat.rs` 的 DeepSeek `max` 改成只在上游解析出 `xhigh` 时才还原，测试跟着改） |
 | 2026-12-17 | `3580f33c`（`v4.0.57`，2026-12-17） | 文件集合不变，11 个文件有更新，我们这边一行没改。带上了 `v4.0.52` 之后的修复，其中 #10650 把 Codex 的时间提醒留在历史原位、不再拼进 system —— 拼进去的话每来一条提醒，Anthropic 的缓存就从头断一次 |
+| 2026-12-20 | `f9b7253b`（`v4.0.59`，2026-12-19） | 30 个文件（原 24 个中 4 个更新，新增 6 个纯转换文件：`streaming_responses.rs` + `tests.rs`、`transform_codex_chat_gemini_schema.rs`、`transform_codex_chat_moonshot_schema.rs`、`codex_responses_arguments.rs`、`responses_late_arguments.rs`），零新依赖。桥侧接入单调 `sequence_number` 盖章、Responses→Anthropic 上游流式状态机、Gemini/Moonshot 工具 Schema 适配、重复参数键去重、迟到参数与空身份 SSE 修复 |
