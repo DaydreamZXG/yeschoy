@@ -274,6 +274,7 @@ Codex 的型号各走各的路。Codex 只会说 Responses，一个型号过桥�
 
 - Claude 系型号先问 `/v1/messages`，受理了就不再问 Responses：站点的 `/v1/responses` 对 Claude 多半也回 200，但那是站点替 Codex 转了一道。中转（yeschoy/new-api，2026-12 核对）转的时候不标缓存断点、把 reasoning 项丢掉，每一轮都按全价重算，所以慢。
 - 本机转不了的请求（上游转换器拒绝的那几种，比如不能关思考的型号上一步调工具时没带思考块）**不报错**，退回原样透传，日志里有一行 `codex_bridge stage=messages_conversion_declined`。
+- 先看分组：站点 `/api/pricing` 里这个计费分组下这个型号的 `supported_endpoint_types`（new-api 按渠道类型算，写的是上游原生收的格式）含 `openai-response`，Codex 就直接记 `direct_responses`，不探；含 `anthropic`，Claude Code / Claude 桌面版就直接记 `direct_anthropic`；含 `openai`（Chat），WorkBuddy 和 Cursor++ 就直接用 Chat（GPT 系型号进 WorkBuddy 而分组有 `openai-response` 时用 Responses，Claude 系型号进 Cursor++ 而分组有 `anthropic` 时用 Anthropic）。唯一例外是 Claude 系型号进 Codex 而分组也有 `anthropic`，照旧探，走本机 Messages 桥。判断在 `tool_activation/protocol.rs` 的 `group_native_transport`。
 - 探测结果是落盘的，之后不再探。老连接要重新接入一次 Codex 才会按新规矩重新探。
 - 真机验收夹具 `real_codex_cli_drives_the_bridge_end_to_end`（`apps/desktop/src-tauri/src/codex_e2e.rs`，默认不跑）用本机的 codex CLI 把 Chat 和 Messages 两种转换各跑一遍；改了这座桥或同步了 `proxy/` 之后手动跑一次：`cargo test -p yeschoy-desktop --lib -- --ignored real_codex_cli --nocapture`。
 

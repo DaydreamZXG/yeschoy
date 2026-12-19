@@ -3017,11 +3017,12 @@ mod tests {
         assert!(!model_supports_tool(&pricing, "chat", "aider"));
         // 传输方式仍然按目标定，因为它决定往应用配置里写什么，不再是否决权。
         assert_eq!(
-            protocol::resolve_initial("https://station.example", "claude_code", "image").transport,
+            protocol::resolve_initial("https://station.example", "claude_code", "image", &[])
+                .transport,
             Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic))
         );
         assert_eq!(
-            protocol::resolve_initial("https://station.example", "codex_desktop", "messages")
+            protocol::resolve_initial("https://station.example", "codex_desktop", "messages", &[])
                 .transport,
             Some(ModelTransport::Codex(
                 tool_credentials::CodexTransport::DirectResponses

@@ -85,6 +85,11 @@ pub(super) async fn validate_models(
                 origin,
                 tool_id,
                 &binding.model_id,
+                &crate::account_v2::group_endpoint_types(
+                    &pricing,
+                    &binding.model_id,
+                    &binding.billing_group,
+                ),
             ))
         })
         .collect()

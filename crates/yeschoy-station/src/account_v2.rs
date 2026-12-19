@@ -2075,6 +2075,18 @@ pub(crate) fn billing_groups(pricing: &Value, model_id: &str) -> Vec<BillingGrou
         .collect()
 }
 
+/// 这个计费分组下这个型号声明的入口格式（`supported_endpoint_types`）。
+///
+/// 中转按分组里渠道的类型算出这份列表，写的是上游原生收哪几种格式；接入时
+/// 拿它判断分组是否原生说应用的协议。分组或型号不在价目表里时为空。
+pub fn group_endpoint_types(pricing: &Value, model_id: &str, group_id: &str) -> Vec<String> {
+    billing_groups(pricing, model_id)
+        .into_iter()
+        .find(|group| group.id == group_id)
+        .map(|group| group.supported_endpoint_types)
+        .unwrap_or_default()
+}
+
 fn parse_models(
     models: Option<&Value>,
     pricing: Option<&Value>,
@@ -3740,6 +3752,16 @@ mod tests {
             responses.supported_endpoint_types,
             vec!["openai-response".to_string()]
         );
+        assert_eq!(
+            group_endpoint_types(&pricing, "deepseek-v4.1-flash", "gptpro"),
+            vec!["openai-response".to_string()]
+        );
+        assert_eq!(
+            group_endpoint_types(&pricing, "deepseek-v4.1-flash", "标准方案"),
+            vec!["openai".to_string()]
+        );
+        assert!(group_endpoint_types(&pricing, "deepseek-v4.1-flash", "missing").is_empty());
+        assert!(group_endpoint_types(&pricing, "missing-model", "gptpro").is_empty());
     }
 
     #[test]

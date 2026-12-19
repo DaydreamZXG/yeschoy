@@ -75,7 +75,7 @@ pub(super) async fn validate_models(
     let _ = transports_from_catalogue(status, &catalogue, bindings, tool_id)?;
     Ok(bindings
         .iter()
-        .map(|binding| protocol::resolve_initial(origin, tool_id, &binding.model_id))
+        .map(|binding| protocol::resolve_initial(origin, tool_id, &binding.model_id, &[]))
         .collect())
 }
 

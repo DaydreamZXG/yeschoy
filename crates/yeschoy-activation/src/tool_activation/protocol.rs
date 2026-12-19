@@ -185,17 +185,94 @@ pub(super) fn preset_transport(
     }
 }
 
-/// 为一条绑定给出初始协议与是否已由预设表拍板。
-pub(super) fn resolve_initial(origin: &str, tool_id: &str, model_id: &str) -> ResolvedTransport {
+/// 为一条绑定给出初始协议与是否已由预设表或分组声明拍板。
+///
+/// `group_endpoints` 是站点 `/api/pricing` 里这个计费分组下这个型号的
+/// `supported_endpoint_types`；不知道（粘贴密钥、`auto` 分组、型号不在价目表里）
+/// 时传空切片，照旧探测。
+pub(super) fn resolve_initial(
+    origin: &str,
+    tool_id: &str,
+    model_id: &str,
+    group_endpoints: &[String],
+) -> ResolvedTransport {
     let Some(starting) = starting_transport(tool_id, model_id) else {
         return ResolvedTransport::settled(None);
     };
     if let Some(known) = preset_transport(origin, tool_id, model_id) {
         return ResolvedTransport::settled(Some(known));
     }
+    if let Some(native) = group_native_transport(tool_id, model_id, group_endpoints) {
+        return ResolvedTransport::settled(Some(native));
+    }
     ResolvedTransport::unsettled(Some(starting))
 }
 
+/// 中转站分组的 `/v1/chat/completions` 入口（new-api 的 `EndpointTypeOpenAI`）。
+const ENDPOINT_CHAT: &str = "openai";
+/// 中转站分组的 `/v1/responses` 入口（new-api 的 `EndpointTypeOpenAIResponse`）。
+const ENDPOINT_RESPONSES: &str = "openai-response";
+/// 中转站分组的 `/v1/messages` 入口（new-api 的 `EndpointTypeAnthropic`）。
+const ENDPOINT_ANTHROPIC: &str = "anthropic";
+
+/// 分组原生说这个应用会说的协议时，直接定下用哪种，不探测、不转换，原样转发：
+///
+/// - Codex：分组有 Responses 入口。
+/// - Claude Code / Claude 桌面版：分组有 Anthropic 入口。
+/// - WorkBuddy（Chat、Responses 都会说）：GPT 系型号且分组有 Responses 入口时用
+///   Responses，否则分组有 Chat 入口就用 Chat，只有 Responses 入口就用 Responses。
+/// - Cursor++（Chat、Anthropic 都会说）：Claude 系型号且分组有 Anthropic 入口时用
+///   Anthropic，否则分组有 Chat 入口就用 Chat，只有 Anthropic 入口就用 Anthropic。
+///
+/// 依据是 new-api 的 `GetEndpointTypesByChannelType`：这份列表按分组里渠道的
+/// **类型**算，写的是上游原生收哪几种格式（Codex 渠道只有 Responses 一族，
+/// Anthropic 渠道是 Anthropic + Chat，号池类的 Sub2API/NewAPI 渠道全收）。
+/// 分组声明了原生入口，就不该再拿一次简陋的探测去推翻它：号池分组可能按
+/// 请求形状回 400/403，被判成「不支持」后型号会被永久钉到协议转换上。
+///
+/// 例外：Claude 系型号进 Codex 时，分组若同时有 Anthropic 入口，照旧先问
+/// `/v1/messages` 走本机 Messages 桥 —— 站点替 Codex 转成 Claude 时不标缓存
+/// 断点、丢 reasoning，本机转能保住它们。
+pub(super) fn group_native_transport(
+    tool_id: &str,
+    model_id: &str,
+    group_endpoints: &[String],
+) -> Option<ModelTransport> {
+    let declares = |endpoint: &str| group_endpoints.iter().any(|e| e == endpoint);
+    match tool_id {
+        "codex_desktop" => (declares(ENDPOINT_RESPONSES)
+            && !(is_claude_model(model_id) && declares(ENDPOINT_ANTHROPIC)))
+        .then_some(ModelTransport::Codex(CodexTransport::DirectResponses)),
+        "claude_code" | "claude_desktop" => declares(ENDPOINT_ANTHROPIC)
+            .then_some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+        "workbuddy" => {
+            let gpt = model_family(model_id) == ModelFamily::OpenAiResponses;
+            let transport = if gpt && declares(ENDPOINT_RESPONSES) {
+                WorkBuddyTransport::Responses
+            } else if declares(ENDPOINT_CHAT) {
+                WorkBuddyTransport::ChatCompletions
+            } else if declares(ENDPOINT_RESPONSES) {
+                WorkBuddyTransport::Responses
+            } else {
+                return None;
+            };
+            Some(ModelTransport::WorkBuddy(transport))
+        }
+        "cursorpp" => {
+            let transport = if is_claude_model(model_id) && declares(ENDPOINT_ANTHROPIC) {
+                ClaudeTransport::DirectAnthropic
+            } else if declares(ENDPOINT_CHAT) {
+                ClaudeTransport::ChatBridge
+            } else if declares(ENDPOINT_ANTHROPIC) {
+                ClaudeTransport::DirectAnthropic
+            } else {
+                return None;
+            };
+            Some(ModelTransport::Claude(transport))
+        }
+        _ => None,
+    }
+}
 /// Claude 客户端（Claude Code / Claude Desktop）的协议探测顺序。
 pub(super) fn claude_probe_order(model_id: &str) -> [ClaudeTransport; 3] {
     match model_family(model_id) {
@@ -264,17 +341,27 @@ mod tests {
     #[test]
     fn initial_resolution_settles_presets_and_non_probed_tools() {
         assert_eq!(
-            resolve_initial("https://api.openai.com", "claude_code", "gpt-5.3-codex"),
+            resolve_initial(
+                "https://api.openai.com",
+                "claude_code",
+                "gpt-5.3-codex",
+                &[]
+            ),
             ResolvedTransport::settled(Some(ModelTransport::Claude(
                 ClaudeTransport::ResponsesBridge
             )))
         );
         assert_eq!(
-            resolve_initial("https://station.example", "pi", "gpt-5.3-codex"),
+            resolve_initial("https://station.example", "pi", "gpt-5.3-codex", &[]),
             ResolvedTransport::settled(None)
         );
         assert_eq!(
-            resolve_initial("https://station.example", "claude_code", "gpt-5.3-codex"),
+            resolve_initial(
+                "https://station.example",
+                "claude_code",
+                "gpt-5.3-codex",
+                &[]
+            ),
             ResolvedTransport::unsettled(Some(ModelTransport::Claude(
                 ClaudeTransport::DirectAnthropic
             )))
@@ -290,6 +377,118 @@ mod tests {
         assert_eq!(
             anthropic_endpoint("https://station.example", "codex_desktop"),
             EndpointKind::AnthropicApiKey
+        );
+    }
+
+    #[test]
+    fn a_group_that_declares_a_protocol_the_app_speaks_is_settled_without_probing() {
+        let endpoints = |list: &[&str]| list.iter().map(|e| e.to_string()).collect::<Vec<_>>();
+        // 线上 yeschoy.com 2026-12-20 的真实声明。
+        let gpt_pool = endpoints(&[
+            "openai",
+            "openai-response",
+            "openai-response-compact",
+            "anthropic",
+            "gemini",
+            "openai-alpha-search",
+        ]);
+        let ccmax = endpoints(&["anthropic", "openai", "openai-response"]);
+        let chat_only = endpoints(&["openai"]);
+        let station = "https://station.example";
+
+        let direct_codex = ResolvedTransport::settled(Some(ModelTransport::Codex(
+            CodexTransport::DirectResponses,
+        )));
+        let direct_claude = ResolvedTransport::settled(Some(ModelTransport::Claude(
+            ClaudeTransport::DirectAnthropic,
+        )));
+
+        // 分组有 Responses 入口：Codex 原样转发，型号叫什么都一样。
+        assert_eq!(
+            resolve_initial(station, "codex_desktop", "gpt-6-astra", &gpt_pool),
+            direct_codex
+        );
+        assert_eq!(
+            resolve_initial(station, "codex_desktop", "my-pool-model", &gpt_pool),
+            direct_codex
+        );
+        // 分组有 Anthropic 入口：Claude Code / 桌面版原样转发。
+        for tool in ["claude_code", "claude_desktop"] {
+            assert_eq!(
+                resolve_initial(station, tool, "claude-fable-5", &ccmax),
+                direct_claude
+            );
+            assert_eq!(
+                resolve_initial(station, tool, "gpt-6-astra", &gpt_pool),
+                direct_claude
+            );
+        }
+        // Claude 系型号进 Codex，分组也有 Anthropic 入口：照旧探测，好走本机 Messages 桥。
+        assert!(!resolve_initial(station, "codex_desktop", "claude-fable-5", &ccmax).settled);
+        // 分组没声明应用的原生入口，或者不知道：照旧探测。
+        assert!(!resolve_initial(station, "codex_desktop", "gpt-6.1-terra", &chat_only).settled);
+        assert!(!resolve_initial(station, "claude_code", "gpt-6.1-terra", &chat_only).settled);
+        assert!(!resolve_initial(station, "codex_desktop", "gpt-6-astra", &[]).settled);
+        assert!(!resolve_initial(station, "claude_code", "claude-fable-5", &[]).settled);
+
+        // 分组有 Chat 入口：说 Chat 的应用直接用 Chat，不探。
+        let deepseek_group = endpoints(&["anthropic", "openai", "openai-response"]);
+        let workbuddy =
+            |model: &str, list: &[String]| resolve_initial(station, "workbuddy", model, list);
+        let wb = |t| ResolvedTransport::settled(Some(ModelTransport::WorkBuddy(t)));
+        assert_eq!(
+            workbuddy("deepseek-v4.1-flash", &deepseek_group),
+            wb(WorkBuddyTransport::ChatCompletions)
+        );
+        assert_eq!(
+            workbuddy("gpt-6.1-terra", &chat_only),
+            wb(WorkBuddyTransport::ChatCompletions)
+        );
+        assert_eq!(
+            workbuddy("gpt-6-astra", &gpt_pool),
+            wb(WorkBuddyTransport::Responses)
+        );
+        assert_eq!(
+            workbuddy("some-model", &endpoints(&["openai-response"])),
+            wb(WorkBuddyTransport::Responses)
+        );
+        assert!(!workbuddy("deepseek-v4.1-flash", &endpoints(&["anthropic"])).settled);
+        assert!(!workbuddy("deepseek-v4.1-flash", &[]).settled);
+
+        let cursorpp =
+            |model: &str, list: &[String]| resolve_initial(station, "cursorpp", model, list);
+        let cp = |t| ResolvedTransport::settled(Some(ModelTransport::Claude(t)));
+        assert_eq!(
+            cursorpp("deepseek-v4.1-flash", &deepseek_group),
+            cp(ClaudeTransport::ChatBridge)
+        );
+        assert_eq!(
+            cursorpp("gpt-6.1-terra", &chat_only),
+            cp(ClaudeTransport::ChatBridge)
+        );
+        assert_eq!(
+            cursorpp("claude-fable-5", &ccmax),
+            cp(ClaudeTransport::DirectAnthropic)
+        );
+        assert_eq!(
+            cursorpp("some-model", &endpoints(&["anthropic"])),
+            cp(ClaudeTransport::DirectAnthropic)
+        );
+        assert!(!cursorpp("gpt-6-astra", &endpoints(&["openai-response"])).settled);
+        assert!(!cursorpp("deepseek-v4.1-flash", &[]).settled);
+        // 内置云厂商听预设表的。
+        assert_eq!(
+            resolve_initial(
+                "https://api.deepseek.com",
+                "codex_desktop",
+                "gpt-5.6-sol",
+                &gpt_pool
+            ),
+            ResolvedTransport::settled(preset_transport(
+                "https://api.deepseek.com",
+                "codex_desktop",
+                "gpt-5.6-sol"
+            ))
         );
     }
 
