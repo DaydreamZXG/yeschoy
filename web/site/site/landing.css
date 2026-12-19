@@ -124,6 +124,49 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--acc); outline-o
 .dl-card em { color: var(--faint); font-size: 13px; font-style: normal; }
 .links { display: flex; flex-wrap: wrap; gap: 8px 22px; margin: 16px 0 0; font-size: 14px; color: var(--dim); }
 
+[hidden] { display: none !important; }
+.dl-count { margin: -14px 0 20px; color: var(--acc); font-size: 14px; font-weight: 650; }
+.hero .dl-count { margin: 8px 0 0; font-size: 13px; }
+
+.whatsnew { margin-top: 28px; padding: 22px 24px; border: 1px solid var(--line); border-radius: 20px; background: var(--card); }
+.whatsnew h3 { margin: 0 0 10px; font-size: 17px; }
+.whatsnew ul { margin: 0 0 12px; padding-left: 1.2em; color: var(--dim); font-size: 14px; }
+.whatsnew li + li { margin-top: 6px; }
+.whatsnew strong, .release-body strong { color: var(--ink); }
+.whatsnew > a { color: var(--acc); font-size: 14px; font-weight: 650; text-decoration: none; }
+.whatsnew > a:hover { text-decoration: underline; }
+.whatsnew code, .release-body code { padding: 1px 5px; border-radius: 6px; background: rgba(255, 255, 255, 0.1); font-size: 0.92em; }
+
+.changelog-page { padding: 24px 0 0; }
+.changelog-page h1 { margin: 0 0 6px; font-size: clamp(28px, 4vw, 36px); letter-spacing: -0.02em; }
+.changelog-page .sub a { color: var(--acc); }
+.changelog { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.changelog-status { margin: 0; color: var(--faint); }
+.release { border: 1px solid var(--line); border-radius: 20px; background: var(--card); }
+.release[open] { border-color: rgba(79, 184, 255, 0.45); }
+.release summary {
+  display: flex; align-items: baseline; gap: 12px; padding: 18px 22px; cursor: pointer;
+  list-style: none; min-width: 0;
+}
+.release summary::-webkit-details-marker { display: none; }
+.release summary::after { content: "展开"; margin-left: auto; flex: none; color: var(--faint); font-size: 13px; }
+.release[open] summary::after { content: "收起"; }
+.release summary strong { flex: none; font-size: 19px; }
+.release summary time { flex: none; color: var(--faint); font-size: 13px; }
+.release-badge { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--acc); color: var(--deep); font-size: 12px; font-weight: 700; }
+.release-lead { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--dim); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; }
+.release-body { padding: 0 22px 20px; color: var(--dim); font-size: 14px; overflow-wrap: anywhere; }
+.release-body h3 { margin: 18px 0 6px; color: var(--ink); font-size: 16px; }
+.release-body h4 { margin: 14px 0 4px; color: var(--ink); font-size: 15px; }
+.release-body p { margin: 8px 0; }
+.release-body ul { margin: 8px 0; padding-left: 1.2em; }
+.release-body li + li { margin-top: 4px; }
+.release-body pre { margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: rgba(0, 0, 0, 0.3); overflow-x: auto; white-space: pre; }
+.release-body pre code { padding: 0; background: none; }
+.release-quote { padding-left: 12px; border-left: 3px solid var(--line); color: var(--faint); }
+.release-link { display: inline-block; margin-top: 10px; color: var(--acc); font-weight: 650; text-decoration: none; }
+.release-link:hover { text-decoration: underline; }
+
 .trust { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
 .trust a { display: grid; gap: 4px; padding: 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); text-decoration: none; }
 .trust a:hover { border-color: rgba(255, 255, 255, 0.3); }
@@ -140,6 +183,8 @@ a:focus-visible, button:focus-visible { outline: 3px solid var(--acc); outline-o
   .hero { grid-template-columns: 1fr; padding-top: 16px; }
   .hero-art { height: 380px; order: -1; }
   .steps, .trust, .downloads { grid-template-columns: 1fr; }
+  .release summary { flex-wrap: wrap; }
+  .release-lead { flex-basis: 100%; }
   .roster { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .roster q { font-size: 12px; padding: 32px 10px 10px; }
   .top nav a:not([href="#download"]) { display: none; }

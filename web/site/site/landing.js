@@ -84,4 +84,125 @@
       }
     })
     .catch(() => {});
+
+  const counters = document.querySelectorAll("[data-downloads]");
+  if (counters.length) {
+    fetch("/api/downloads", { headers: { Accept: "application/json" } })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((stats) => {
+        const total = stats?.total;
+        if (!Number.isSafeInteger(total) || total <= 0) return;
+        for (const node of counters) {
+          node.textContent = `已累计下载 ${total.toLocaleString("zh-CN")} 次`;
+          node.hidden = false;
+        }
+      })
+      .catch(() => {});
+  }
+
+  // 更新日志：/api/changelog 只有纯文字块（服务器已去掉所有 HTML），这里一律用 textContent 摆。
+  const KINDS = new Set(["h1", "h2", "h3", "p", "quote", "li", "pre"]);
+  const STYLES = { b: "strong", code: "code" };
+  const isRuns = (runs) =>
+    Array.isArray(runs) &&
+    runs.every((run) => Array.isArray(run) && run.length === 2 && typeof run[1] === "string" && (run[0] === "" || run[0] in STYLES));
+  const releasesOf = (data) =>
+    (Array.isArray(data?.releases) ? data.releases : []).filter(
+      (release) =>
+        typeof release?.version === "string" &&
+        /^\d+\.\d+\.\d+$/.test(release.version) &&
+        Array.isArray(release.blocks) &&
+        release.blocks.every((block) => KINDS.has(block?.kind) && isRuns(block.runs)),
+    );
+  const releasePage = (release) =>
+    typeof release.url === "string" && release.url.startsWith("https://github.com/DaydreamZXG/yeschoy/releases/tag/")
+      ? release.url
+      : "https://github.com/DaydreamZXG/yeschoy/releases";
+  const dayOf = (release) => {
+    const day = release.publishedAt ? new Date(release.publishedAt) : null;
+    return day && !Number.isNaN(day.getTime()) ? day.toLocaleDateString("zh-CN") : "";
+  };
+  const fillRuns = (node, runs) => {
+    for (const [style, text] of runs) {
+      if (!style) {
+        node.append(text);
+        continue;
+      }
+      const inline = document.createElement(STYLES[style]);
+      inline.textContent = text;
+      node.append(inline);
+    }
+    return node;
+  };
+  const textOf = (runs) => runs.map((run) => run[1]).join("");
+  const element = (tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
+  // 速览：长文版取开头的列表要点，只有一句话的取第一段。
+  const highlights = (release) => {
+    const items = release.blocks.filter((block) => block.kind === "li").slice(0, 5);
+    return items.length ? items : release.blocks.filter((block) => block.kind === "p").slice(0, 2);
+  };
+
+  const renderBlocks = (body, blocks) => {
+    let list = null;
+    for (const block of blocks) {
+      // h1 是「YesChoy vX.Y.Z」，和版本标题重复
+      if (block.kind === "h1") continue;
+      if (block.kind === "li") {
+        if (!list) list = body.appendChild(element("ul"));
+        list.append(fillRuns(element("li"), block.runs));
+        continue;
+      }
+      list = null;
+      const tag = { h2: "h3", h3: "h4", p: "p", quote: "p", pre: "pre" }[block.kind];
+      body.append(fillRuns(element(tag, block.kind === "quote" ? "release-quote" : ""), block.runs));
+    }
+  };
+
+  const whatsNew = document.querySelector("[data-whatsnew]");
+  const changelogRoot = document.querySelector("[data-changelog]");
+  if (whatsNew || changelogRoot) {
+    fetch("/api/changelog", { headers: { Accept: "application/json" } })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        const releases = releasesOf(data);
+        if (whatsNew && releases.length) {
+          const latest = releases[0];
+          const day = dayOf(latest);
+          whatsNew.querySelector("[data-whatsnew-title]").textContent = `v${latest.version} 更新了什么${day ? `（${day}）` : ""}`;
+          const list = whatsNew.querySelector("[data-whatsnew-list]");
+          for (const block of highlights(latest)) list.append(fillRuns(element("li"), block.runs));
+          if (list.childElementCount) whatsNew.hidden = false;
+        }
+        if (changelogRoot) {
+          if (!releases.length) throw new Error("empty");
+          changelogRoot.replaceChildren();
+          releases.forEach((release, index) => {
+            const article = element("details", "release");
+            article.open = index === 0;
+            const summary = article.appendChild(element("summary"));
+            summary.append(element("strong", "", `v${release.version}`));
+            const day = dayOf(release);
+            if (day) summary.append(element("time", "", day));
+            if (index === 0) summary.append(element("span", "release-badge", "最新"));
+            const lead = highlights(release)[0];
+            if (index !== 0 && lead) summary.append(element("span", "release-lead", textOf(lead.runs)));
+            const body = article.appendChild(element("div", "release-body"));
+            renderBlocks(body, release.blocks);
+            const more = element("a", "release-link", "在 GitHub 上查看这一版");
+            more.href = releasePage(release);
+            more.rel = "noopener";
+            body.append(more);
+            changelogRoot.append(article);
+          });
+        }
+      })
+      .catch(() => {
+        if (changelogRoot) changelogRoot.querySelector("[data-changelog-status]")?.replaceChildren("暂时读不到更新日志，可以先去 GitHub 看全部版本。");
+      });
+  }
 })();

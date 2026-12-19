@@ -1,4 +1,5 @@
 from email.message import Message
+from html import escape
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
@@ -18,6 +19,7 @@ latest_release = refresh["latest_release"]
 snippet = refresh["snippet"]
 attachment_size = refresh["attachment_size"]
 attachment_sha256 = refresh["attachment_sha256"]
+parse_changelog = refresh["parse_changelog"]
 GITHUB = "https://github.com/DaydreamZXG/yeschoy/releases"
 R2 = "https://dl.yeschoy.app/releases"
 GITEE = "https://gitee.com/kevincatcat/yeschoy/releases"
@@ -467,6 +469,78 @@ class R2RoutingTest(unittest.TestCase):
 
         self.assertEqual(result["windows"]["url"], r2_win)
         self.assertEqual(result["mac"]["url"], f"{GITHUB}/download/v1.2.3/{MAC}")
+
+
+class ChangelogTest(unittest.TestCase):
+    @staticmethod
+    def feed(*entries):
+        body = "".join(
+            f'<entry><id>tag:github.com,2008:Repository/1/{tag}</id>'
+            f'<updated>{updated}</updated><link rel="alternate" type="text/html" href="{href}"/>'
+            f"<title>{title}</title><content type=\"html\">{escape(content)}</content></entry>"
+            for tag, updated, href, title, content in entries
+        )
+        return f'<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">{body}</feed>'.encode()
+
+    def test_keeps_only_text_blocks_from_release_html(self):
+        html = (
+            "<h1>YesChoy v1.2.3</h1>"
+            "<blockquote><p>📅 发布日期：2026 年 12 月 18 日</p></blockquote><hr>"
+            '<h2><a class="anchor" href="#x"><svg><path d="M0"></path></svg></a>🌟 更新速览</h2>'
+            "<ul><li><strong>反馈入口</strong>：左侧栏 <code>反馈</code>\n 一键打开</li>"
+            "<li><p>宽松列表也算一条</p></li></ul>"
+            '<p>看 <a href="javascript:alert(1)">这里</a><script>alert(1)</script><img src=x onerror=alert(1)></p>'
+            "<pre><code>a  b\nc</code></pre>"
+        )
+        releases = parse_changelog(self.feed(
+            ("v1.2.3", "2026-12-18T10:00:00Z", f"{GITHUB}/tag/v1.2.3", "YesChoy 1.2.3", html),
+        ))
+        self.assertEqual(releases, [{
+            "version": "1.2.3",
+            "title": "YesChoy 1.2.3",
+            "publishedAt": "2026-12-18T10:00:00Z",
+            "url": f"{GITHUB}/tag/v1.2.3",
+            "blocks": [
+                {"kind": "h1", "runs": [["", "YesChoy v1.2.3"]]},
+                {"kind": "quote", "runs": [["", "📅 发布日期：2026 年 12 月 18 日"]]},
+                {"kind": "h2", "runs": [["", "🌟 更新速览"]]},
+                {"kind": "li", "runs": [["b", "反馈入口"], ["", "：左侧栏 "], ["code", "反馈"], ["", " 一键打开"]]},
+                {"kind": "li", "runs": [["", "宽松列表也算一条"]]},
+                {"kind": "p", "runs": [["", "看 这里"]]},
+                {"kind": "pre", "runs": [["code", "a  b\nc"]]},
+            ],
+        }])
+
+    def test_skips_foreign_or_malformed_entries_and_requires_one(self):
+        releases = parse_changelog(self.feed(
+            ("x", "2026-12-18T10:00:00Z", "https://github.com/evil/repo/releases/tag/v9.9.9", "evil", "<p>x</p>"),
+            ("x", "2026-12-18T10:00:00Z", f"{GITHUB}/tag/v1.2", "bad", "<p>x</p>"),
+            ("x", "not a date", f"{GITHUB}/tag/v1.2.4", "ok", "plain text"),
+        ))
+        self.assertEqual([r["version"] for r in releases], ["1.2.4"])
+        self.assertIsNone(releases[0]["publishedAt"])
+        self.assertEqual(releases[0]["blocks"], [{"kind": "p", "runs": [["", "plain text"]]}])
+        with self.assertRaisesRegex(ValueError, "no usable entries"):
+            parse_changelog(self.feed())
+
+    def test_changelog_failure_keeps_download_routes_and_vice_versa(self):
+        main = refresh["main"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake = {
+                "WEB_ROOT": root,
+                "latest_release": Mock(return_value={"version": "1.2.3", "installers": {}}),
+                "apply_snippet": Mock(),
+                "changelog": Mock(side_effect=URLError("offline")),
+            }
+            with patch.dict(main.__globals__, fake), patch("sys.stderr", new_callable=StringIO):
+                self.assertEqual(main(), 1)
+                self.assertTrue((root / "api" / "latest.json").exists())
+                fake["latest_release"].side_effect = URLError("offline")
+                fake["changelog"].side_effect = None
+                fake["changelog"].return_value = {"releases": []}
+                self.assertEqual(main(), 1)
+                self.assertEqual(json.loads((root / "api" / "changelog.json").read_text()), {"releases": []})
 
 
 if __name__ == "__main__":
