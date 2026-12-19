@@ -5,6 +5,7 @@ import type {
   PlanPricing,
 } from "../account/session";
 import {
+  DEFAULT_BILLING_GROUP,
   FOREIGN_MODEL_USD_CNY_RATE,
   billingTiers,
   isForeignModel,
@@ -134,7 +135,7 @@ export function bestSavingLabel(
 export type PricingStrategy = "cheap" | "value" | "quality";
 
 /** 没点过策略时用的那一个。 */
-export const DEFAULT_PRICING_STRATEGY: PricingStrategy = "value";
+export const DEFAULT_PRICING_STRATEGY: PricingStrategy = "quality";
 
 /**
  * 按策略在一串（分组，有效倍率）里挑一档。有效倍率相同的算同一档，同档取排在前面的分组：
@@ -142,11 +143,18 @@ export const DEFAULT_PRICING_STRATEGY: PricingStrategy = "value";
  * - `value`（性价比优先）：中间那一档；档数是偶数、中间有两档时取偏贵的那档；
  *   一共只有两档时没有中间档，取便宜的那档；
  * - `quality`（质量优先）：最贵的那一档。
+ *
+ * 默认分组（标准分组）不参与挑档：几乎每个型号都有它，算进来会把站点专门开的
+ * 那些分组的高低次序搅乱。只有它一个有倍率时才退回用它。
  */
 export function pickTierByStrategy(
-  rated: readonly { id: string; ratio: number }[],
+  candidates: readonly { id: string; ratio: number }[],
   strategy: PricingStrategy,
 ): string | undefined {
+  const others = candidates.filter(
+    (entry) => entry.id !== DEFAULT_BILLING_GROUP,
+  );
+  const rated = others.length > 0 ? others : candidates;
   const tiers = [...new Set(rated.map((entry) => entry.ratio))].sort(
     (a, b) => a - b,
   );

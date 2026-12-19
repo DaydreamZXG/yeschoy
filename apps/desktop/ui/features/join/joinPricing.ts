@@ -96,7 +96,7 @@ export function useJoinPricing({
   const [rolePlans, setRolePlans] = useState<Partial<Record<RosterId, string>>>(
     {},
   );
-  /** 选路策略：没点过时亮着默认的性价比优先；用户亲手换过方案后是 null（哪个都不亮）。 */
+  /** 选路策略：没点过时亮着默认的质量优先；用户亲手换过方案后是 null（哪个都不亮）。 */
   const [strategy, setStrategy] = useState<PricingStrategy | null>(
     DEFAULT_PRICING_STRATEGY,
   );
@@ -163,7 +163,7 @@ export function useJoinPricing({
       : undefined;
   };
   // 这次在接入面板里亲手换的方案，排在最前面；其次是亲手点的全局策略。
-  // 没点过策略时按默认的那个（性价比优先）挑，但它排在挑过、存过的方案后面。
+  // 没点过策略时按默认的那个（质量优先）挑，但它排在挑过、存过的方案后面。
   const billingGroup =
     (offered.includes(chosenPlan) ? chosenPlan : undefined) ??
     planByStrategy(modelId, pickedStrategy) ??

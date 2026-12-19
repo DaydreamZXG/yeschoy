@@ -343,10 +343,11 @@ describe("card picks", () => {
     const groups = [
       { id: "default", ratio: 0.6 },
       { id: "budget", ratio: 0.25 },
+      { id: "mid", ratio: 0.5 },
       { id: "official", ratio: 1.5 },
     ];
     expect(pickPlanByStrategy(groups, "cheap", "deepseek-v4")).toBe("budget");
-    expect(pickPlanByStrategy(groups, "value", "deepseek-v4")).toBe("default");
+    expect(pickPlanByStrategy(groups, "value", "deepseek-v4")).toBe("mid");
     expect(pickPlanByStrategy(groups, "quality", "deepseek-v4")).toBe(
       "official",
     );
@@ -373,12 +374,37 @@ describe("card picks", () => {
 
   it("value strategy takes the cheaper one when there are only two tiers", () => {
     const groups = [
-      { id: "default", ratio: 0.8 },
+      { id: "regular", ratio: 0.8 },
       { id: "promo", ratio: 0.2 },
     ];
     expect(pickPlanByStrategy(groups, "value")).toBe("promo");
     expect(pickPlanByStrategy(groups, "cheap")).toBe("promo");
-    expect(pickPlanByStrategy(groups, "quality")).toBe("default");
+    expect(pickPlanByStrategy(groups, "quality")).toBe("regular");
+  });
+
+  it("leaves the default group out of every strategy unless it is the only priced one", () => {
+    const groups = [
+      { id: "default", ratio: 0.1 },
+      { id: "budget", ratio: 0.5 },
+      { id: "mid", ratio: 0.9 },
+      { id: "top", ratio: 1.4 },
+    ];
+    expect(pickPlanByStrategy(groups, "cheap")).toBe("budget");
+    expect(pickPlanByStrategy(groups, "value")).toBe("mid");
+    expect(
+      pickPlanByStrategy([...groups, { id: "default", ratio: 3 }], "quality"),
+    ).toBe("top");
+    expect(
+      pickPlanByStrategy([{ id: "default", ratio: 3 }, ...groups], "quality"),
+    ).toBe("top");
+    // 只有标准分组有倍率：三种策略都退回它，不能挑不出方案。
+    const onlyDefault = [
+      { id: "default", ratio: 0.8 },
+      { id: "unpriced", ratio: null },
+    ];
+    for (const mode of ["cheap", "value", "quality"] as const) {
+      expect(pickPlanByStrategy(onlyDefault, mode)).toBe("default");
+    }
   });
 
   it("counts equal ratios as one tier and skips groups with no ratio", () => {

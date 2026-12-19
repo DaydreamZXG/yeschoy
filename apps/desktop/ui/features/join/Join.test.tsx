@@ -477,7 +477,8 @@ describe("接入：选应用、选人、点一下", () => {
     );
   });
 
-  // 站点的 default 分组在这里是最贵的那档：中间档 standard 不是靠「没挑就用 default」蒙对的。
+  // 站点的 default 分组在这里是最贵的那档，但选路策略不挑它，只在 budget / standard /
+  // premium 三档里挑：算上它的话性价比优先会挑到 premium、质量优先会挑到 default。
   const tiered = (id: string): AccountModel => ({
     ...model(id),
     billing: {
@@ -485,6 +486,7 @@ describe("接入：选应用、选人、点一下", () => {
         { id: "default", description: "", ratio: 1.8 },
         { id: "budget", description: "", ratio: 0.2 },
         { id: "standard", description: "", ratio: 0.6 },
+        { id: "premium", description: "", ratio: 1.2 },
       ],
       baseInputUsd: null,
       baseOutputUsd: null,
@@ -493,7 +495,7 @@ describe("接入：选应用、选人、点一下", () => {
   const strategyPill = (mode: "cheap" | "value" | "quality") =>
     screen.getByTestId(`kaifan-join-strategy-${mode}`);
 
-  it("选路策略：默认性价比优先选中间档，低价优先全选最低价，质量优先全选最高价", async () => {
+  it("选路策略：默认质量优先选最高价，低价优先全选最低价，性价比优先全选中间档", async () => {
     setup({
       initialApp: "codex_desktop",
       models: [
@@ -505,29 +507,30 @@ describe("接入：选应用、选人、点一下", () => {
     await ready();
     expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
 
-    // 没点过策略：性价比优先默认亮着，点了模型厂商就解锁第三块，默认与附带模型全部走中间档 standard
-    expect(strategyPill("value")).toHaveAttribute("aria-pressed", "true");
+    // 没点过策略：质量优先默认亮着，点了模型厂商就解锁第三块，默认与附带模型全部走
+    // 除标准分组外最高价的 premium
+    expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "true");
     expect(strategyPill("cheap")).toHaveAttribute("aria-pressed", "false");
-    expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "false");
+    expect(strategyPill("value")).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "standard",
+      "premium",
     );
     expect(
-      screen.getByTestId("kaifan-join-role-plan-ds-standard"),
+      screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
 
     // 低价优先：全部切到最低价 budget
     fireEvent.click(strategyPill("cheap"));
     expect(strategyPill("cheap")).toHaveAttribute("aria-pressed", "true");
-    expect(strategyPill("value")).toHaveAttribute("aria-pressed", "false");
+    expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-budget"),
     ).toHaveAttribute("aria-checked", "true");
 
-    // 点回性价比优先：全部回到中间档 standard
+    // 性价比优先：全部切到中间档 standard
     fireEvent.click(strategyPill("value"));
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
       "standard",
@@ -536,14 +539,14 @@ describe("接入：选应用、选人、点一下", () => {
       screen.getByTestId("kaifan-join-role-plan-ds-standard"),
     ).toHaveAttribute("aria-checked", "true");
 
-    // 质量优先：全部切到最高价 default
+    // 点回质量优先：全部回到除标准分组外最高价的 premium
     fireEvent.click(strategyPill("quality"));
     expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "default",
+      "premium",
     );
     expect(
-      screen.getByTestId("kaifan-join-role-plan-ds-default"),
+      screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
 
     answer("ready", "configuration_ready");
@@ -551,16 +554,16 @@ describe("接入：选应用、选人、点一下", () => {
     await waitFor(() => expect(activate).toHaveBeenCalled());
     expect(activate.mock.calls[0][0]).toMatchObject({
       modelId: "claude-sonnet-4-5-20250929",
-      billingGroup: "default",
+      billingGroup: "premium",
       models: [
-        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "default" },
-        { modelId: "deepseek-v4", billingGroup: "default" },
-        { modelId: "gpt-5", billingGroup: "default" },
+        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "premium" },
+        { modelId: "deepseek-v4", billingGroup: "premium" },
+        { modelId: "gpt-5", billingGroup: "premium" },
       ],
     });
   });
 
-  it("没点过策略就接入：按默认的性价比优先，各型号走中间档", async () => {
+  it("没点过策略就接入：按默认的质量优先，各型号走除标准分组外最高价的一档", async () => {
     setup({
       initialApp: "codex_desktop",
       models: [tiered("claude-sonnet-4-5-20250929"), tiered("deepseek-v4")],
@@ -573,15 +576,15 @@ describe("接入：选应用、选人、点一下", () => {
     await waitFor(() => expect(activate).toHaveBeenCalled());
     expect(activate.mock.calls[0][0]).toMatchObject({
       modelId: "claude-sonnet-4-5-20250929",
-      billingGroup: "standard",
+      billingGroup: "premium",
       models: [
-        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "standard" },
-        { modelId: "deepseek-v4", billingGroup: "standard" },
+        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "premium" },
+        { modelId: "deepseek-v4", billingGroup: "premium" },
       ],
     });
   });
 
-  it("默认的性价比优先不替用户换存过的方案；亲手点了策略才换", async () => {
+  it("默认的质量优先不替用户换存过的方案；亲手点了策略才换", async () => {
     setup({
       initialApp: "codex_desktop",
       models: [
@@ -600,37 +603,37 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    // 性价比优先默认亮着，但存过的 budget、default 原样沿用。
-    expect(strategyPill("value")).toHaveAttribute("aria-pressed", "true");
+    // 质量优先默认亮着，但存过的 budget、default 原样沿用。
+    expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-default"),
     ).toHaveAttribute("aria-checked", "true");
-    // 新带上的型号没存过方案：按默认策略走中间档。
+    // 新带上的型号没存过方案：按默认策略走 premium。
     fireEvent.click(screen.getByRole("button", { name: /阿青 GPT/ }));
     expect(
-      screen.getByTestId("kaifan-join-role-plan-gpt-standard"),
+      screen.getByTestId("kaifan-join-role-plan-gpt-premium"),
     ).toHaveAttribute("aria-checked", "true");
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-default"),
     ).toHaveAttribute("aria-checked", "true");
 
-    // 亲手点一下性价比优先：存过的也一起换到中间档。
-    fireEvent.click(strategyPill("value"));
+    // 亲手点一下质量优先：存过的也一起换到 premium。
+    fireEvent.click(strategyPill("quality"));
     expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "standard",
+      "premium",
     );
     answer("ready", "configuration_ready");
     fireEvent.click(go());
     await waitFor(() => expect(activate).toHaveBeenCalled());
     expect(activate.mock.calls[0][0]).toMatchObject({
       modelId: "claude-sonnet-4-5-20250929",
-      billingGroup: "standard",
+      billingGroup: "premium",
       models: [
-        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "standard" },
-        { modelId: "deepseek-v4", billingGroup: "standard" },
-        { modelId: "gpt-5", billingGroup: "standard" },
+        { modelId: "claude-sonnet-4-5-20250929", billingGroup: "premium" },
+        { modelId: "deepseek-v4", billingGroup: "premium" },
+        { modelId: "gpt-5", billingGroup: "premium" },
       ],
     });
   });
