@@ -432,6 +432,16 @@ mod tests {
     }
 
     #[test]
+    fn gpt6_offers_ultra_and_older_gpt_does_not() {
+        let gpt6 = model_entry("gpt-6-astra");
+        assert_eq!(gpt6["variants"]["ultra"]["reasoningEffort"], "ultra");
+        assert_eq!(gpt6["variants"]["max"]["reasoningEffort"], "max");
+        let future = model_entry("gpt-7-nova");
+        assert_eq!(future["variants"]["ultra"]["reasoningEffort"], "ultra");
+        assert!(model_entry("gpt-5.5")["variants"].get("ultra").is_none());
+    }
+
+    #[test]
     fn merge_keeps_user_settings_and_writes_no_relay_key() {
         let before = br#"{
           // user settings

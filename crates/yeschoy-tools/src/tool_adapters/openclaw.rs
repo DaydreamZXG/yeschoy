@@ -811,6 +811,20 @@ mod tests {
         format!("ycg-{}", "a".repeat(64))
     }
 
+    #[test]
+    fn gpt6_declares_ultra_as_a_reasoning_effort() {
+        let efforts = |id: &str| model_entry(id)["compat"]["supportedReasoningEfforts"].clone();
+        assert_eq!(
+            efforts("gpt-6-astra"),
+            json!(["low", "medium", "high", "xhigh", "max", "ultra"])
+        );
+        assert!(!efforts("gpt-5.5")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|level| level == "ultra"));
+    }
+
     fn ids() -> Vec<String> {
         vec!["glm-5.3".into(), "kimi-k3".into()]
     }

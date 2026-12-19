@@ -831,6 +831,8 @@ mod tests {
             .unwrap();
         assert!(map.starts_with("reasoningLevel == \"low\" ? {\"reasoning_effort\":\"low\"} : "));
         assert!(!map.contains("enable_thinking"));
+        assert!(levels.iter().any(|level| level == "ultra"));
+        assert!(map.contains("reasoningLevel == \"ultra\" ? {\"reasoning_effort\":\"ultra\"}"));
         let deepseek = model_config("deepseek-v4-flash");
         let map = deepseek["optionSpecs"]["reasoningLevel"]["map"]
             .as_str()

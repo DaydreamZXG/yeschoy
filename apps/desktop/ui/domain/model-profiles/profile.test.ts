@@ -44,7 +44,7 @@ describe("modelCapabilities is a read-only catalog lookup that never guesses", (
       contextWindow: 1050000,
       maxOutputTokens: 128000,
       input: ["text", "image"],
-      reasoningLevels: ["low", "medium", "high", "xhigh", "max"],
+      reasoningLevels: ["low", "medium", "high", "xhigh", "max", "ultra"],
       toolUse: true,
     });
   });
@@ -63,6 +63,7 @@ describe("modelCapabilities is a read-only catalog lookup that never guesses", (
       "high",
       "xhigh",
       "max",
+      "ultra",
     ]);
   });
 
@@ -111,7 +112,15 @@ describe("modelCapabilities is a read-only catalog lookup that never guesses", (
 
   it("uses the provider's published effort list for the GPT-6 and Grok ids Codex was missing", () => {
     expect(modelCapabilities("gpt-6-sol")).toMatchObject({
-      reasoningLevels: ["none", "low", "medium", "high", "xhigh", "max"],
+      reasoningLevels: [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+      ],
       defaultReasoning: "medium",
       contextWindow: 1050000,
       maxOutputTokens: 128000,
@@ -124,6 +133,7 @@ describe("modelCapabilities is a read-only catalog lookup that never guesses", (
       "high",
       "xhigh",
       "max",
+      "ultra",
     ]);
     expect(modelCapabilities("gpt-6.1-sol").defaultReasoning).toBe("medium");
     expect(modelCapabilities("gpt-6-luna").reasoningLevels?.[0]).toBe("none");

@@ -297,12 +297,11 @@ fn ensure_desktop_conversation_detail_mode(
 
 const CODEX_ULTRA_DESCRIPTION: &str = "Maximum reasoning with automatic task delegation";
 
-/// Codex 客户端独有的 `ultra` 档位（自动任务委派 + 最高推理）。
+/// Codex 客户端的 `ultra` 档位（自动任务委派 + 最高推理）。
 ///
-/// 只在写入 Codex 自定义目录时追加，不写进全局 `contracts/model-catalog.json`，
-/// 避免 OpenCode / OpenClaw / ZCode 把 `"ultra"` 当成原生 `reasoning_effort` 发给
-/// 中转站或上游 API 触发 400。对齐 Codex 内置目录：仅覆盖支持 `max` 的 GPT-5.6+ /
-/// GPT-6+ 主力与旗舰型号（排除 luna / pro / mini / nano / spark）。
+/// GPT-6 起型号目录自己就登记了 ultra（站点照原值收），各应用都能选；这里只给
+/// 目录没登记 ultra、但 Codex 内置目录有这一档的型号补上：支持 `max` 的 GPT-5.6
+/// 主力与旗舰型号（排除 luna / pro / mini / nano / spark）。
 fn supports_codex_ultra(model: &str) -> bool {
     let bare = model
         .rsplit('/')
@@ -361,7 +360,14 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
     );
     object.insert("description".into(), serde_json::json!(model));
     object.insert("priority".into(), serde_json::json!(0));
-    let effort_entry = |effort: &str| json!({"effort":effort,"description":effort});
+    let effort_entry = |effort: &str| {
+        let description = if effort == "ultra" {
+            CODEX_ULTRA_DESCRIPTION
+        } else {
+            effort
+        };
+        json!({"effort":effort,"description":description})
+    };
     let (mut levels, fallback_default): (Vec<_>, Option<&str>) = match profile {
         Some(profile) => (
             profile
@@ -1315,10 +1321,13 @@ mod tests {
                 "gpt-99-preview",
                 &["low", "medium", "high", "xhigh", "max", "ultra"],
             ),
-            ("gpt-99-luna", &["low", "medium", "high", "xhigh", "max"]),
+            (
+                "gpt-99-luna",
+                &["low", "medium", "high", "xhigh", "max", "ultra"],
+            ),
             (
                 "gpt-6-luna",
-                &["none", "low", "medium", "high", "xhigh", "max"],
+                &["none", "low", "medium", "high", "xhigh", "max", "ultra"],
             ),
             (
                 "gpt-5.6-luna",

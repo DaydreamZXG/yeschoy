@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-12-16",
+  "verifiedAt": "2026-12-19",
   "models": [
     {
       "id": "gpt-6-astra",
       "displayName": "GPT-6 Astra",
-      "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "input": ["text", "image"],
       "contextWindow": 1050000,
       "maxOutputTokens": 128000,
@@ -15,7 +15,7 @@
     {
       "id": "gpt-6.3-astra",
       "displayName": "GPT-6.3 Astra",
-      "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "input": ["text", "image"],
       "contextWindow": 1050000,
       "maxOutputTokens": 128000,
@@ -25,7 +25,7 @@
     {
       "id": "gpt-6-sol",
       "displayName": "GPT-6 Sol",
-      "reasoningLevels": ["none", "low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["none", "low", "medium", "high", "xhigh", "max", "ultra"],
       "defaultReasoning": "medium",
       "input": ["text", "image"],
       "contextWindow": 1050000,
@@ -36,7 +36,7 @@
     {
       "id": "gpt-6.1-sol",
       "displayName": "GPT-6.1 Sol",
-      "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "defaultReasoning": "medium",
       "input": ["text", "image"],
       "contextWindow": 1050000,
@@ -47,7 +47,7 @@
     {
       "id": "gpt-6.2-sol",
       "displayName": "GPT-6.2 Sol",
-      "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "input": ["text", "image"],
       "contextWindow": 1050000,
       "maxOutputTokens": 128000,
@@ -57,7 +57,7 @@
     {
       "id": "gpt-6.2-astra",
       "displayName": "GPT-6.2 Astra",
-      "reasoningLevels": ["low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["low", "medium", "high", "xhigh", "max", "ultra"],
       "input": ["text", "image"],
       "contextWindow": 1050000,
       "maxOutputTokens": 128000,
@@ -69,7 +69,7 @@
     {
       "id": "gpt-6.1-terra",
       "displayName": "GPT-6.1 Terra",
-      "reasoningLevels": ["none", "low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["none", "low", "medium", "high", "xhigh", "max", "ultra"],
       "defaultReasoning": "medium",
       "input": ["text", "image"],
       "contextWindow": 1050000,
@@ -82,7 +82,7 @@
     {
       "id": "gpt-6-luna",
       "displayName": "GPT-6 Luna",
-      "reasoningLevels": ["none", "low", "medium", "high", "xhigh", "max"],
+      "reasoningLevels": ["none", "low", "medium", "high", "xhigh", "max", "ultra"],
       "defaultReasoning": "medium",
       "input": ["text", "image"],
       "contextWindow": 1050000,

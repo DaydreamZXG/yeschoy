@@ -346,6 +346,7 @@ const KNOWN_VENDOR_PREFIXES: [&str; 13] = [
 ];
 
 const OPENAI_FALLBACK_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const GPT6_FALLBACK_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const DEEPSEEK_FALLBACK_EFFORTS: [&str; 4] = ["none", "low", "high", "max"];
 const CLAUDE_FALLBACK_EFFORTS: [&str; 4] = ["low", "medium", "high", "max"];
 const GROK_FALLBACK_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
@@ -456,15 +457,17 @@ pub fn fallback_reasoning_levels(id: &str) -> (&'static [&'static str], Option<&
     if is_non_chat_variant(&bare) {
         return (&[], None);
     }
-    // OpenAI GPT-5+ / o1..o9（排除 -pro，因为 pro 档位规则不同）
-    if !bare.split('-').any(|part| part == "pro")
-        && (matches!(bare.as_bytes(), [b'o', b'1'..=b'9', ..])
-            || bare
-                .strip_prefix("gpt-")
-                .and_then(leading_major_version)
-                .is_some_and(|major| major >= 5))
-    {
-        return (&OPENAI_FALLBACK_EFFORTS, Some("medium"));
+    // OpenAI GPT-5+ / o1..o9（排除 -pro，因为 pro 档位规则不同）；GPT-6 起站点多一档 ultra。
+    let gpt_major = bare.strip_prefix("gpt-").and_then(leading_major_version);
+    if !bare.split('-').any(|part| part == "pro") {
+        if gpt_major.is_some_and(|major| major >= 6) {
+            return (&GPT6_FALLBACK_EFFORTS, Some("medium"));
+        }
+        if matches!(bare.as_bytes(), [b'o', b'1'..=b'9', ..])
+            || gpt_major.is_some_and(|major| major >= 5)
+        {
+            return (&OPENAI_FALLBACK_EFFORTS, Some("medium"));
+        }
     }
     // DeepSeek V4 / Flash / Pro / Reasoner / R1+
     if is_deepseek_reasoning_alias(&bare) {
@@ -1507,7 +1510,7 @@ mod tests {
         assert_eq!(p.display_name, "GPT-6 Astra");
         assert_eq!(
             p.reasoning_levels,
-            ["low", "medium", "high", "xhigh", "max"]
+            ["low", "medium", "high", "xhigh", "max", "ultra"]
         );
         // 工具调用声明：核实过的模型为 Some(true)，路由别名不猜保持 None。
         assert_eq!(p.tool_use, Some(true));
@@ -1601,7 +1604,28 @@ mod tests {
         // 未知命名空间不会被瞎剥离
         assert!(resolve_profile_with_aliases("org/deepseek-flash").is_none());
 
-        // 已知推理家族的未来版本拿到安全默认档位
+        // 已知推理家族的未来版本拿到安全默认档位；GPT-6 起多一档 ultra，GPT-5 和 o 系没有。
+        for gpt6 in ["gpt-6.9-nova", "openai/gpt-7-sol", "gpt-6-luna-future"] {
+            assert_eq!(
+                fallback_reasoning_levels(gpt6),
+                (
+                    &["low", "medium", "high", "xhigh", "max", "ultra"][..],
+                    Some("medium")
+                ),
+                "{gpt6}"
+            );
+        }
+        for older in ["gpt-5.9-future", "o9-future"] {
+            assert_eq!(
+                fallback_reasoning_levels(older),
+                (
+                    &["low", "medium", "high", "xhigh", "max"][..],
+                    Some("medium")
+                ),
+                "{older}"
+            );
+        }
+        assert_eq!(fallback_reasoning_levels("gpt-6-pro"), (&[][..], None));
         assert_eq!(
             fallback_reasoning_levels("claude-sonnet-5-preview"),
             (&["low", "medium", "high", "max"][..], Some("high"))
@@ -1677,13 +1701,17 @@ mod tests {
             assert!(!preserves_chat_reasoning_content(drop), "{drop}");
         }
 
-        // max 在支持 max 的模型上原样保留，ultra 向下夹紧到模型支持的最高档而非丢失。
+        // GPT-6 登记了 ultra，原样保留；没登记的型号向下夹紧到它支持的最高档而非丢失。
         assert_eq!(
             clamp_effort_for_model("gpt-6-astra", "max").as_deref(),
             Some("max")
         );
         assert_eq!(
             clamp_effort_for_model("gpt-6-astra", "ultra").as_deref(),
+            Some("ultra")
+        );
+        assert_eq!(
+            clamp_effort_for_model("gpt-5.6", "ultra").as_deref(),
             Some("max")
         );
         assert_eq!(
