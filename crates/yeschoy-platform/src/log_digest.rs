@@ -272,7 +272,7 @@ fn warnings_in(entries: &[Entry], session: usize, home: Option<&str>) -> Vec<War
         entry.session == session && entry.level != "info" && !entry.message.starts_with(FAULT_TAG)
     }) {
         let message = without_request_id(entry.message);
-        let key = shape(&message);
+        let key = shape(&without_upstream_request_id(&message));
         let text = scrub(&message, home);
         match grouped.iter_mut().find(|(seen, _)| *seen == key) {
             Some((_, warning)) => {
@@ -338,6 +338,16 @@ fn without_request_id(message: &str) -> String {
     message
         .split(' ')
         .filter(|word| !word.starts_with("request_id="))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 站点那边的请求号（`upstream_request_id=…`）每次也不一样，但开发要拿它去站点日志里查，
+/// 所以只在合并时不看它，文字里留着最近那一次的。
+fn without_upstream_request_id(message: &str) -> String {
+    message
+        .split(' ')
+        .filter(|word| !word.starts_with("upstream_request_id="))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -429,6 +439,31 @@ mod tests {
             code: code.into(),
             ..Fault::default()
         }
+    }
+
+    #[test]
+    fn rejections_that_differ_only_by_station_request_id_merge_and_keep_the_latest_id() {
+        let digest = digest_of(
+            &log(&[
+                (1_000, "INFO", "yeschoy_desktop stage=start"),
+                (
+                    2_000,
+                    "WARN",
+                    "codex_bridge stage=upstream_rejected via=direct status=400 upstream_request_id=2026aaa111",
+                ),
+                (
+                    3_000,
+                    "WARN",
+                    "codex_bridge stage=upstream_rejected via=direct status=400 upstream_request_id=2026bbb222",
+                ),
+            ]),
+            None,
+        );
+        assert_eq!(digest.warnings.len(), 1);
+        assert_eq!(digest.warnings[0].count, 2);
+        assert!(digest.warnings[0]
+            .text
+            .ends_with("upstream_request_id=2026bbb222"));
     }
 
     #[test]

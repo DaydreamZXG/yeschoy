@@ -217,6 +217,8 @@ pub(crate) struct ConvertedMessages {
     /// 客户端要的是不是流式。
     pub(crate) stream: bool,
     tool_context: CodexToolContext,
+    /// 转换前的 Responses 历史长什么样：站点拒了时记进日志。
+    shape: InputShape,
 }
 
 impl ConvertedMessages {
@@ -347,6 +349,7 @@ pub(crate) fn responses_to_messages(
 ) -> Result<ConvertedMessages, ProxyError> {
     // 必须在转换**之前**从原始 Responses 体里抽，转换会把工具名拍平。
     let tool_context = build_codex_tool_context_from_request(&body);
+    let shape = InputShape::of(&body);
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
     dedupe_duplicate_argument_keys(&mut body);
     if let Some(object) = body.as_object_mut() {
@@ -360,6 +363,7 @@ pub(crate) fn responses_to_messages(
         messages,
         stream,
         tool_context,
+        shape,
     })
 }
 
@@ -826,6 +830,7 @@ async fn responses(
         .enrich_request(&mut body, session_scope.as_deref())
         .await;
 
+    let shape = InputShape::of(&body);
     let mut converted = match responses_to_chat(body, &model) {
         Ok(converted) => converted,
         Err(failure) => return failure.into_response(),
@@ -859,10 +864,25 @@ async fn responses(
             &model,
             status.as_u16(),
         );
+        let header_request_id = upstream_request_id_header(upstream.headers());
         let Ok(failed_bytes) = to_bytes_limited(upstream, MAX_ERROR_RESPONSE_BODY_BYTES).await
         else {
+            note_rejection(
+                "chat",
+                status.as_u16(),
+                b"",
+                header_request_id.as_deref(),
+                Some(shape),
+            );
             return error(status, "upstream error");
         };
+        note_rejection(
+            "chat",
+            status.as_u16(),
+            &failed_bytes,
+            header_request_id.as_deref(),
+            Some(shape),
+        );
         if let Some(overflow) =
             crate::local_bridge::context_overflow::parse_context_overflow(&failed_bytes)
         {
@@ -1009,10 +1029,25 @@ async fn forward_as_messages(
             model,
             status.as_u16(),
         );
+        let header_request_id = upstream_request_id_header(upstream.headers());
         let Ok(failed_bytes) = to_bytes_limited(upstream, MAX_ERROR_RESPONSE_BODY_BYTES).await
         else {
+            note_rejection(
+                "messages",
+                status.as_u16(),
+                b"",
+                header_request_id.as_deref(),
+                Some(converted.shape),
+            );
             return error(status, "upstream error");
         };
+        note_rejection(
+            "messages",
+            status.as_u16(),
+            &failed_bytes,
+            header_request_id.as_deref(),
+            Some(converted.shape),
+        );
 
         if let Some(overflow) =
             crate::local_bridge::context_overflow::parse_context_overflow(&failed_bytes)
@@ -1348,7 +1383,7 @@ async fn forward_verbatim_to(
                 "application/json"
             },
         )
-        .body(body)
+        .body(body.clone())
         .send_with_fallback()
         .await;
     match upstream {
@@ -1360,6 +1395,14 @@ async fn forward_verbatim_to(
                 model,
                 upstream.status().as_u16(),
             );
+            if !upstream.status().is_success() {
+                let via = if suffix == "/responses/compact" {
+                    "compact"
+                } else {
+                    "direct"
+                };
+                return relay_rejection(upstream, via, InputShape::of_bytes(&body)).await;
+            }
             let is_sse = upstream
                 .headers()
                 .get(header::CONTENT_TYPE)
@@ -1392,6 +1435,45 @@ async fn forward_verbatim_to(
         }
         Err(_) => error(StatusCode::BAD_GATEWAY, "upstream request failed"),
     }
+}
+
+/// 站点拒了原样透传的请求：错误体读进来记下线索，再原样交回应用（状态码、类型、字节都不动）。
+async fn relay_rejection(
+    upstream: reqwest::Response,
+    via: &str,
+    shape: Option<InputShape>,
+) -> Response {
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let header_request_id = upstream_request_id_header(upstream.headers());
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/json")
+        .to_owned();
+    let Ok(bytes) = to_bytes_limited(upstream, MAX_ERROR_RESPONSE_BODY_BYTES).await else {
+        note_rejection(
+            via,
+            status.as_u16(),
+            b"",
+            header_request_id.as_deref(),
+            shape,
+        );
+        return error(status, "upstream error");
+    };
+    note_rejection(
+        via,
+        status.as_u16(),
+        &bytes,
+        header_request_id.as_deref(),
+        shape,
+    );
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
 }
 
 async fn to_bytes_from(upstream: reqwest::Response) -> Result<Bytes, ()> {
@@ -1438,6 +1520,193 @@ fn error(status: StatusCode, message: &'static str) -> Response {
         axum::Json(json!({"error": {"message": message, "type": "yeschoy_bridge_error"}})),
     )
         .into_response()
+}
+
+/// 站点拒掉一次请求时，日志里留给开发看的线索（「复制诊断信息」会带上本次启动以来的警告）。
+///
+/// 站点的原话已经原样回给了应用，用户看得见；开发缺的是另外两样：站点那边的请求号
+/// （拿去站点日志里查是哪一步拒的），和这次发出去的历史长什么样。后者只数个数、
+/// 不记任何内容：工具调用和结果对不上（结果找不到调用、调用没有 `call_id`）这一类
+/// 错误，光看个数就能分出是哪一种。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InputShape {
+    items: usize,
+    calls: usize,
+    outputs: usize,
+    /// 没有非空 `call_id` 的调用。
+    empty_call: usize,
+    /// 没有非空 `call_id` 的结果。
+    empty_out: usize,
+    /// 结果的 `call_id` 在这次的 `input` 里找不到对应的调用。
+    orphan_out: usize,
+    /// 调用在这次的 `input` 里没有结果。
+    unanswered: usize,
+    /// 带了 `previous_response_id`：调用可能在站点那边的上一轮里，孤儿结果未必是错。
+    previous: bool,
+}
+
+const TOOL_CALL_TYPES: [&str; 3] = ["function_call", "custom_tool_call", "local_shell_call"];
+const TOOL_OUTPUT_TYPES: [&str; 2] = ["function_call_output", "custom_tool_call_output"];
+
+fn kind(item: &Value) -> &str {
+    item.get("type").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn call_id(item: &Value) -> Option<&str> {
+    item.get("call_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+impl InputShape {
+    fn of(body: &Value) -> Self {
+        let previous = body
+            .get("previous_response_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty());
+        let Some(items) = body.get("input").and_then(Value::as_array) else {
+            return Self {
+                previous,
+                ..Self::default()
+            };
+        };
+        let ids_of = |types: &[&str]| {
+            items
+                .iter()
+                .filter(|item| types.contains(&kind(item)))
+                .filter_map(call_id)
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let call_ids = ids_of(&TOOL_CALL_TYPES);
+        let output_ids = ids_of(&TOOL_OUTPUT_TYPES);
+        let mut shape = Self {
+            items: items.len(),
+            previous,
+            ..Self::default()
+        };
+        for item in items {
+            let kind = kind(item);
+            if TOOL_CALL_TYPES.contains(&kind) {
+                shape.calls += 1;
+                match call_id(item) {
+                    None => shape.empty_call += 1,
+                    Some(id) if !output_ids.contains(id) => shape.unanswered += 1,
+                    Some(_) => {}
+                }
+            } else if TOOL_OUTPUT_TYPES.contains(&kind) {
+                shape.outputs += 1;
+                match call_id(item) {
+                    None => shape.empty_out += 1,
+                    Some(id) if !call_ids.contains(id) => shape.orphan_out += 1,
+                    Some(_) => {}
+                }
+            }
+        }
+        shape
+    }
+
+    fn of_bytes(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .map(|body| Self::of(&body))
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "codex_bridge stage=rejected_input items={} calls={} outputs={} empty_call={} \
+             empty_out={} orphan_out={} unanswered={} prev={}",
+            self.items,
+            self.calls,
+            self.outputs,
+            self.empty_call,
+            self.empty_out,
+            self.orphan_out,
+            self.unanswered,
+            u8::from(self.previous),
+        )
+    }
+}
+
+/// new-api 一族把请求号放在这个响应头里，错误文案末尾还会再写一遍 `(request id: …)`。
+const UPSTREAM_REQUEST_ID_HEADERS: [&str; 2] = ["x-oneapi-request-id", "x-request-id"];
+
+fn is_upstream_request_id(value: &str) -> bool {
+    (8..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn upstream_request_id_header(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    UPSTREAM_REQUEST_ID_HEADERS
+        .iter()
+        .filter_map(|name| headers.get(*name)?.to_str().ok())
+        .find(|value| is_upstream_request_id(value))
+        .map(str::to_owned)
+}
+
+fn upstream_request_id(header: Option<&str>, body: &[u8]) -> Option<String> {
+    if let Some(id) = header.filter(|id| is_upstream_request_id(id)) {
+        return Some(id.to_owned());
+    }
+    let text = std::str::from_utf8(body).ok()?;
+    let (_, rest) = text.split_once("request id:")?;
+    let id: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    is_upstream_request_id(&id).then_some(id)
+}
+
+/// 站点错误体里的 `code` / `type`：只要像个代号的（字母数字和 `_.-`），
+/// 自由文本不进日志。
+fn upstream_error_code(body: &[u8]) -> Option<String> {
+    let value = serde_json::from_slice::<Value>(body).ok()?;
+    let error = value.get("error").unwrap_or(&value);
+    ["code", "type"]
+        .iter()
+        .filter_map(|key| error.get(*key).and_then(Value::as_str))
+        .find(|code| {
+            (1..=40).contains(&code.len())
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        })
+        .map(str::to_owned)
+}
+
+/// 两行都要挤进诊断摘要每行 160 字的上限，所以拆开写、键名从简。
+fn rejection_lines(
+    via: &str,
+    status: u16,
+    body: &[u8],
+    header_request_id: Option<&str>,
+    shape: Option<InputShape>,
+) -> Vec<String> {
+    let mut first = format!("codex_bridge stage=upstream_rejected via={via} status={status}");
+    if let Some(code) = upstream_error_code(body) {
+        first.push_str(&format!(" code={code}"));
+    }
+    if let Some(id) = upstream_request_id(header_request_id, body) {
+        first.push_str(&format!(" upstream_request_id={id}"));
+    }
+    std::iter::once(first)
+        .chain(shape.map(|shape| shape.line()))
+        .collect()
+}
+
+fn note_rejection(
+    via: &str,
+    status: u16,
+    body: &[u8],
+    header_request_id: Option<&str>,
+    shape: Option<InputShape>,
+) {
+    for line in rejection_lines(via, status, body, header_request_id, shape) {
+        log::warn!("{line}");
+    }
 }
 
 #[cfg(test)]
@@ -3176,6 +3445,118 @@ mod tests {
         assert_eq!(
             assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
             "skip_thought_signature_validator"
+        );
+    }
+
+    /// 站点拒了原样透传的请求：状态码、类型、错误体一字不改地交回 Codex（记线索要先把体读进来，
+    /// 读完还得原样吐出去）。
+    #[tokio::test]
+    async fn a_rejected_direct_request_reaches_codex_unchanged() {
+        const REJECTED: &str = r#"{"error":{"message":"tool call mismatch (request id: 202612200524243219262358268d9d6qw064kLc)","type":"new_api_error","code":""}}"#;
+        let (origin, _received) =
+            stub_upstream_with_status(StatusCode::BAD_REQUEST, "application/json", REJECTED).await;
+        let state = pointed_at(&origin);
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+        let response = dispatch(
+            State(shared),
+            signed(
+                "/codex/v1/responses",
+                &token,
+                json!({"model": "gpt-5.6-sol", "input": [
+                    {"type": "function_call_output", "call_id": "call_gone", "output": "ok"}
+                ]}),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE].to_str().unwrap(),
+            "application/json"
+        );
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(std::str::from_utf8(&body).unwrap(), REJECTED);
+    }
+
+    #[test]
+    fn the_input_shape_tells_which_tool_pairing_is_broken() {
+        let body = json!({
+            "previous_response_id": "resp_1",
+            "input": [
+                {"type": "message", "role": "user", "content": "hi"},
+                {"type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "ok"},
+                {"type": "function_call", "call_id": " ", "name": "ls", "arguments": "{}"},
+                {"type": "custom_tool_call", "call_id": "c2", "name": "patch", "input": ""},
+                {"type": "function_call_output", "call_id": "c9", "output": "who?"},
+                {"type": "function_call_output", "output": "no id"},
+                {"type": "tool_search_output", "execution": "server", "call_id": null}
+            ]
+        });
+        assert_eq!(
+            InputShape::of(&body),
+            InputShape {
+                items: 8,
+                calls: 3,
+                outputs: 3,
+                empty_call: 1,
+                empty_out: 1,
+                orphan_out: 1,
+                unanswered: 1,
+                previous: true,
+            }
+        );
+        assert_eq!(
+            InputShape::of(&json!({"input": "plain text"})),
+            InputShape::default()
+        );
+        assert_eq!(InputShape::of_bytes(b"not json"), None);
+    }
+
+    /// 截图里那一次：站点回的是中文原话加 `(request id: …)`。日志只留代号、请求号和个数，
+    /// 不留原话，两行都挤得进诊断摘要的 160 字。
+    #[test]
+    fn a_rejection_leaves_the_station_request_id_and_the_history_shape() {
+        let body = "{\"error\":{\"message\":\"\u{5de5}\u{5177}\u{8c03}\u{7528} call_id \
+                    (request id: 202612200524243219262358268d9d6qw064kLc)\",\
+                    \"type\":\"new_api_error\",\"code\":\"\"}}";
+        let shape = InputShape {
+            items: 1234,
+            calls: 56,
+            outputs: 57,
+            orphan_out: 1,
+            previous: true,
+            ..InputShape::default()
+        };
+        let lines = rejection_lines("direct", 400, body.as_bytes(), None, Some(shape));
+        assert_eq!(
+            lines,
+            [
+                "codex_bridge stage=upstream_rejected via=direct status=400 code=new_api_error \
+                 upstream_request_id=202612200524243219262358268d9d6qw064kLc",
+                "codex_bridge stage=rejected_input items=1234 calls=56 outputs=57 empty_call=0 \
+                 empty_out=0 orphan_out=1 unanswered=0 prev=1",
+            ]
+        );
+        assert!(lines
+            .iter()
+            .all(|line| line.chars().count() <= 160 && line.is_ascii()));
+
+        // 响应头里的请求号优先；体里的自由文本、不像代号的 code 都不进日志。
+        let lines = rejection_lines(
+            "chat",
+            502,
+            br#"{"error":{"message":"see https://x","code":"bad thing here"}}"#,
+            Some("req-abc12345"),
+            None,
+        );
+        assert_eq!(
+            lines,
+            ["codex_bridge stage=upstream_rejected via=chat status=502 upstream_request_id=req-abc12345"]
+        );
+        assert_eq!(
+            rejection_lines("messages", 400, b"<html>", Some("short"), None),
+            ["codex_bridge stage=upstream_rejected via=messages status=400"]
         );
     }
 
