@@ -81,6 +81,34 @@ fn auto_compact_window(model: &str) -> Option<u64> {
     (window >= MIN).then(|| window.min(MAX))
 }
 
+const AUTO_COMPACT_PERCENT_ENV: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+
+/// 让 Claude Code 在统一阈值（`tool_model_profile::auto_compact_threshold`）处压缩的百分比。
+///
+/// 读自 Claude Code 2.1 的安装包：压缩点 = min(⌊有效窗口 × 百分比⌋, 有效窗口 − 13000)，
+/// 有效窗口 = `autoCompactWindow` − min(最大输出, 20000)。最大输出不可知，按 20000
+/// 算、向上取整，压缩点不会落在阈值之前。它只能把压缩点往前挪；窗口不够 272k 的
+/// 型号不写，用 Claude Code 自己的默认值。
+fn auto_compact_percent(model: &str) -> Option<u64> {
+    const OUTPUT_RESERVE: u64 = 20_000;
+    let window = auto_compact_window(model)?;
+    let threshold = crate::tool_model_profile::auto_compact_threshold(window)?;
+    let effective = window.checked_sub(OUTPUT_RESERVE)?;
+    Some((threshold * 100).div_ceil(effective).min(100))
+}
+
+fn set_auto_compact_percent(environment: &mut Map<String, Value>, model: &str) {
+    match auto_compact_percent(model) {
+        Some(percent) => {
+            environment.insert(AUTO_COMPACT_PERCENT_ENV.into(), percent.to_string().into());
+        }
+        // 和 `autoCompactWindow` 一样：上一个型号的比例不留给这一个。
+        None => {
+            environment.remove(AUTO_COMPACT_PERCENT_ENV);
+        }
+    }
+}
+
 fn context_windows(model_ids: &[String]) -> Map<String, Value> {
     model_ids
         .iter()
@@ -114,6 +142,11 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let windows = context_windows(&ids);
     let window = value["model"].as_str().and_then(auto_compact_window);
+    if let Some(model) = value["model"].as_str().map(str::to_owned) {
+        if let Some(environment) = value["env"].as_object_mut() {
+            set_auto_compact_percent(environment, &model);
+        }
+    }
     let root = value.as_object_mut()?;
     if windows.is_empty() {
         root.remove("contextWindowByModel");
@@ -161,6 +194,7 @@ fn render(existing: Option<&[u8]>, origin: &str, model: &str, helper: &str) -> R
     environment.remove("ANTHROPIC_AUTH_TOKEN");
     environment.remove("ANTHROPIC_API_KEY");
     environment.insert("ANTHROPIC_BASE_URL".into(), origin.into());
+    set_auto_compact_percent(environment, model);
     for key in [
         "ANTHROPIC_MODEL",
         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -1015,6 +1049,38 @@ mod tests {
         assert_eq!(value["permissions"]["allow"][0], "Read");
         // 开关是用户的选择，我们只给窗口大小，不替他打开或关掉。
         assert_eq!(value["autoCompactEnabled"], Value::Bool(false));
+    }
+
+    #[test]
+    fn the_compaction_percent_lands_on_three_quarters_but_not_below_272k() {
+        let percent = |model: &str| {
+            let bytes = render(None, "https://yeschoy.com", model, "helper").unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            value["env"]
+                .get(AUTO_COMPACT_PERCENT_ENV)
+                .map(|v| v.as_str().unwrap().parse::<u64>().unwrap())
+        };
+        // 1M：有效窗口 980k，77% 压在 754.6k，不早于 750k。
+        assert_eq!(percent("gpt-6-astra"), Some(77));
+        assert_eq!(percent("glm-5.3"), Some(77));
+        for model in ["gpt-6-astra", "glm-5.3", "deepseek-v4.1-flash"] {
+            let window = auto_compact_window(model).unwrap();
+            let effective = window - 20_000;
+            let at = (effective * percent(model).unwrap() / 100).min(effective - 13_000);
+            assert!(at >= window / 4 * 3 && at < window, "{model}: {at}");
+        }
+        // 查不到窗口的不写，上一个型号留下的也拿掉。
+        assert_eq!(percent("something-not-in-the-catalog"), None);
+        let stale = format!(r#"{{"env":{{"{AUTO_COMPACT_PERCENT_ENV}":"77"}}}}"#);
+        let bytes = render(
+            Some(stale.as_bytes()),
+            "https://yeschoy.com",
+            "something-not-in-the-catalog",
+            "helper",
+        )
+        .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value["env"].get(AUTO_COMPACT_PERCENT_ENV).is_none());
     }
 
     #[test]

@@ -3380,7 +3380,7 @@ mod tests {
             assert_eq!(window(&written, "model_context_window"), Some(1_000_000));
             assert_eq!(
                 window(&written, "model_auto_compact_token_limit"),
-                Some(900_000)
+                Some(750_000)
             );
             if let Some(limit) = user_edit {
                 let mut edited = written.unwrap();

@@ -142,11 +142,56 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     pretty(&root).ok()
 }
 
-fn render_settings(existing: Option<&[u8]>, model: &str) -> Result<Vec<u8>, ()> {
+/// 每个型号要留给压缩的余量：Pi 在「已用 > 窗口 − reserveTokens」时压缩，所以
+/// 余量 = 窗口 − 统一阈值。窗口按 `models.json` 里实际写下的算（用户自己填过的
+/// `contextWindow` 会留着），算不出阈值的型号不写，用 Pi 自己的默认值。
+fn compaction_reserves(models: &[u8]) -> Vec<(String, u64)> {
+    let Ok(root) = serde_json::from_slice::<Value>(models) else {
+        return Vec::new();
+    };
+    root["providers"]["yeschoy"]["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = model["id"].as_str()?;
+            let window = model["contextWindow"].as_u64()?;
+            let threshold = crate::tool_model_profile::auto_compact_threshold(window)?;
+            Some((format!("yeschoy/{id}"), window - threshold))
+        })
+        .collect()
+}
+
+fn render_settings(existing: Option<&[u8]>, model: &str, models: &[u8]) -> Result<Vec<u8>, ()> {
     let mut root = parse_document(existing)?;
     let root = root.as_object_mut().ok_or(())?;
     root.insert("defaultProvider".into(), "yeschoy".into());
     root.insert("defaultModel".into(), model.into());
+    let reserves = compaction_reserves(models);
+    if !reserves.is_empty() {
+        // 用户写坏了的 `compaction`（不是对象）不动它，Pi 自己会报。
+        let overrides = root
+            .entry("compaction")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .map(|compaction| {
+                compaction
+                    .entry("modelOverrides")
+                    .or_insert_with(|| Value::Object(Map::new()))
+            })
+            .and_then(Value::as_object_mut);
+        if let Some(overrides) = overrides {
+            for (key, reserve) in reserves {
+                if let Some(entry) = overrides
+                    .entry(key)
+                    .or_insert_with(|| Value::Object(Map::new()))
+                    .as_object_mut()
+                {
+                    entry.insert("reserveTokens".into(), reserve.into());
+                }
+            }
+        }
+    }
     pretty(&Value::Object(root.clone()))
 }
 
@@ -188,7 +233,7 @@ fn prepare_inner(
     let models_after =
         render_model_catalog(models_before.as_deref(), origin, model_ids, &helper)
             .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_parse_failed"))?;
-    let settings_after = render_settings(settings_before.as_deref(), model)
+    let settings_after = render_settings(settings_before.as_deref(), model, &models_after)
         .map_err(|_| AdapterFailure::ConfigurationFailed("configuration_parse_failed"))?;
     let mut transaction =
         FileTransaction::stage_with_snapshot(models_path.clone(), models_before, models_after)
@@ -482,6 +527,47 @@ mod tests {
     }
 
     #[test]
+    fn each_model_compacts_at_three_quarters_of_its_window_but_not_below_272k() {
+        let home = common::temporary_working_directory("pi-compaction").unwrap();
+        let settings_path = home.join(".pi/agent/settings.json");
+        std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+        let settings = br#"{"compaction":{"keepRecentTokens":30000,"modelOverrides":{"other/x":{"reserveTokens":1},"yeschoy/gpt-6-astra":{"keepRecentTokens":9}}}}"#;
+        std::fs::write(&settings_path, settings).unwrap();
+        let ids: Vec<String> = ["gpt-6-astra", "deepseek-v4-flash", "unknown/model"]
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect();
+        let mut prepared =
+            prepare_catalog(&home, "https://yeschoy.com", "gpt-6-astra", &ids).unwrap();
+        prepared.commit().unwrap();
+        let models: Value =
+            serde_json::from_slice(&std::fs::read(&prepared.models_path).unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        let overrides = &saved["compaction"]["modelOverrides"];
+        // GPT 统一 1M 窗口：750k 压缩，留 250k。
+        assert_eq!(overrides["yeschoy/gpt-6-astra"]["reserveTokens"], 250_000);
+        // 用户在同一条里写的别的项、别家的覆盖、全局设置都留着。
+        assert_eq!(overrides["yeschoy/gpt-6-astra"]["keepRecentTokens"], 9);
+        assert_eq!(overrides["other/x"]["reserveTokens"], 1);
+        assert_eq!(saved["compaction"]["keepRecentTokens"], 30000);
+        for model in models["providers"]["yeschoy"]["models"].as_array().unwrap() {
+            let id = model["id"].as_str().unwrap();
+            let entry = &overrides[format!("yeschoy/{id}")];
+            match model["contextWindow"].as_u64() {
+                Some(window) if window > 272_000 => {
+                    let threshold = window - entry["reserveTokens"].as_u64().unwrap();
+                    assert!(threshold >= 272_000 && threshold < window, "{id}");
+                    assert_eq!(threshold, (window / 4 * 3).max(272_000), "{id}");
+                }
+                _ => assert!(entry.get("reserveTokens").is_none(), "{id}"),
+            }
+        }
+        prepared.rollback().unwrap();
+        assert_eq!(std::fs::read(&settings_path).unwrap(), settings);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn ru042_pi_catalog_keeps_real_ids_and_accepts_registered_native_default() {
         let home = common::temporary_working_directory("pi-model-set").unwrap();
         let ids = vec!["model-a".into(), "供应商/model-b".into()];
@@ -526,7 +612,7 @@ mod tests {
         let model = "fixture-model";
         let helper = "synthetic-helper credential-helper pi";
         let models = render_models(None, origin, model, helper).unwrap();
-        let settings = render_settings(Some(br#"{"theme":"keep"}"#), model).unwrap();
+        let settings = render_settings(Some(br#"{"theme":"keep"}"#), model, &models).unwrap();
         std::fs::write(&models_path, &models).unwrap();
         std::fs::write(&settings_path, &settings).unwrap();
         let prepared = Prepared {

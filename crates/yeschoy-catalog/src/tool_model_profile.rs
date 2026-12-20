@@ -236,9 +236,30 @@ pub struct ModelProfile {
 /// 迟迟等不到；窗口给大一点、压缩阈值统一，各应用行为一致，也和 CC Switch 写给
 /// Codex 的数一样。
 pub const GPT_CONTEXT_WINDOW: u64 = 1_000_000;
-/// 能单独配置压缩阈值的应用（目前只有 Codex 的 `model_auto_compact_token_limit`）
-/// 按这个值写。
-pub const GPT_AUTO_COMPACT_TOKEN_LIMIT: u64 = 900_000;
+/// 自动压缩阈值的下限。
+pub const AUTO_COMPACT_FLOOR: u64 = 272_000;
+
+/// 写给各应用的自动压缩阈值：窗口的 3/4，但不低于 [`AUTO_COMPACT_FLOOR`]。
+///
+/// 阈值必须小于窗口，否则还没压缩就先超限了；窗口本身不超过下限的型号
+/// 两头顾不全，返回 `None`，交给应用自己的默认值。
+pub const fn auto_compact_threshold(window: u64) -> Option<u64> {
+    if window <= AUTO_COMPACT_FLOOR {
+        return None;
+    }
+    let three_quarters = window / 4 * 3;
+    Some(if three_quarters > AUTO_COMPACT_FLOOR {
+        three_quarters
+    } else {
+        AUTO_COMPACT_FLOOR
+    })
+}
+
+/// GPT 系型号统一窗口下的压缩阈值（Codex 的 `model_auto_compact_token_limit`）。
+pub const GPT_AUTO_COMPACT_TOKEN_LIMIT: u64 = match auto_compact_threshold(GPT_CONTEXT_WINDOW) {
+    Some(limit) => limit,
+    None => panic!("GPT_CONTEXT_WINDOW must exceed AUTO_COMPACT_FLOOR"),
+};
 
 /// 型号名去掉厂商命名空间后以 `gpt-` 开头（不分大小写）。
 pub fn is_gpt_model(id: &str) -> bool {
@@ -255,6 +276,12 @@ impl ModelProfile {
         } else {
             self.context_window
         }
+    }
+
+    /// 按 [`auto_compact_threshold`] 算的压缩阈值；目录里没有窗口的不猜。
+    pub fn auto_compact_threshold(&self) -> Option<u64> {
+        self.effective_context_window()
+            .and_then(auto_compact_threshold)
     }
 }
 #[derive(Deserialize)]
@@ -1185,7 +1212,26 @@ mod tests {
         assert!(!is_gpt_model("claude-fable-5"));
         // 1M 选项是能力声明，仍按目录原值：GPT 统一窗口不让它冒出来。
         assert!(!supports_one_m_context("gpt-5.4"));
-        assert_eq!(GPT_AUTO_COMPACT_TOKEN_LIMIT, 900_000);
+        assert_eq!(GPT_AUTO_COMPACT_TOKEN_LIMIT, 750_000);
+    }
+
+    #[test]
+    fn the_auto_compact_threshold_is_three_quarters_but_never_below_272k_or_past_the_window() {
+        assert_eq!(auto_compact_threshold(1_000_000), Some(750_000));
+        assert_eq!(auto_compact_threshold(1_048_576), Some(786_432));
+        assert_eq!(auto_compact_threshold(400_000), Some(300_000));
+        // 0.75 落到 272k 以下时抬到 272k，仍然小于窗口。
+        assert_eq!(auto_compact_threshold(300_000), Some(272_000));
+        assert_eq!(auto_compact_threshold(272_001), Some(272_000));
+        // 窗口不超过 272k 的，阈值没法既不低于 272k 又小于窗口：不定。
+        assert_eq!(auto_compact_threshold(272_000), None);
+        assert_eq!(auto_compact_threshold(128_000), None);
+        for window in [
+            272_001, 300_000, 362_666, 362_667, 400_000, 1_000_000, 2_000_000,
+        ] {
+            let limit = auto_compact_threshold(window).unwrap();
+            assert!(limit >= AUTO_COMPACT_FLOOR && limit < window, "{window}");
+        }
     }
 
     #[test]

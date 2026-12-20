@@ -171,8 +171,8 @@ fn takeover_provider_id(document: &DocumentMut, preferred: Option<&str>) -> Stri
 /// GPT 系型号在 Codex 里的上下文窗口和自动压缩阈值（写进 `config.toml`）。
 ///
 /// Codex 按 token 数决定什么时候压缩。不写这两项时，它按自己内置的默认值算，
-/// 对中转上的 GPT 型号偏小或对不上；和 CC Switch 的「1M 上下文窗口 / 压缩阈值」
-/// 保持一致。数值和别的应用共用 `tool_model_profile` 里那一份。
+/// 对中转上的 GPT 型号偏小或对不上。窗口和 CC Switch 一样按 1M 写，阈值按
+/// `tool_model_profile::auto_compact_threshold` 的统一规则，和别的应用共用一份。
 const GPT_CONTEXT_WINDOW: i64 = crate::tool_model_profile::GPT_CONTEXT_WINDOW as i64;
 const GPT_AUTO_COMPACT_TOKEN_LIMIT: i64 =
     crate::tool_model_profile::GPT_AUTO_COMPACT_TOKEN_LIMIT as i64;
@@ -420,6 +420,16 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
         "max_context_window".into(),
         json!(profile.and_then(|p| p.effective_context_window())),
     );
+    // 每个型号自己的压缩阈值：`/model` 切到别的型号时，config.toml 里那个全局值
+    // 只按接入时的默认型号写过，这里按各自的窗口来。
+    match profile.and_then(|p| p.auto_compact_threshold()) {
+        Some(limit) => {
+            object.insert(AUTO_COMPACT_FIELD.into(), json!(limit));
+        }
+        None => {
+            object.remove(AUTO_COMPACT_FIELD);
+        }
+    }
     object.insert(
         "input_modalities".into(),
         profile
@@ -445,6 +455,10 @@ const PROFILE_FIELDS: [&str; 7] = [
     "input_modalities",
 ];
 
+/// 按型号目录算的压缩阈值。老版本写的目录里没有这一项，所以单独处理：刷新时
+/// 补上或拿掉，只读检查时有没有都算对。
+const AUTO_COMPACT_FIELD: &str = "auto_compact_token_limit";
+
 /// 型号目录更新后，已经写好的目录里按目录填的那几项（能不能看图、思考档位、
 /// 上下文长度）改成新的，别的不动。不是我们那份目录、或者没什么可改的，就是 `None`。
 fn refreshed_catalog(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -468,6 +482,14 @@ fn refreshed_catalog(path: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
                 changed = true;
             }
         }
+        match fresh["models"][0].get(AUTO_COMPACT_FIELD) {
+            Some(wanted) if model.get(AUTO_COMPACT_FIELD) != Some(wanted) => {
+                model.insert(AUTO_COMPACT_FIELD.into(), wanted.clone());
+                changed = true;
+            }
+            None if model.remove(AUTO_COMPACT_FIELD).is_some() => changed = true,
+            _ => {}
+        }
     }
     changed.then(|| serde_json::to_vec_pretty(&value).ok())?
 }
@@ -483,6 +505,7 @@ fn same_models(saved: &[u8], expected: &[u8]) -> bool {
                     *value = Value::Null;
                 }
             }
+            model.remove(AUTO_COMPACT_FIELD);
         }
         Some(value)
     };
@@ -1443,6 +1466,9 @@ mod tests {
         assert_eq!(grok_levels, ["low", "medium", "high", "xhigh"]);
         assert_eq!(grok["models"][0]["default_reasoning_level"], "high");
         assert!(unknown["context_window"].is_null());
+        // 每个型号按自己的窗口带压缩阈值；查不到窗口的不写。
+        assert_eq!(gpt["auto_compact_token_limit"], 750_000);
+        assert!(unknown.get("auto_compact_token_limit").is_none());
         let config = render(
             Some(b"model_reasoning_effort = 'low'\n"),
             LEGACY_GATEWAY_BASE_URL,
@@ -1608,7 +1634,7 @@ base_url = "https://example.invalid/v1"
     }
 
     #[test]
-    fn a_gpt_default_model_gets_the_1m_window_and_900k_compaction() {
+    fn a_gpt_default_model_gets_the_1m_window_and_750k_compaction() {
         for model in ["gpt-6.2-sol", "openai/GPT-5.6-luna", "gpt-6-astra"] {
             let bytes = render(
                 None,
@@ -1632,7 +1658,7 @@ base_url = "https://example.invalid/v1"
                 document
                     .get("model_auto_compact_token_limit")
                     .and_then(Item::as_integer),
-                Some(900_000),
+                Some(750_000),
                 "{model}"
             );
         }
