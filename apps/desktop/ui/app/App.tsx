@@ -48,6 +48,7 @@ import {
 import { Connect } from "../features/connect/Connect";
 import { Fx, type FxHandle } from "./Fx";
 import { Ledger } from "../features/ledger/Ledger";
+import { useRewards } from "../features/ledger/useRewards";
 import { News } from "../features/news/News";
 import { useNotices } from "../features/news/useNotices";
 import { Join, type Joined } from "../features/join/Join";
@@ -502,6 +503,7 @@ export function App() {
     show({ type: "joined", joined: result });
     // 以后首页陪着的就是刚派出去的这一位，转校生也一样。
     pick(result.who);
+    rewards.reload({ force: true });
   };
   const openJoined = async () => {
     if (!joined) return;
@@ -525,6 +527,9 @@ export function App() {
   const [ledgerReading, setLedgerReading] = useState(false);
   const ledgerRead = useRef(0);
   const notices = useNotices(lineId, signedIn);
+  const rewards = useRewards(lineId, signedIn, () => {
+    void Promise.resolve(refresh({ noRetry: true })).catch(() => undefined);
+  });
   const reach =
     state.cond === "out"
       ? "out"
@@ -641,6 +646,7 @@ export function App() {
             onRecharge={() => void recharge()}
             onSetup={setup}
             unread={notices.unread.size}
+            claimableRewards={signedIn ? rewards.claimableCount : 0}
             panel={panel}
             onHome={home}
             onLedger={() => {
@@ -648,6 +654,7 @@ export function App() {
               show({ type: "panel", panel: "ledger" });
               // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
               if (!signedIn) return;
+              rewards.reload();
               const run = ++ledgerRead.current;
               setLedgerReading(true);
               void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
@@ -722,6 +729,7 @@ export function App() {
             reading={ledgerReading}
             money={signedIn ? projection?.money : undefined}
             log={signedIn ? projection?.usageLog : undefined}
+            rewards={signedIn ? rewards : undefined}
             appName={appName}
             onRecharge={() => void recharge()}
             onConnect={() => openConnect(false)}
@@ -796,6 +804,12 @@ export function App() {
             joined={joined}
             opening={connections.opening === joined?.toolId}
             openFailed={openFailed}
+            claimableRewards={signedIn ? rewards.claimableCount : 0}
+            onOpenRewards={() => {
+              show({ type: "revealLeft" });
+              show({ type: "panel", panel: "ledger" });
+              rewards.reload();
+            }}
             onOpen={() => void openJoined()}
             onHome={() => show({ type: "revealLeft" })}
           />

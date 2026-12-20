@@ -47,4 +47,38 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed=YESCHOY_AUTHORIZATION_PAGE_ORIGIN");
     println!("cargo:rustc-env=YESCHOY_AUTHORIZATION_PAGE_ORIGIN={authorization_page_origin}");
+
+    // 官方发行包可选编入试用奖励挑战签名密钥；社区构建两项均为空串。
+    let attest_key_id = std::env::var("YESCHOY_REWARD_ATTESTATION_KEY_ID")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let attest_secret = std::env::var("YESCHOY_REWARD_ATTESTATION_SECRET")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    match (attest_key_id.is_empty(), attest_secret.is_empty()) {
+        (true, true) => {}
+        (false, false) => {
+            let parsed = attest_key_id.parse::<u32>().unwrap_or(0);
+            assert!(
+                parsed > 0,
+                "YESCHOY_REWARD_ATTESTATION_KEY_ID must be a positive integer"
+            );
+            assert!(
+                attest_secret.len() >= 32
+                    && attest_secret.len() <= 256
+                    && attest_secret.len().is_multiple_of(2)
+                    && attest_secret.bytes().all(|b| b.is_ascii_hexdigit()),
+                "YESCHOY_REWARD_ATTESTATION_SECRET must be 32..=256 hex characters"
+            );
+        }
+        _ => panic!(
+            "YESCHOY_REWARD_ATTESTATION_KEY_ID and YESCHOY_REWARD_ATTESTATION_SECRET must be set together"
+        ),
+    }
+    println!("cargo:rerun-if-env-changed=YESCHOY_REWARD_ATTESTATION_KEY_ID");
+    println!("cargo:rerun-if-env-changed=YESCHOY_REWARD_ATTESTATION_SECRET");
+    println!("cargo:rustc-env=YESCHOY_REWARD_ATTESTATION_KEY_ID={attest_key_id}");
+    println!("cargo:rustc-env=YESCHOY_REWARD_ATTESTATION_SECRET={attest_secret}");
 }

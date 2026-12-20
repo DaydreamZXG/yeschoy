@@ -14,6 +14,9 @@ interface Props {
   opening: boolean;
   /** 刚才替用户打开，没打开成。 */
   openFailed: boolean;
+  /** 有可领取的试用奖励时，在接入完成页提供一个直达账本领取的按钮。 */
+  claimableRewards?: number;
+  onOpenRewards?: () => void;
   onOpen: () => void;
   onHome: () => void;
 }
@@ -22,7 +25,15 @@ interface Props {
  * 角色登场：接好之后她亮个相，说一句自己的话，再告诉用户现在是什么情况。
  * 只说做到了的：设置写好了；应用替你打开了才说打开了。
  */
-export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
+export function Reveal({
+  joined,
+  opening,
+  openFailed,
+  claimableRewards = 0,
+  onOpenRewards,
+  onOpen,
+  onHome,
+}: Props) {
   const { t } = useTranslation();
   const [settled, setSettled] = useState(false);
   const who = joined?.who ?? "ds";
@@ -182,6 +193,16 @@ export function Reveal({ joined, opening, openFailed, onOpen, onHome }: Props) {
                 {t(opening ? "screens.reveal.opening" : "screens.reveal.open", {
                   app: appName,
                 })}
+              </button>
+            )}
+            {claimableRewards > 0 && onOpenRewards && (
+              <button
+                type="button"
+                className="go alt"
+                data-testid="kaifan-reveal-rewards"
+                onClick={onOpenRewards}
+              >
+                {t("screens.rewards.openFromReveal")}
               </button>
             )}
             <button

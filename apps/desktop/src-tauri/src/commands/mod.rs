@@ -31,6 +31,8 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         account::account_inspect,
         account::account_key_connect,
         account::account_logout,
+        account::account_reward_claim,
+        account::account_rewards_read,
         account::account_session_read,
         account::account_wallet_open,
         activation::activation_cancel,

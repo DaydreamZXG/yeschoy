@@ -11,6 +11,8 @@
     { "name": "account_inspect", "status": "active", "purpose": "读取一条线路的账户投影（登录态、余额、用量、模型）。" },
     { "name": "account_key_connect", "status": "active", "purpose": "用站点网址和粘贴的密钥连接；站点认这把密钥才保存。" },
     { "name": "account_logout", "status": "active", "purpose": "退出站点账户。" },
+    { "name": "account_reward_claim", "status": "active", "purpose": "用户点击领取一档桌面试用奖励，官方构建附带一次性挑战签名。" },
+    { "name": "account_rewards_read", "status": "active", "purpose": "读取站点的桌面试用奖励活动与各档领取状态。" },
     { "name": "account_session_read", "status": "active", "purpose": "读取已保存会话的快照，启动时用来恢复界面。" },
     { "name": "account_wallet_open", "status": "active", "purpose": "在浏览器里打开站点钱包页。" },
     { "name": "activation_cancel", "status": "active", "purpose": "取消进行中的接入。" },

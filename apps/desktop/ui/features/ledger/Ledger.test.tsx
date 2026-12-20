@@ -233,4 +233,98 @@ describe("Ledger", () => {
     expect(screen.queryByTestId("kaifan-ledger-balance")).toBeNull();
     expect(screen.queryByTestId("kaifan-ledger-recharge")).toBeNull();
   });
+
+  it("试用奖励：展示两档状态与待完成原因，且仅在点击领取按钮后调用 claim", () => {
+    const claim = vi.fn().mockResolvedValue({
+      status: "claimed",
+      reasonCode: "none",
+      id: "first_connect",
+      amount: 1,
+      quotaCredited: 500_000,
+      quota: 500_000,
+      claimedAtEpochMs: NOW,
+    });
+    show({
+      rewards: {
+        available: true,
+        currency: "CNY",
+        expiresAtEpochMs: NOW + 3 * 86_400_000,
+        rewards: [
+          {
+            id: "first_connect",
+            amount: 1,
+            quota: 500_000,
+            status: "claimable",
+            lockedReasons: [],
+            expiresAtEpochMs: NOW + 3 * 86_400_000,
+          },
+          {
+            id: "first_call",
+            amount: 2,
+            quota: 1_000_000,
+            status: "locked",
+            lockedReasons: ["qualifying_call_missing", "identity_binding"],
+            expiresAtEpochMs: NOW + 3 * 86_400_000,
+          },
+        ],
+        loading: false,
+        claimingStage: null,
+        lastOutcome: null,
+        claimableCount: 1,
+        reload: vi.fn(),
+        claim,
+      },
+    });
+    const section = screen.getByTestId("kaifan-rewards");
+    expect(section).toHaveTextContent("客户端试用奖励");
+    expect(screen.getByTestId("kaifan-reward-first_connect")).toHaveTextContent(
+      "首次桌面端接入",
+    );
+    expect(screen.getByTestId("kaifan-reward-first_call")).toHaveTextContent(
+      "近 3 天内暂未检测到客户端密钥单次超过 2k token 的成功请求。",
+    );
+    expect(screen.getByTestId("kaifan-reward-first_call")).toHaveTextContent(
+      "请先在站点绑定邮箱、微信、GitHub、LinuxDO、Telegram 或 OIDC 账号后再领取。",
+    );
+    // 渲染时不会自动领取
+    expect(claim).not.toHaveBeenCalled();
+
+    screen.getByTestId("kaifan-reward-claim-first_connect").click();
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim).toHaveBeenCalledWith("first_connect");
+  });
+
+  it("试用奖励：领取被拒时展示对应的原因提示", () => {
+    show({
+      rewards: {
+        available: true,
+        currency: "CNY",
+        expiresAtEpochMs: 0,
+        rewards: [
+          {
+            id: "first_connect",
+            amount: 1,
+            quota: 500_000,
+            status: "claimable",
+            lockedReasons: [],
+            expiresAtEpochMs: 0,
+          },
+        ],
+        loading: false,
+        claimingStage: null,
+        lastOutcome: {
+          stage: "first_connect",
+          status: "rejected",
+          reasonCode: "reward_attestation_missing",
+          amount: 0,
+        },
+        claimableCount: 1,
+        reload: vi.fn(),
+        claim: vi.fn(),
+      },
+    });
+    expect(
+      screen.getByTestId("kaifan-reward-feedback-first_connect"),
+    ).toHaveTextContent("该站点要求官方发行版桌面客户端才能领取此奖励。");
+  });
 });

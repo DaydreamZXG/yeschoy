@@ -728,7 +728,37 @@
 [data-theme="light"] .nw.warn {
   border-color: #e2a93b;
 }
-
+[data-theme="light"] .reward-card {
+  background: rgba(20, 32, 74, 0.035);
+  border-color: rgba(20, 32, 74, 0.1);
+}
+[data-theme="light"] .reward-status-claimable {
+  border-color: var(--solid);
+}
+[data-theme="light"] .reward-head b {
+  color: var(--ink);
+}
+[data-theme="light"] .reward-amount {
+  color: var(--solid);
+}
+[data-theme="light"] .reward-pill {
+  color: var(--dim);
+  background: rgba(20, 32, 74, 0.08);
+}
+[data-theme="light"] .reward-status-claimable .reward-pill {
+  color: #fff;
+  background: var(--solid);
+}
+[data-theme="light"] .reward-status-claimed .reward-pill {
+  color: #166534;
+  background: rgba(22, 163, 74, 0.14);
+}
+[data-theme="light"] .reward-feedback-ok {
+  color: #166534;
+}
+[data-theme="light"] .reward-feedback-err {
+  color: #9a5b00;
+}
 /* ===== settings.css ===== */
 [data-theme="light"] .set {
   color: var(--ink);

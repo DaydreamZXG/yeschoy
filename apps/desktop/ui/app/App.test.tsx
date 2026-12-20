@@ -59,6 +59,18 @@ vi.mock("../domain/workbench/announcements", async (load) => ({
   readAnnouncements: vi.fn(),
   followAnnouncement: vi.fn(),
 }));
+vi.mock("../domain/account/rewards", async (load) => ({
+  ...(await load<typeof import("../domain/account/rewards")>()),
+  readRewards: () =>
+    Promise.resolve({
+      available: false,
+      campaign: "",
+      currency: "",
+      expiresAtEpochMs: 0,
+      rewards: [],
+    }),
+  claimReward: vi.fn(),
+}));
 vi.mock("../domain/station/station", async (load) => ({
   ...(await load<typeof import("../domain/station/station")>()),
   lookAtStation: vi.fn(),
