@@ -103,4 +103,5 @@ fn golden_entries_are_sorted_unique_and_explained() {
 #[test]
 fn the_station_reports_the_apps_own_version() {
     assert_eq!(yeschoy_station::CLIENT_VERSION, env!("CARGO_PKG_VERSION"));
+    assert_eq!(yeschoy_bridges::CLIENT_VERSION, env!("CARGO_PKG_VERSION"));
 }

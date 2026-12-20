@@ -292,8 +292,9 @@ pub(crate) fn credential_for(
 /// * 逐跳头和 `content-length`：请求体在桥里可能被改写过；
 /// * `content-type` / `accept` / `accept-encoding`：桥按自己发出去的内容重新写，
 ///   重复带一份会变成两个值；
-/// * `cookie`、各种 `proxy-`、`x-forwarded-`：不该越过本机。
-const DROPPED_APP_HEADERS: [&str; 17] = [
+/// * `cookie`、各种 `proxy-`、`x-forwarded-`：不该越过本机；
+/// * `x-yeschoy-bridge`：只有桥自己能写（[`BRIDGE_MARK_HEADER`]）。
+const DROPPED_APP_HEADERS: [&str; 18] = [
     "authorization",
     "x-api-key",
     "host",
@@ -311,6 +312,7 @@ const DROPPED_APP_HEADERS: [&str; 17] = [
     "cookie",
     "forwarded",
     "origin",
+    BRIDGE_MARK_HEADER,
 ];
 
 pub(crate) type AppHeaders = Vec<(header::HeaderName, header::HeaderValue)>;
@@ -484,7 +486,7 @@ pub(crate) fn add_session_mark(headers: &mut AppHeaders, origin: &str, body: &Va
     }
 }
 
-/// 发往站点的 POST：应用自己的头 → 站点签发的设备凭据 → 这一把 key。
+/// 发往站点的 POST：应用自己的头 → 站点签发的设备凭据 → 自己站点的转发标记 → 这一把 key。
 ///
 /// 设备凭据要在应用的头拷完之后贴（`upstream::attach` 会顶掉同名的头）。
 /// 请求体、content-type 由调用方接着设：各座桥发的东西不一样。
@@ -496,9 +498,47 @@ pub(crate) fn post_upstream(
     key: KeyHeader,
 ) -> reqwest::RequestBuilder {
     let request = super::upstream::attach(with_app_headers(state.client.post(url), headers), url);
+    let request = mark_bridged(request, url, state.prefix);
     match key {
         KeyHeader::Bearer => request.bearer_auth(credential.upstream_key()),
         KeyHeader::ApiKey => request.header("x-api-key", credential.upstream_key()),
+    }
+}
+
+/// 过桥的请求在站点日志里认得出来：哪个应用、哪个客户端版本，例如 `codex; v=0.5.17`。
+///
+/// 这是公开的标记，谁都能伪造，只给排障和统计用；要可信地认出本客户端看设备凭据。
+/// 只发给我们自己的站：第三方厂商不需要知道中间有个 YesChoy，也不该拿到客户端版本。
+/// 应用自己带来的同名头在 [`app_headers`] 里就丢了，站点只会看到桥写的这一个。
+pub(crate) const BRIDGE_MARK_HEADER: &str = "x-yeschoy-bridge";
+
+/// 和公告链接同一条规矩：`yeschoy.com`（含子域）和 `ai.yeschoy.io`，只认 HTTPS。
+fn is_own_station(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some_and(|host| {
+                host == "yeschoy.com" || host.ends_with(".yeschoy.com") || host == "ai.yeschoy.io"
+            })
+    })
+}
+
+fn bridge_mark(prefix: &str) -> String {
+    format!(
+        "{}; v={}",
+        prefix.trim_start_matches('/'),
+        crate::CLIENT_VERSION
+    )
+}
+
+fn mark_bridged(
+    request: reqwest::RequestBuilder,
+    url: &str,
+    prefix: &str,
+) -> reqwest::RequestBuilder {
+    if is_own_station(url) {
+        request.header(BRIDGE_MARK_HEADER, bridge_mark(prefix))
+    } else {
+        request
     }
 }
 
@@ -561,6 +601,97 @@ pub(crate) fn relay(state: &BridgeState, upstream: reqwest::Response) -> Respons
         // 状态码和 content-type 都来自一个已经成功解析过的响应，走不到这里；
         // 真走到了，也只是一个空的 500。
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[cfg(test)]
+mod bridge_mark_tests {
+    use super::*;
+
+    fn sent(url: &str, prefix: &str) -> Option<String> {
+        let request = mark_bridged(reqwest::Client::new().post(url), url, prefix)
+            .build()
+            .unwrap();
+        let values: Vec<_> = request
+            .headers()
+            .get_all(BRIDGE_MARK_HEADER)
+            .iter()
+            .map(|value| value.to_str().unwrap().to_owned())
+            .collect();
+        assert!(values.len() <= 1);
+        values.into_iter().next()
+    }
+
+    #[test]
+    fn only_our_own_stations_see_which_app_and_version_came_through_the_bridge() {
+        let expected = format!("codex; v={}", crate::CLIENT_VERSION);
+        for url in [
+            "https://yeschoy.com/v1/responses",
+            "https://api.yeschoy.com/v1/chat/completions",
+            "https://ai.yeschoy.io/v1/messages",
+        ] {
+            assert_eq!(
+                sent(url, "/codex").as_deref(),
+                Some(expected.as_str()),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://api.deepseek.com/v1/chat/completions",
+            "https://other-station.example/v1/responses",
+            "https://yeschoy.com.attacker.invalid/v1/responses",
+            "https://notyeschoy.com/v1/responses",
+            "https://sub.ai.yeschoy.io/v1/messages",
+            "http://yeschoy.com/v1/responses",
+        ] {
+            assert_eq!(sent(url, "/codex"), None, "{url}");
+        }
+        assert!(!is_own_station("not a url"));
+        assert_eq!(
+            sent("https://yeschoy.com/v1/messages", "/claude-code").as_deref(),
+            Some(format!("claude-code; v={}", crate::CLIENT_VERSION).as_str())
+        );
+    }
+
+    #[test]
+    fn an_app_cannot_pass_its_own_bridge_mark_through() {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(BRIDGE_MARK_HEADER, "forged".parse().unwrap());
+        headers.insert("x-app", "kept".parse().unwrap());
+        let kept = app_headers(&headers);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0.as_str(), "x-app");
+    }
+
+    #[test]
+    fn every_bridge_prefix_makes_a_header_value_that_never_breaks_the_request() {
+        // 头值不合法时 reqwest 不会 panic，而是让 send() 整个失败，用户看到的就是 502。
+        for prefix in [
+            "/claude-code",
+            "/claude-desktop",
+            "/codex",
+            crate::opencode_bridge::PROXY_PREFIX,
+            crate::cline_bridge::PROXY_PREFIX,
+            crate::hermes_bridge::PROXY_PREFIX,
+            crate::openclaw_bridge::PROXY_PREFIX,
+        ] {
+            let mark = bridge_mark(prefix);
+            assert!(
+                header::HeaderValue::from_str(&mark).is_ok(),
+                "{prefix}: {mark}"
+            );
+            assert!(mark.is_ascii() && mark.len() < 64, "{prefix}: {mark}");
+            assert!(
+                sent("https://yeschoy.com/v1/x", prefix).is_some(),
+                "{prefix}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_version_is_the_apps_not_this_crates() {
+        assert_ne!(crate::CLIENT_VERSION, env!("CARGO_PKG_VERSION"));
+        assert!(!crate::CLIENT_VERSION.is_empty());
+    }
 }
 
 #[cfg(test)]

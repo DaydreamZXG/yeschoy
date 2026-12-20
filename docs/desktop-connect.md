@@ -186,6 +186,25 @@ The credential identifies a device, not a user: it grants nothing by itself and
 must not be accepted in place of a key or a session. Store only its hash, and
 do not pass the header on to upstream providers.
 
+## Bridged requests
+
+Requests that the client's local forwarders send to `yeschoy.com` (and its
+subdomains) or `ai.yeschoy.io` also carry
+`x-yeschoy-bridge: <app>; v=<client version>`, for example
+`x-yeschoy-bridge: codex; v=0.5.17`. `<app>` is the forwarder that sent it:
+`claude-code`, `claude-desktop`, `codex`, `opencode`, `cline`, `hermes` or
+`openclaw`. Tools that talk to the station directly never send it, and other
+stations never receive it.
+
+It is there for troubleshooting: log it next to the request id, and a request
+id the user copies from the client's diagnostics tells you whether the request
+went through the client and which version. Anyone can send this header, so it
+must not affect pricing or access; that is what `{app_token_header}` is for.
+Do not pass it on to upstream providers. On new-api this means: a channel whose
+header override passes every client header through (`*`) or matches it by
+pattern will forward it, so strip it there; and billing expressions or
+parameter overrides that read request headers must not key on it.
+
 ## Reference implementations
 
 - sub2api: `backend/internal/handler/desktop_*.go`, `frontend` route

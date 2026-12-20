@@ -14,6 +14,9 @@ use yeschoy_credentials::tool_credentials;
 use yeschoy_net as net_route;
 use yeschoy_platform::protocol_cache;
 
+/// 应用的版本号（不是本 crate 的 `0.0.0`），由 build.rs 从应用壳的 Cargo.toml 读出。
+pub const CLIENT_VERSION: &str = env!("YESCHOY_CLIENT_VERSION");
+
 pub mod claude_bridge;
 pub mod cline_bridge;
 pub mod codex_responses_bridge;
