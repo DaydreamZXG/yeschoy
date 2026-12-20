@@ -1148,9 +1148,74 @@ fn is_official_openai_origin(origin: &str) -> bool {
         .is_some_and(|host| host == "api.openai.com")
 }
 
-/// 原生 Responses 透传前的最小化参数键去重：
-/// OpenAI 官方接受重复 JSON 键，直接原样透传；其他上游只有在原始字节里真的出现
-/// `function_call` 且解析确认存在重复键时才重写，其余请求保持原字节一字不动。
+const ORPHAN_TOOL_OUTPUT_MARKER: &str = "[tool_result without a matching tool_call]";
+const MESSAGE_CONTENT_PART_TYPES: &[&str] = &["input_text", "input_image", "input_file"];
+
+fn orphan_tool_output_content(output: Option<&Value>) -> Vec<Value> {
+    let text_part = |text: String| json!({"type": "input_text", "text": text});
+    match output {
+        Some(Value::String(text)) if !text.is_empty() => {
+            vec![text_part(format!("{ORPHAN_TOOL_OUTPUT_MARKER}\n{text}"))]
+        }
+        Some(Value::Array(parts)) => {
+            let mut content = vec![text_part(ORPHAN_TOOL_OUTPUT_MARKER.to_string())];
+            content.extend(parts.iter().map(|part| {
+                let is_message_part = part
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|ty| MESSAGE_CONTENT_PART_TYPES.contains(&ty));
+                if is_message_part {
+                    part.clone()
+                } else {
+                    text_part(part.to_string())
+                }
+            }));
+            content
+        }
+        Some(Value::Null | Value::String(_)) | None => {
+            vec![text_part(ORPHAN_TOOL_OUTPUT_MARKER.to_string())]
+        }
+        Some(other) => vec![text_part(format!("{ORPHAN_TOOL_OUTPUT_MARKER}\n{other}"))],
+    }
+}
+
+/// 修复非官方上游原生 Responses `input` 里缺失/空白 `call_id` 的 `function_call_output`
+/// （对齐 CC Switch v4.0.59 `rewrite_xai_call_id_less_tool_outputs`）：
+/// - 仅改写 `type == "function_call_output"` 且 `call_id` 缺失、`null`、空串或纯空白的条目，
+///   降级为普通 `role: "user"` 消息并完整保留 `output`（含数组形式的多模态内容）；
+/// - 带非空 `call_id` 的 `function_call_output`（含 `previous_response_id` 续传场景）和
+///   `tool_search_output`（`execution: "server", call_id: null`）保持原样不动。
+///
+/// 历史正常时返回 `false`，调用方保持原始字节逐字透传。
+fn repair_responses_tool_call_ids(body: &mut Value) -> bool {
+    let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut changed = false;
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("function_call_output") {
+            continue;
+        }
+        let has_call_id = item
+            .get("call_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty());
+        if has_call_id {
+            continue;
+        }
+        *item = json!({
+            "type": "message",
+            "role": "user",
+            "content": orphan_tool_output_content(item.get("output")),
+        });
+        changed = true;
+    }
+    changed
+}
+
+/// 原生 Responses 透传前的最小化请求修补（重复参数键去重 + 缺失 `call_id` 的 `function_call_output` 兼容）：
+/// OpenAI 官方直接原样透传；其他上游只有在原始字节里真的出现 `function_call`（含 `function_call_output`）
+/// 且解析确认确实存在重复键或空 `call_id` 时才重写，其余请求保持原字节一字不动。
 fn maybe_dedupe_direct_responses_bytes(
     origin: &str,
     bytes: Bytes,
@@ -1170,7 +1235,9 @@ fn maybe_dedupe_direct_responses_bytes(
             Err(_) => return bytes,
         },
     };
-    if dedupe_duplicate_argument_keys(&mut body) == 0 {
+    let deduped = dedupe_duplicate_argument_keys(&mut body) > 0;
+    let repaired_calls = repair_responses_tool_call_ids(&mut body);
+    if !deduped && !repaired_calls {
         return bytes;
     }
     serde_json::to_vec(&body).map(Bytes::from).unwrap_or(bytes)
@@ -3343,5 +3410,58 @@ mod tests {
         assert!(schedule.get("$ref").is_none(), "{schedule}");
         assert_eq!(schedule["allOf"], json!([{"$ref": "#/$defs/sched"}]));
         assert_eq!(schedule["type"], "string");
+    }
+
+    #[test]
+    fn direct_responses_repairs_empty_and_orphan_tool_call_ids() {
+        // 1. 正常配对的 call_id 与 server-side tool_search_output 保持原始字节一字不动
+        let clean = Bytes::from_static(
+            br#"{"model":"gpt-5.4","input":[{"type":"tool_search_output","execution":"server","call_id":null,"status":"completed","tools":[]},{"type":"function_call","call_id":"c1","name":"ls","arguments":"{}"},{"type":"function_call_output","call_id":"c1","output":"ok"}]}"#,
+        );
+        let out = maybe_dedupe_direct_responses_bytes("https://yeschoy.com", clean.clone(), None);
+        assert_eq!(out, clean);
+
+        // 2. function_call_output 缺少/空/null/空白 call_id 时降级为 user 消息，同时保留同数组里带非空 call_id 的条目（如 previous_response_id 续传）
+        for call_id in [None, Some(json!(null)), Some(json!("")), Some(json!("  "))] {
+            let mut receipt = json!({
+                "type": "function_call_output",
+                "id": "fco_receipt",
+                "name": "send_message_to_thread",
+                "output": "<codex_delegation>Review the diff.</codex_delegation>"
+            });
+            if let Some(id) = call_id {
+                receipt["call_id"] = id;
+            }
+            let raw = Bytes::from(
+                serde_json::to_vec(&json!({
+                    "model": "gpt-5.4",
+                    "previous_response_id": "resp_previous",
+                    "input": [
+                        receipt,
+                        {"type": "function_call_output", "call_id": "call_previous", "output": "kept"}
+                    ]
+                }))
+                .unwrap(),
+            );
+            let repaired = maybe_dedupe_direct_responses_bytes("https://yeschoy.com", raw, None);
+            let value: Value = serde_json::from_slice(&repaired).unwrap();
+            assert_eq!(value["input"][0]["type"], "message");
+            assert_eq!(value["input"][0]["role"], "user");
+            assert_eq!(
+                value["input"][0]["content"][0]["text"],
+                "[tool_result without a matching tool_call]\n<codex_delegation>Review the diff.</codex_delegation>"
+            );
+            assert_eq!(value["input"][1]["type"], "function_call_output");
+            assert_eq!(value["input"][1]["call_id"], "call_previous");
+        }
+
+        // 3. 官方 api.openai.com 不改写
+        let official = Bytes::from_static(
+            br#"{"model":"gpt-5.4","input":[{"type":"function_call_output","output":"receipt"}]}"#,
+        );
+        assert_eq!(
+            maybe_dedupe_direct_responses_bytes("https://api.openai.com", official.clone(), None),
+            official
+        );
     }
 }
