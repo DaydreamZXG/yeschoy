@@ -101,6 +101,8 @@ const REFOCUS_MS = 30_000;
 /** 打开账本时，刚看过账户不到这么久就直接用那一份。 */
 const LEDGER_FRESH_MS = 60_000;
 const HOME_APPS = 5;
+/** 桌面试用奖励入口暂缓开放：开启前不向站点拉取奖励，也不展示角标与账本奖励卡片。 */
+const DESKTOP_REWARDS_ENABLED = false;
 
 export function App() {
   const { t, i18n } = useTranslation();
@@ -503,7 +505,7 @@ export function App() {
     show({ type: "joined", joined: result });
     // 以后首页陪着的就是刚派出去的这一位，转校生也一样。
     pick(result.who);
-    rewards.reload({ force: true });
+    if (rewardsEnabled) rewards.reload({ force: true });
   };
   const openJoined = async () => {
     if (!joined) return;
@@ -527,7 +529,8 @@ export function App() {
   const [ledgerReading, setLedgerReading] = useState(false);
   const ledgerRead = useRef(0);
   const notices = useNotices(lineId, signedIn);
-  const rewards = useRewards(lineId, signedIn, () => {
+  const rewardsEnabled = signedIn && DESKTOP_REWARDS_ENABLED;
+  const rewards = useRewards(lineId, rewardsEnabled, () => {
     void Promise.resolve(refresh({ noRetry: true })).catch(() => undefined);
   });
   const reach =
@@ -646,7 +649,7 @@ export function App() {
             onRecharge={() => void recharge()}
             onSetup={setup}
             unread={notices.unread.size}
-            claimableRewards={signedIn ? rewards.claimableCount : 0}
+            claimableRewards={rewardsEnabled ? rewards.claimableCount : 0}
             panel={panel}
             onHome={home}
             onLedger={() => {
@@ -654,7 +657,7 @@ export function App() {
               show({ type: "panel", panel: "ledger" });
               // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
               if (!signedIn) return;
-              rewards.reload();
+              if (rewardsEnabled) rewards.reload();
               const run = ++ledgerRead.current;
               setLedgerReading(true);
               void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
@@ -729,7 +732,7 @@ export function App() {
             reading={ledgerReading}
             money={signedIn ? projection?.money : undefined}
             log={signedIn ? projection?.usageLog : undefined}
-            rewards={signedIn ? rewards : undefined}
+            rewards={rewardsEnabled ? rewards : undefined}
             appName={appName}
             onRecharge={() => void recharge()}
             onConnect={() => openConnect(false)}
@@ -804,11 +807,11 @@ export function App() {
             joined={joined}
             opening={connections.opening === joined?.toolId}
             openFailed={openFailed}
-            claimableRewards={signedIn ? rewards.claimableCount : 0}
+            claimableRewards={rewardsEnabled ? rewards.claimableCount : 0}
             onOpenRewards={() => {
               show({ type: "revealLeft" });
               show({ type: "panel", panel: "ledger" });
-              rewards.reload();
+              if (rewardsEnabled) rewards.reload();
             }}
             onOpen={() => void openJoined()}
             onHome={() => show({ type: "revealLeft" })}

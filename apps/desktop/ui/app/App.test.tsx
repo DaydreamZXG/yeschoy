@@ -12,6 +12,7 @@ import type { AccountProjection } from "../domain/account/session";
 import { useAccountSession } from "../domain/account/useAccountSession";
 import { idleUpdateProjection } from "../domain/update/contract";
 import { readAnnouncements } from "../domain/workbench/announcements";
+import { readRewards } from "../domain/account/rewards";
 import { useDesktopUpdate } from "../domain/update/UpdateProvider";
 import { lookAtStation } from "../domain/station/station";
 import { openStationConnectPage } from "../domain/account/openStationConnectPage";
@@ -61,14 +62,15 @@ vi.mock("../domain/workbench/announcements", async (load) => ({
 }));
 vi.mock("../domain/account/rewards", async (load) => ({
   ...(await load<typeof import("../domain/account/rewards")>()),
-  readRewards: () =>
+  readRewards: vi.fn(() =>
     Promise.resolve({
       available: false,
       campaign: "",
-      currency: "",
+      currency: "" as const,
       expiresAtEpochMs: 0,
       rewards: [],
     }),
+  ),
   claimReward: vi.fn(),
 }));
 vi.mock("../domain/station/station", async (load) => ({
@@ -757,5 +759,16 @@ describe("开饭首页自己会做的事", () => {
     expect(sheet).toHaveAttribute("aria-hidden", "false");
     fireEvent.click(within(sheet).getByRole("button", { name: "关闭" }));
     expect(sheet).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("桌面试用奖励屏蔽期间：已登录并打开账本也不拉取奖励且不显示奖励卡片", async () => {
+    vi.mocked(readRewards).mockClear();
+    render(<App />);
+    fireEvent.click(screen.getByTestId("kaifan-nav-ledger"));
+    await waitFor(() =>
+      expect(screen.getByTestId("kaifan-ledger")).not.toHaveAttribute("inert"),
+    );
+    expect(readRewards).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("kaifan-rewards")).toBeNull();
   });
 });
