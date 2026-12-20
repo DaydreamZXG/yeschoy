@@ -567,6 +567,7 @@ async fn dispatch_route(State(state): State<CodexRouterState>, request: Request<
 fn log_label(method: &str, path: &str) -> &'static str {
     match (method, path) {
         ("POST", "/v1/responses") => "/v1/responses",
+        ("POST", "/v1/responses/compact") => "/v1/responses/compact",
         ("GET", "/v1/models") => "/v1/models",
         _ => "<other>",
     }
@@ -596,6 +597,7 @@ async fn dispatch_with_history(
     );
     match (request.method().as_str(), path) {
         ("POST", "/v1/responses") => responses(&state, history, request).await,
+        ("POST", "/v1/responses/compact") => responses_compact(&state, request).await,
         _ => error(StatusCode::NOT_FOUND, "unsupported Codex endpoint"),
     }
 }
@@ -642,6 +644,60 @@ fn codex_authorized(headers: &axum::http::HeaderMap, state: &BridgeState) -> boo
         .and_then(|value| value.strip_prefix("Bearer "));
     let key = state.credential.upstream_key();
     presented.is_some_and(|value| !key.is_empty() && crate::local_bridge::secure_equal(value, key))
+}
+
+/// Codex 远程上下文压缩端点（`POST /v1/responses/compact`）：
+/// 仅对原生 `DirectResponses` 模型原样透传到中转的 `/v1/responses/compact`（响应原样返回，
+/// 不做二次解析，避免误伤原生中转返回的压缩结果）；Chat / Messages 桥接模型返回 404，
+/// 让 Codex 干净退回本地压缩。
+async fn responses_compact(state: &BridgeState, request: Request<Body>) -> Response {
+    if !codex_authorized(request.headers(), state) {
+        return error(StatusCode::UNAUTHORIZED, "local token required");
+    }
+    let app_headers = app_headers(request.headers());
+    let bytes = match read_body("codex_bridge", request).await {
+        Ok(bytes) => bytes,
+        Err(BodyFailure::TooLarge) => {
+            return error(StatusCode::PAYLOAD_TOO_LARGE, "request too large")
+        }
+        Err(BodyFailure::Unreadable) => {
+            return error(StatusCode::BAD_REQUEST, "request body unreadable")
+        }
+    };
+    let mut parsed = None;
+    let model = match requested_model(&bytes) {
+        Some(model) => model,
+        None => {
+            let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+                return error(StatusCode::BAD_REQUEST, "request body must be JSON");
+            };
+            let model = body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            parsed = Some(body);
+            model
+        }
+    };
+    let credential = match credential_for(state, "codex_bridge", &model) {
+        Ok(credential) => credential,
+        Err(outside) => return error_owned(StatusCode::BAD_REQUEST, outside.message()),
+    };
+    if transport_for(&credential, &model) != CodexTransport::DirectResponses {
+        return error(StatusCode::NOT_FOUND, "unsupported Codex endpoint");
+    }
+    let body = maybe_dedupe_direct_responses_bytes(&credential.origin, bytes, parsed.as_ref());
+    forward_verbatim_to(
+        state,
+        &credential,
+        &app_headers,
+        &model,
+        body,
+        false,
+        "/responses/compact",
+    )
+    .await
 }
 
 async fn responses(
@@ -1257,8 +1313,29 @@ async fn forward_verbatim(
     body: Bytes,
     accept_sse: bool,
 ) -> Response {
+    forward_verbatim_to(
+        state,
+        credential,
+        app_headers,
+        model,
+        body,
+        accept_sse,
+        "/responses",
+    )
+    .await
+}
+
+async fn forward_verbatim_to(
+    state: &BridgeState,
+    credential: &ToolCredential,
+    app_headers: &AppHeaders,
+    model: &str,
+    body: Bytes,
+    accept_sse: bool,
+    suffix: &str,
+) -> Response {
     let url = format!(
-        "{}/responses",
+        "{}{suffix}",
         crate::provider_presets::openai_base(&credential.origin)
     );
     let upstream = post_upstream(state, credential, &url, app_headers, KeyHeader::Bearer)
@@ -3463,5 +3540,75 @@ mod tests {
             maybe_dedupe_direct_responses_bytes("https://api.openai.com", official.clone(), None),
             official
         );
+    }
+
+    #[tokio::test]
+    async fn responses_compact_forwards_verbatim_for_direct_responses_and_rejects_chat_bridge() {
+        let seen = Arc::new(tokio::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let seen_in_route = seen.clone();
+        let app = axum::Router::new().route(
+            "/v1/responses/compact",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let seen = seen_in_route.clone();
+                async move {
+                    seen.lock()
+                        .await
+                        .push(("/v1/responses/compact".into(), body));
+                    axum::Json(json!({
+                        "id": "cmp_1",
+                        "object": "response.compaction",
+                        "output": [{"type": "compaction", "encrypted_content": "enc_blob"}]
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut bridge_state = state();
+        let origin = format!("http://{addr}");
+        bridge_state.credential.origin = origin.clone();
+        for route in &mut bridge_state.credential.models {
+            route.origin = origin.clone();
+        }
+        let token = bridge_state.local_token.clone();
+        let shared = Arc::new(tokio::sync::RwLock::new(Arc::new(bridge_state)));
+
+        // DirectResponses（gpt-5.6-sol）原样透传到 /v1/responses/compact，响应原样返回
+        let req = signed(
+            "/codex/v1/responses/compact",
+            &token,
+            json!({
+                "model": "gpt-5.6-sol",
+                "input": [{"type": "function_call_output", "output": "receipt"}]
+            }),
+        );
+        let resp = dispatch(State(shared.clone()), req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let resp_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(resp_json["output"][0]["encrypted_content"], "enc_blob");
+
+        let recorded = seen.lock().await;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "/v1/responses/compact");
+        assert_eq!(recorded[0].1["input"][0]["type"], "message");
+        assert_eq!(recorded[0].1["input"][0]["role"], "user");
+
+        // ChatBridge（kimi-k3）返回 404，让 Codex 退回本地压缩
+        let chat_req = signed(
+            "/codex/v1/responses/compact",
+            &token,
+            json!({"model": "kimi-k3", "input": []}),
+        );
+        let chat_resp = dispatch(State(shared), chat_req).await;
+        assert_eq!(chat_resp.status(), StatusCode::NOT_FOUND);
+
+        server.abort();
     }
 }
