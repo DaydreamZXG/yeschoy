@@ -11,8 +11,8 @@ import {
   reportFault,
   type ReportedFault,
 } from "../../platform/diagnostics/faults";
+import { quitDesktopAssistant } from "../../platform/ipc/desktop";
 import { FaultNote } from "../../shared/FaultNote";
-import { askToQuit } from "../../shared/quitSignal";
 import { useTyped } from "../../shared/useTyped";
 
 interface Props {
@@ -37,6 +37,15 @@ export function ForceUpdate({
   const { t } = useTranslation();
   const primary = useRef<HTMLButtonElement>(null);
   const [fault, setFault] = useState<ReportedFault | null>(null);
+  const [quitting, setQuitting] = useState(false);
+
+  const quitDirectly = () => {
+    if (quitting || restarting) return;
+    setQuitting(true);
+    void quitDesktopAssistant(false).catch(() => {
+      setQuitting(false);
+    });
+  };
 
   const failed = projection.phase === "failed";
   const unavailable = projection.phase === "unavailable";
@@ -206,8 +215,8 @@ export function ForceUpdate({
           <button
             type="button"
             className="sb force-update-quit"
-            disabled={restarting}
-            onClick={askToQuit}
+            disabled={restarting || quitting}
+            onClick={quitDirectly}
           >
             {t("screens.forceUpdate.quit")}
           </button>

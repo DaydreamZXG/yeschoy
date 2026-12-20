@@ -5,11 +5,11 @@ import {
   idleUpdateProjection,
   type UpdateProjection,
 } from "../../domain/update/contract";
-import { askToQuit } from "../../shared/quitSignal";
+import { quitDesktopAssistant } from "../../platform/ipc/desktop";
 import { ForceUpdate } from "./ForceUpdate";
 
-vi.mock("../../shared/quitSignal", () => ({
-  askToQuit: vi.fn(),
+vi.mock("../../platform/ipc/desktop", () => ({
+  quitDesktopAssistant: vi.fn(),
 }));
 
 const forcedProjection = (
@@ -29,7 +29,8 @@ const forcedProjection = (
 
 describe("强制更新阻断弹窗", () => {
   beforeEach(() => {
-    vi.mocked(askToQuit).mockReset();
+    vi.mocked(quitDesktopAssistant).mockReset();
+    vi.mocked(quitDesktopAssistant).mockResolvedValue({ status: "exiting" });
   });
 
   it("未开启时不渲染", () => {
@@ -70,7 +71,8 @@ describe("强制更新阻断弹窗", () => {
     expect(onCheck).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "退出客户端" }));
-    expect(askToQuit).toHaveBeenCalledTimes(1);
+    expect(quitDesktopAssistant).toHaveBeenCalledTimes(1);
+    expect(quitDesktopAssistant).toHaveBeenCalledWith(false);
   });
 
   it("下载中展示进度条和百分比，主按钮禁用", () => {
