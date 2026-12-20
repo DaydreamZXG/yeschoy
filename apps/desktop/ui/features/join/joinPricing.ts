@@ -148,9 +148,13 @@ export function useJoinPricing({
   const unpriced = narrowed && offered.length === 0;
   const fits = (id: string | undefined) =>
     id !== undefined && (!narrowed || offered.includes(id)) ? id : undefined;
-  const savedGroup = remembered.find(
-    (item) => item.modelId === modelId,
-  )?.billingGroup;
+  // 存过的标准分组（default）不算用户挑的：选路策略本来就不挑它，老连接存着它多半是
+  // 当初没得选，照默认策略重挑。这次在面板里亲手点的标准分组照旧算数（chosenPlan / extras）。
+  const keptPlan = (group: string | undefined) =>
+    group === DEFAULT_BILLING_GROUP ? undefined : group;
+  const savedGroup = keptPlan(
+    remembered.find((item) => item.modelId === modelId)?.billingGroup,
+  );
   // 点头只算在当时那个应用上：别的应用存的是它自己的方案，不能跟着被换。
   const approval = `${app}\n${modelId}`;
   // 名片上挑的方案是用户自己定的，排在存过的前面；站点不再提供的不算。
@@ -235,7 +239,11 @@ export function useJoinPricing({
       ok(extras[id]?.plan) ??
       ok(planByStrategy(id, pickedStrategy)) ??
       ok(rolePlans[owner]) ??
-      ok(remembered.find((entry) => entry.modelId === id)?.billingGroup) ??
+      ok(
+        keptPlan(
+          remembered.find((entry) => entry.modelId === id)?.billingGroup,
+        ),
+      ) ??
       ok(pickedPlan(item, picks)) ??
       ok(planByStrategy(id, DEFAULT_PRICING_STRATEGY)) ??
       ok(chooseBillingGroup(item, "")) ??
@@ -323,7 +331,9 @@ export function useJoinPricing({
     brought.filter((id) => characterOfModel(id) === person).length;
   // 原来名单里的型号，存过的方案站点不提供了：换成了哪个要让用户看得见。
   const moved = (id: string) => {
-    const was = remembered.find((item) => item.modelId === id)?.billingGroup;
+    const was = keptPlan(
+      remembered.find((item) => item.modelId === id)?.billingGroup,
+    );
     return was !== undefined && was !== extraPlan(id, billingGroup);
   };
   const shifted = brought.some(moved);
@@ -691,6 +701,11 @@ export function useJoinPricing({
   };
 
   const alongUnlocked = room === "one" || brought.length > 0 || vendorPicked;
+  // 能放好几个型号的应用里，分组由上面的选路策略定；点了哪一家，下面「同时装进」里就有默认
+  // 型号那一家的一行分组胶囊（没有别的型号也留这一行，replanRole 会顺带改默认型号），上面
+  // 不再摆一个分组下拉框。两种情况下拉框还得留着：站点上就这一个型号，下面那块根本不出来；
+  // 存过的方案站点不给了（gone），胶囊显示不出旧方案，要当场另挑一个。
+  const planChosenElsewhere = room === "many" && !gone && companions.length > 0;
 
   return {
     usable,
@@ -733,6 +748,7 @@ export function useJoinPricing({
     selectedVendors,
     vendorPicked,
     alongUnlocked,
+    planChosenElsewhere,
     hasPriceChoices,
     applyStrategy,
     setChosenPlan,

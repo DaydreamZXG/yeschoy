@@ -437,7 +437,8 @@ describe("接入：选应用、选人、点一下", () => {
     expect(within(alongBox()).queryAllByRole("tab")).toHaveLength(0);
     // 4 个以内分组直接用精致胶囊分段按钮展示，不再出现原生下拉框。
     expect(within(alongBox()).queryAllByRole("combobox")).toHaveLength(0);
-    expect(within(alongBox()).getAllByRole("radiogroup")).toHaveLength(1);
+    // 橘子（默认型号那家）一行、小鲸一行。
+    expect(within(alongBox()).getAllByRole("radiogroup")).toHaveLength(2);
     // 默认按厂商折叠，不直接铺满具体型号复选框；需要细选时点「挑型号」再展开。
     expect(within(alongBox()).queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.getByTestId("kaifan-join-role-expand-ds")).toHaveAttribute(
@@ -514,9 +515,9 @@ describe("接入：选应用、选人、点一下", () => {
     expect(strategyPill("value")).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "premium",
-    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-premium"),
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
@@ -525,16 +526,18 @@ describe("接入：选应用、选人、点一下", () => {
     fireEvent.click(strategyPill("cheap"));
     expect(strategyPill("cheap")).toHaveAttribute("aria-pressed", "true");
     expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-budget"),
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-budget"),
     ).toHaveAttribute("aria-checked", "true");
 
     // 性价比优先：全部切到中间档 standard
     fireEvent.click(strategyPill("value"));
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "standard",
-    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-standard"),
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-standard"),
     ).toHaveAttribute("aria-checked", "true");
@@ -542,9 +545,9 @@ describe("接入：选应用、选人、点一下", () => {
     // 点回质量优先：全部回到除标准分组外最高价的 premium
     fireEvent.click(strategyPill("quality"));
     expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "premium",
-    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-premium"),
+    ).toHaveAttribute("aria-checked", "true");
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
@@ -584,7 +587,7 @@ describe("接入：选应用、选人、点一下", () => {
     });
   });
 
-  it("默认的质量优先不替用户换存过的方案；亲手点了策略才换", async () => {
+  it("默认的质量优先不替用户换存过的方案（标准分组除外）；亲手点了策略才全换", async () => {
     setup({
       initialApp: "codex_desktop",
       models: [
@@ -603,27 +606,31 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    // 质量优先默认亮着，但存过的 budget、default 原样沿用。
+    // 质量优先默认亮着：存过的 budget 原样沿用，存过的标准分组不算数，按质量优先换成 premium。
     expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
     expect(
-      screen.getByTestId("kaifan-join-role-plan-ds-default"),
+      screen.getByTestId("kaifan-join-role-plan-cla-budget"),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
     // 新带上的型号没存过方案：按默认策略走 premium。
     fireEvent.click(screen.getByRole("button", { name: /阿青 GPT/ }));
     expect(
       screen.getByTestId("kaifan-join-role-plan-gpt-premium"),
     ).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue("budget");
     expect(
-      screen.getByTestId("kaifan-join-role-plan-ds-default"),
+      screen.getByTestId("kaifan-join-role-plan-cla-budget"),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
 
     // 亲手点一下质量优先：存过的也一起换到 premium。
     fireEvent.click(strategyPill("quality"));
-    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
-      "premium",
-    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-premium"),
+    ).toHaveAttribute("aria-checked", "true");
     answer("ready", "configuration_ready");
     fireEvent.click(go());
     await waitFor(() => expect(activate).toHaveBeenCalled());
@@ -969,22 +976,169 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    const select = screen.getByTestId("kaifan-join-plan-select");
+    fireEvent.click(screen.getByRole("button", { name: /阿青 GPT/ }));
     expect(
-      within(select).getByRole("option", { name: "gpt企业级号池 · 省 96%" }),
-    ).toBeTruthy();
+      screen.getByTestId("kaifan-join-role-plan-gpt-gpt企业级号池"),
+    ).toHaveTextContent("gpt企业级号池 · 省 96%");
     expect(
-      within(select).getByRole("option", { name: /· 省 85%$/ }),
-    ).toBeTruthy();
+      screen.getByTestId("kaifan-join-role-plan-gpt-default"),
+    ).toHaveTextContent(/· 省 85%$/);
 
     fireEvent.click(screen.getByRole("button", { name: /小鲸/ }));
-    const domestic = screen.getByTestId("kaifan-join-plan-select");
     expect(
-      within(domestic).getByRole("option", { name: "promo · 省 65%" }),
-    ).toBeTruthy();
+      screen.getByTestId("kaifan-join-role-plan-ds-promo"),
+    ).toHaveTextContent("promo · 省 65%");
     expect(
-      within(domestic).getByRole("option", { name: /· 原价$/ }),
-    ).toBeTruthy();
+      screen.getByTestId("kaifan-join-role-plan-ds-default"),
+    ).toHaveTextContent(/· 原价$/);
+  });
+
+  it("能放好几个型号的应用：上面不摆分组下拉框，点开那一家用胶囊换默认型号的分组", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6.3-astra", [
+          ["default", 1],
+          ["gpt企业级号池", 0.3],
+        ]),
+        rated("gpt-5", [
+          ["default", 1],
+          ["gpt企业级号池", 0.3],
+        ]),
+      ],
+    });
+    await ready();
+    // 还没点厂商：分组交给选路策略，不摆下拉框。
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /阿青 GPT/ }));
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    fireEvent.click(screen.getByTestId("kaifan-join-role-plan-gpt-default"));
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-gpt-default"),
+    ).toHaveAttribute("aria-checked", "true");
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "gpt-6.3-astra",
+      billingGroup: "default",
+      models: [
+        { modelId: "gpt-6.3-astra", billingGroup: "default" },
+        { modelId: "gpt-5", billingGroup: "default" },
+      ],
+    });
+  });
+
+  it("默认型号那家只有这一个型号：上面也不摆分组下拉框，点开她就有一行只挑分组的胶囊", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        rated("claude-sonnet-4-5-20250929", [
+          ["default", 1],
+          ["ccmax", 0.2],
+        ]),
+        rated("deepseek-v4", [["default", 1]]),
+      ],
+      connections: savedOn("ccmax"),
+    });
+    await ready();
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-ccmax"),
+    ).toHaveAttribute("aria-checked", "true");
+    // 这一行只挑分组：没有别的型号可勾，就不摆「全选」「挑型号」。
+    expect(screen.queryByTestId("kaifan-join-role-toggle-cla")).toBeNull();
+    expect(screen.queryByTestId("kaifan-join-role-expand-cla")).toBeNull();
+    fireEvent.click(screen.getByTestId("kaifan-join-role-plan-cla-default"));
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "claude-sonnet-4-5-20250929",
+      billingGroup: "default",
+    });
+  });
+
+  it("已经接过的 Codex，点「一键带齐各家热门」「全部带上」都不会冒出上面的分组下拉框", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      models: [
+        rated("claude-sonnet-4-5-20250929", [
+          ["default", 1],
+          ["ccmax", 0.2],
+        ]),
+        rated("claude-opus-4-1-20250805", [
+          ["default", 1],
+          ["ccmax", 0.2],
+        ]),
+        rated("gpt-5", [
+          ["default", 1],
+          ["gpt企业级号池", 0.3],
+        ]),
+        rated("deepseek-v4", [["default", 1]]),
+      ],
+      connections: savedOn("ccmax"),
+    });
+    await ready();
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    // 默认型号这一家的分组照旧在下面那一行里挑。
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-cla-ccmax"),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("kaifan-join-role-plan-gpt")).toBeTruthy();
+  });
+
+  it("老连接存的是标准分组：默认的质量优先不沿用它，照样挑除标准分组外最高价的那档", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6.3-astra", [
+          ["default", 1],
+          ["gpt企业级号池", 0.3],
+          ["gpt特价-不降智", 0.2],
+        ]),
+        rated("gpt-5", [
+          ["default", 1],
+          ["gpt企业级号池", 0.3],
+          ["gpt特价-不降智", 0.2],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("default")[0],
+          modelId: "gpt-6.3-astra",
+          models: [{ modelId: "gpt-5", billingGroup: "default" }],
+        },
+      ],
+    });
+    await ready();
+    expect(screen.getByTestId("kaifan-join-plan")).toHaveTextContent(
+      "gpt企业级号池",
+    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-gpt-gpt企业级号池"),
+    ).toHaveAttribute("aria-checked", "true");
+    // 这次亲手点的标准分组照旧算数。
+    fireEvent.click(screen.getByTestId("kaifan-join-role-plan-gpt-default"));
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "gpt-6.3-astra",
+      billingGroup: "default",
+      models: [
+        { modelId: "gpt-6.3-astra", billingGroup: "default" },
+        { modelId: "gpt-5", billingGroup: "default" },
+      ],
+    });
   });
 
   it("只有一个方案：不用挑，但也写出省多少", async () => {

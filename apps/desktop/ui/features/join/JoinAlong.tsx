@@ -58,8 +58,14 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
     setExpanded({});
   }, [appName]);
 
+  // 默认型号那一家没有别的型号时也留一行，好在这里挑她的分组（上面不再摆下拉框）。
+  const primaryRow =
+    room === "many" &&
+    selectedVendors.includes(who) &&
+    rolePlansOf(who).length > 1;
   const companionGroups = useMemo(() => {
     const bucket = new Map<RosterId, string[]>();
+    if (primaryRow) bucket.set(who, []);
     for (const id of companions) {
       const owner = characterOfModel(id);
       if (!selectedVendors.includes(owner)) continue;
@@ -79,7 +85,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
         selected: ids.filter(along).length,
       };
     });
-  }, [along, companions, people, selectedVendors]);
+  }, [along, companions, people, selectedVendors, primaryRow, who]);
 
   const trimmed = query.trim();
   const visibleGroups = useMemo(
@@ -100,8 +106,10 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
               )
             : group.ids,
         }))
-        .filter((group) => group.ids.length > 0),
-    [companionGroups, t, trimmed],
+        .filter(
+          (group) => group.ids.length > 0 || (!trimmed && group.who === who),
+        ),
+    [companionGroups, t, trimmed, who],
   );
 
   if (retired) return null;
@@ -232,6 +240,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
             (id) => along(id) && !frozen(id),
           );
           const singleModel = group.ids.length === 1;
+          const planOnly = group.ids.length === 0;
           const isOpen = trimmed.length > 0 || !!expanded[group.who];
           return (
             <div
@@ -246,12 +255,14 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
                   <i className="along-dot" aria-hidden="true" />
                   <b>{roleName}</b>
                   <small>{ROSTER[group.who].brand.toUpperCase()}</small>
-                  <span
-                    className="along-group-count"
-                    data-active={group.selected > 0 ? "" : undefined}
-                  >
-                    {group.selected}/{group.ids.length}
-                  </span>
+                  {!planOnly && (
+                    <span
+                      className="along-group-count"
+                      data-active={group.selected > 0 ? "" : undefined}
+                    >
+                      {group.selected}/{group.ids.length}
+                    </span>
+                  )}
                 </div>
                 <div className="along-group-actions">
                   {showRolePlan &&
@@ -303,7 +314,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
                         ))}
                       </select>
                     ))}
-                  {(!allGroupOn || canClearGroup) && (
+                  {!planOnly && (!allGroupOn || canClearGroup) && (
                     <button
                       type="button"
                       className="along-role-toggle"
@@ -325,30 +336,32 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
                       )}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="along-role-expand"
-                    data-testid={`kaifan-join-role-expand-${group.who}`}
-                    aria-expanded={isOpen}
-                    onClick={() => {
-                      sound.tick();
-                      toggleExpanded(group.who);
-                    }}
-                  >
-                    <span>
-                      {t(
-                        isOpen
-                          ? "screens.join.roleCollapseModels"
-                          : "screens.join.roleExpandModels",
-                      )}
-                    </span>
-                    <span className="along-role-caret" aria-hidden="true">
-                      {isOpen ? "▴" : "▾"}
-                    </span>
-                  </button>
+                  {!planOnly && (
+                    <button
+                      type="button"
+                      className="along-role-expand"
+                      data-testid={`kaifan-join-role-expand-${group.who}`}
+                      aria-expanded={isOpen}
+                      onClick={() => {
+                        sound.tick();
+                        toggleExpanded(group.who);
+                      }}
+                    >
+                      <span>
+                        {t(
+                          isOpen
+                            ? "screens.join.roleCollapseModels"
+                            : "screens.join.roleExpandModels",
+                        )}
+                      </span>
+                      <span className="along-role-caret" aria-hidden="true">
+                        {isOpen ? "▴" : "▾"}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
-              {isOpen && (
+              {isOpen && !planOnly && (
                 <div
                   className="along-group-panel"
                   data-testid={`kaifan-join-role-models-${group.who}`}

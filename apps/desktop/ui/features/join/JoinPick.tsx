@@ -95,6 +95,7 @@ export function JoinPick({
     selectedVendors,
     vendorPicked,
     alongUnlocked,
+    planChosenElsewhere,
     hasPriceChoices,
     applyStrategy,
     bringRecommended,
@@ -288,6 +289,7 @@ export function JoinPick({
                   </select>
                 )}
               {modelId &&
+                !planChosenElsewhere &&
                 (offered.length > 1 || (gone && offered.length > 0)) && (
                   <select
                     className="inp join-select"
