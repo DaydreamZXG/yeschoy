@@ -63,6 +63,8 @@ interface Props {
   onSetup: (app?: ActivationToolId) => void;
   /** 还有几条公告没看；「公告」那一项上写个数。 */
   unread?: number;
+  /** 当前可直接点击领取的试用奖励档位数；「账本」那一项上写个数。 */
+  claimableRewards?: number;
   /** 右边开着哪块面板：左边对应的那一项亮着，不再亮「首页」。 */
   panel?: Panel | null;
   /** 点「首页」：收起开着的面板。 */
@@ -109,6 +111,7 @@ export function Stage({
   onRecharge,
   onSetup,
   unread = 0,
+  claimableRewards = 0,
   panel = null,
   onHome,
   onLedger,
@@ -465,6 +468,20 @@ export function Stage({
               <path d={ICONS.ledger} />
             </svg>
             {t("screens.nav.ledger")}
+            {claimableRewards > 0 && (
+              <span
+                className="n"
+                data-testid="kaifan-nav-ledger-rewards"
+                title={t("screens.rewards.badge", { count: claimableRewards })}
+              >
+                <span aria-hidden="true">
+                  {claimableRewards > 9 ? "9+" : claimableRewards}
+                </span>
+                <span className="sr">
+                  {t("screens.rewards.badge", { count: claimableRewards })}
+                </span>
+              </span>
+            )}
           </a>
           <a
             href="#news"

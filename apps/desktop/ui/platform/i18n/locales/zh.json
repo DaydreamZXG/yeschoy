@@ -866,6 +866,49 @@
       "probe": "接入时的检查",
       "recharge": "去充值"
     },
+    "rewards": {
+      "title": "客户端试用奖励",
+      "badge_one": "有 {{count}} 项奖励可领取",
+      "badge_other": "有 {{count}} 项奖励可领取",
+      "expires": "截止 {{date}}",
+      "openFromReveal": "去领试用奖励",
+      "stage": {
+        "first_connect": {
+          "title": "首次桌面端接入",
+          "desc": "通过桌面客户端首次自动建 Key 接入任意应用即可领取。"
+        },
+        "first_call": {
+          "title": "首次完整调用",
+          "desc": "近 3 天内使用客户端建的 Key 发出一条单次超过 2k token 的成功请求即可领取。"
+        }
+      },
+      "status": {
+        "claimable": "可领取",
+        "locked": "待完成",
+        "claimed": "已领取",
+        "expired": "已结束"
+      },
+      "claim": "领取 {{amount}}",
+      "claiming": "领取中…",
+      "claimedNotice": "已入账 {{amount}}，余额已更新。",
+      "locked": {
+        "identity_binding": "请先在站点绑定邮箱、微信、GitHub、LinuxDO、Telegram 或 OIDC 账号后再领取。",
+        "desktop_key_missing": "请先用桌面客户端接入一次应用，自动签发客户端密钥。",
+        "qualifying_call_missing": "近 3 天内暂未检测到客户端密钥单次超过 2k token 的成功请求。"
+      },
+      "error": {
+        "desktop_session_required": "当前站点登录已失效，请重新用客户端登录站点后再领取。",
+        "reward_identity_required": "请先在站点绑定邮箱或第三方登录身份后再领取。",
+        "reward_campaign_ended": "本期试用奖励活动已结束或额度已发完。",
+        "reward_not_claimable": "该档奖励当前不可领取或已经领过，状态已刷新。",
+        "reward_identity_taken": "你绑定的账号身份已经领过这一档奖励。",
+        "reward_attestation_missing": "该站点要求官方发行版桌面客户端才能领取此奖励。",
+        "reward_attestation_invalid": "客户端校验失败，请更新到最新官方版本后再试。",
+        "reward_attestation_not_configured": "站点暂未配置官方客户端校验密钥，请稍后再试。",
+        "temporarily_unavailable": "站点暂时连不上，稍后再点一次领取试试。",
+        "generic": "刚才没领成功，稍后再试一次。"
+      }
+    },
     "news": {
       "saysOut": "先连上站点，公告才能送过来。",
       "saysOff": "站点连不上，公告栏暂时看不了。",

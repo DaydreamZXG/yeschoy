@@ -5,6 +5,7 @@ use tauri::State;
 use crate::account_v2::{
     self, key_session::KeyConnectRequest, AccountProjection, AccountRequest,
     AccountSessionSnapshot, AccountV2State, AnnouncementActionRequest, AnnouncementsProjection,
+    RewardClaimOutcome, RewardClaimRequest, RewardsProjection,
 };
 
 #[tauri::command]
@@ -90,4 +91,20 @@ pub(crate) async fn account_announcement_follow(
     request: AnnouncementActionRequest,
 ) -> Result<(), String> {
     account_v2::account_announcement_follow(&state, request).await
+}
+
+#[tauri::command]
+pub(crate) async fn account_rewards_read(
+    state: State<'_, AccountV2State>,
+    request: AccountRequest,
+) -> Result<RewardsProjection, String> {
+    account_v2::account_rewards_read(&state, request).await
+}
+
+#[tauri::command]
+pub(crate) async fn account_reward_claim(
+    state: State<'_, AccountV2State>,
+    request: RewardClaimRequest,
+) -> Result<RewardClaimOutcome, String> {
+    account_v2::account_reward_claim(&state, request).await
 }

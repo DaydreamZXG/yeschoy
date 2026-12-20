@@ -49,6 +49,11 @@ const COMPILED_AUTHORIZATION_PAGE_ORIGIN: &str = env!("YESCHOY_AUTHORIZATION_PAG
 static HTTP_CLIENT: OnceLock<Result<Client, ()>> = OnceLock::new();
 
 pub mod key_session;
+pub mod rewards;
+pub use rewards::{
+    account_reward_claim, account_rewards_read, RewardClaimOutcome, RewardClaimRequest,
+    RewardStage, RewardsProjection,
+};
 
 #[derive(Default)]
 pub struct AccountV2State {
@@ -262,6 +267,8 @@ pub(crate) struct DesktopBootstrap {
     /// predates the server field simply never shows the entry, and a server that
     /// predates the client does the same. Neither side has to ship first.
     announcements_path: String,
+    rewards_path: String,
+    reward_attestation_path: String,
     pub(crate) dialect: StationDialect,
 }
 
@@ -317,6 +324,10 @@ struct NeutralBootstrapData {
     wallet_url: String,
     #[serde(default)]
     announcements_path: String,
+    #[serde(default)]
+    rewards_path: String,
+    #[serde(default)]
+    reward_attestation_path: String,
     #[serde(default)]
     app_tokens_path: String,
     #[serde(default)]
@@ -377,6 +388,9 @@ fn neutral_bootstrap(data: Value, origin: &str) -> Result<DesktopBootstrap, &'st
         origin: origin.to_owned(),
         wallet_url: data.wallet_url,
         announcements_path: relative_api_path(&data.announcements_path).unwrap_or_default(),
+        rewards_path: relative_api_path(&data.rewards_path).unwrap_or_default(),
+        reward_attestation_path: relative_api_path(&data.reward_attestation_path)
+            .unwrap_or_default(),
         dialect: StationDialect::Neutral(NeutralPaths {
             account: required(&data.account_path)?,
             plans: required(&data.plans_path)?,
@@ -438,6 +452,10 @@ struct BootstrapData {
     /// Optional. `#[serde(default)]` is what lets an older server omit it.
     #[serde(default)]
     announcements_path: String,
+    #[serde(default)]
+    rewards_path: String,
+    #[serde(default)]
+    reward_attestation_path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -610,12 +628,25 @@ async fn send_json(
     access_token: Option<&str>,
     body: Option<Value>,
 ) -> Result<JsonResponse, TransportFailure> {
+    send_json_with_headers(method, url, access_token, body, &[]).await
+}
+
+async fn send_json_with_headers(
+    method: Method,
+    url: &str,
+    access_token: Option<&str>,
+    body: Option<Value>,
+    extra_headers: &[(&str, &str)],
+) -> Result<JsonResponse, TransportFailure> {
     let mut request = client()
         .map_err(|_| TransportFailure::Network)?
         .request(method, url)
         .header(ACCEPT, "application/json");
     if let Some(token) = access_token {
         request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+    }
+    for &(name, value) in extra_headers {
+        request = request.header(name, value);
     }
     if let Some(body) = body {
         request = request
@@ -729,6 +760,9 @@ async fn fetch_bootstrap_read(line_id: &str) -> Result<DesktopBootstrap, Account
         // is dropped rather than rejected: a malformed optional field must not
         // cost the user their sign-in.
         announcements_path: relative_api_path(&data.announcements_path).unwrap_or_default(),
+        rewards_path: relative_api_path(&data.rewards_path).unwrap_or_default(),
+        reward_attestation_path: relative_api_path(&data.reward_attestation_path)
+            .unwrap_or_default(),
         dialect: StationDialect::Legacy,
     };
     remember_dialect(&accepted);
@@ -1021,7 +1055,9 @@ fn install_auth_bundle(
     // and the device credential the station issued to it still stands.
     if device_code.is_some() {
         forget_app_token(line_id);
+        rewards::clear_session_identity();
     }
+    rewards::remember_session_id(&bundle.session_id);
     let stored = StoredSession {
         line_id: line_id.to_owned(),
         refresh_token: bundle.refresh_token,
@@ -1201,7 +1237,16 @@ pub async fn native_account_json(
             ));
         }
     }
-    let response = send_json(method, url, Some(access_token), body)
+    let attestation = if method == Method::POST {
+        rewards::create_key_attestation_header(url, access_token).await
+    } else {
+        None
+    };
+    let headers: Vec<(&str, &str)> = attestation
+        .as_deref()
+        .map(|value| vec![(rewards::ATTESTATION_HEADER, value)])
+        .unwrap_or_default();
+    let response = send_json_with_headers(method, url, Some(access_token), body, &headers)
         .await
         .map_err(|_| ())?;
     Ok((response.status.as_u16(), response.value))
@@ -1212,6 +1257,7 @@ static NEUTRAL_STATIONS: std::sync::Mutex<std::collections::BTreeMap<String, Neu
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn remember_dialect(bootstrap: &DesktopBootstrap) {
+    rewards::remember_attestation_path(&bootstrap.origin, &bootstrap.reward_attestation_path);
     let mut stations = NEUTRAL_STATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1337,6 +1383,8 @@ pub(crate) fn install_station_connect_session(
         return Err("connect_auth_contract");
     }
     forget_app_token(line_id);
+    rewards::clear_session_identity();
+    rewards::remember_session_id(&bundle.session_id);
     let stored = StoredSession {
         line_id: line_id.to_owned(),
         refresh_token: bundle.refresh_token,
@@ -1600,6 +1648,13 @@ async fn account_data_read(
     let observed_now = now_epoch_ms();
     let log_pages =
         usage_log_pages(bootstrap, access_token, logs_value.as_ref(), observed_now).await;
+    if let Some(user_id) = data_object(account_value.as_ref().map(|value| &value.value))
+        .and_then(|data| data.get("id"))
+        .and_then(Value::as_i64)
+        .filter(|&id| id > 0)
+    {
+        rewards::remember_current_user_id(user_id);
+    }
     let account_summary = parse_account(
         account_value.as_ref().map(|value| &value.value),
         status_value.as_ref().map(|value| &value.value),
@@ -2792,6 +2847,7 @@ pub async fn account_logout(
         runtime.wallet_url = None;
         runtime.access.take()
     };
+    rewards::clear_session_identity();
     for tool in crate::tool_registry::SLUGS {
         crate::request_diagnostics::clear(tool);
     }

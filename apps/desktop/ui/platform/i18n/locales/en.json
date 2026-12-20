@@ -866,6 +866,49 @@
       "probe": "connection check",
       "recharge": "Top up"
     },
+    "rewards": {
+      "title": "Desktop trial rewards",
+      "badge_one": "{{count}} reward ready to claim",
+      "badge_other": "{{count}} rewards ready to claim",
+      "expires": "Ends {{date}}",
+      "openFromReveal": "Claim trial reward",
+      "stage": {
+        "first_connect": {
+          "title": "First desktop connect",
+          "desc": "Connect any app through the desktop client to issue your first desktop key."
+        },
+        "first_call": {
+          "title": "First full request",
+          "desc": "Send one successful billed request over 2k tokens within the past 3 days using a desktop key."
+        }
+      },
+      "status": {
+        "claimable": "Ready",
+        "locked": "Locked",
+        "claimed": "Claimed",
+        "expired": "Ended"
+      },
+      "claim": "Claim {{amount}}",
+      "claiming": "Claiming...",
+      "claimedNotice": "Credited {{amount}}. Balance refreshed.",
+      "locked": {
+        "identity_binding": "Bind an email, WeChat, GitHub, LinuxDO, Telegram, or OIDC account on the station first.",
+        "desktop_key_missing": "Connect an app from the desktop client first so a desktop key is issued.",
+        "qualifying_call_missing": "No successful billed request over 2k tokens from a desktop key found in the last 3 days."
+      },
+      "error": {
+        "desktop_session_required": "Your desktop station session expired. Sign in again from the client and retry.",
+        "reward_identity_required": "Bind an email or third-party login identity on the station before claiming.",
+        "reward_campaign_ended": "This trial reward campaign has ended or reached its budget.",
+        "reward_not_claimable": "This reward is not claimable or was already claimed. Status refreshed.",
+        "reward_identity_taken": "Your bound identity has already claimed this reward stage.",
+        "reward_attestation_missing": "This station requires an official desktop client build to claim rewards.",
+        "reward_attestation_invalid": "Client attestation failed. Update to the latest official build and try again.",
+        "reward_attestation_not_configured": "The station has not configured official client verification keys yet.",
+        "temporarily_unavailable": "Could not reach the station right now. Please try claiming again shortly.",
+        "generic": "Could not claim this reward right now. Please try again shortly."
+      }
+    },
     "news": {
       "saysOut": "Connect a station first, then I can get its notices.",
       "saysOff": "The station is unreachable right now, so I can't read the notices.",

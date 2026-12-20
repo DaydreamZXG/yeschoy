@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { formatMoney, type AccountMoney } from "../../domain/account/finance";
 import type { UsageLogReport } from "../../domain/account/usage";
+import type { Rewards } from "./useRewards";
 import { modelDisplayName } from "../../domain/model-profiles/profile";
 import { Drawer } from "../../shared/Drawer";
 import {
@@ -28,6 +29,7 @@ interface Props {
   reading?: boolean;
   money?: AccountMoney;
   log?: UsageLogReport;
+  rewards?: Rewards;
   /** 应用的名字，按应用 ID 查；最近几笔里写是哪个应用花的。 */
   appName: (toolId: string) => string;
   onRecharge: () => void;
@@ -50,6 +52,7 @@ export function Ledger({
   reading = false,
   money,
   log,
+  rewards,
   appName,
   onRecharge,
   onConnect,
@@ -81,6 +84,12 @@ export function Ledger({
       whole: covers(log, now - log.windowDays * 86_400_000),
     };
   }, [log, now, readable]);
+  const hasRewards = !!rewards && rewards.rewards.length > 0;
+  const rewardCurrency = rewards?.currency || money?.currency || "CNY";
+  const rewardCash = (amount: number) => {
+    const shown = formatMoney(String(amount), rewardCurrency, locale);
+    return shown === "—" ? String(amount) : shown;
+  };
   const nothing = !balance && !view;
 
   const today = view ? cash(view.today) : null;
@@ -150,24 +159,123 @@ export function Ledger({
         ) : undefined
       }
     >
-      {reach !== "ok" || reading || nothing ? (
+      {reach !== "ok" || reading || (nothing && !hasRewards) ? (
         <p className="quote">{t("screens.ledger.wouldShow")}</p>
       ) : (
         <>
-          <section>
-            <h4>{t("screens.ledger.balance")}</h4>
-            <p className="big" data-testid="kaifan-ledger-balance">
-              {balance ?? unknown}
-              {used && (
-                <small>{t("screens.ledger.used", { amount: used })}</small>
-              )}
-            </p>
-          </section>
-          {!view ? (
+          {!nothing && (
+            <section>
+              <h4>{t("screens.ledger.balance")}</h4>
+              <p className="big" data-testid="kaifan-ledger-balance">
+                {balance ?? unknown}
+                {used && (
+                  <small>{t("screens.ledger.used", { amount: used })}</small>
+                )}
+              </p>
+            </section>
+          )}
+          {hasRewards && rewards && (
+            <section className="reward-section" data-testid="kaifan-rewards">
+              <h4>
+                {t("screens.rewards.title")}
+                {rewards.expiresAtEpochMs > 0 && (
+                  <small>
+                    {t("screens.rewards.expires", {
+                      date: date(rewards.expiresAtEpochMs, {
+                        month: "numeric",
+                        day: "numeric",
+                      }),
+                    })}
+                  </small>
+                )}
+              </h4>
+              <ul className="reward-list">
+                {rewards.rewards.map((stage) => {
+                  const rewardAmount = rewardCash(stage.amount);
+                  const claimingThis = rewards.claimingStage === stage.id;
+                  const feedback =
+                    rewards.lastOutcome?.stage === stage.id
+                      ? rewards.lastOutcome
+                      : null;
+                  return (
+                    <li
+                      key={stage.id}
+                      className={`reward-card reward-status-${stage.status}`}
+                      data-testid={`kaifan-reward-${stage.id}`}
+                    >
+                      <header className="reward-head">
+                        <b>{t(`screens.rewards.stage.${stage.id}.title`)}</b>
+                        <em className="reward-amount">{rewardAmount}</em>
+                        <span className="reward-pill">
+                          {t(`screens.rewards.status.${stage.status}`)}
+                        </span>
+                      </header>
+                      <p className="reward-desc">
+                        {t(`screens.rewards.stage.${stage.id}.desc`)}
+                      </p>
+                      {stage.status === "locked" &&
+                        stage.lockedReasons.length > 0 && (
+                          <ul className="reward-reasons">
+                            {stage.lockedReasons.map((reason) => (
+                              <li key={reason}>
+                                {t(`screens.rewards.locked.${reason}`)}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      {stage.status === "claimable" && (
+                        <div className="reward-actions">
+                          <button
+                            type="button"
+                            className="go reward-claim-btn"
+                            data-testid={`kaifan-reward-claim-${stage.id}`}
+                            disabled={rewards.claimingStage !== null}
+                            onClick={() => void rewards.claim(stage.id)}
+                          >
+                            {claimingThis
+                              ? t("screens.rewards.claiming")
+                              : t("screens.rewards.claim", {
+                                  amount: rewardAmount,
+                                })}
+                          </button>
+                        </div>
+                      )}
+                      {feedback && (
+                        <p
+                          className={
+                            feedback.status === "claimed"
+                              ? "reward-feedback reward-feedback-ok"
+                              : "reward-feedback reward-feedback-err"
+                          }
+                          data-testid={`kaifan-reward-feedback-${stage.id}`}
+                        >
+                          {feedback.status === "claimed"
+                            ? t("screens.rewards.claimedNotice", {
+                                amount: rewardCash(
+                                  feedback.amount || stage.amount,
+                                ),
+                              })
+                            : t(
+                                `screens.rewards.error.${feedback.reasonCode}`,
+                                {
+                                  defaultValue: t(
+                                    "screens.rewards.error.generic",
+                                  ),
+                                },
+                              )}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}{" "}
+          {!nothing && !view ? (
             <p className="nt" data-testid="kaifan-ledger-nolog">
               {t("screens.ledger.noLog")}
             </p>
-          ) : (
+          ) : !view ? null : (
             <>
               <section>
                 <h4>

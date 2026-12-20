@@ -491,6 +491,32 @@ let keyLine: string | null = null;
 /** 预览里的「开机自动启动」：默认开着，只记在这一页，刷新就回到开。 */
 let loginLaunch = true;
 
+const mockRewardStages: Array<{
+  id: "first_connect" | "first_call";
+  amount: number;
+  quota: number;
+  status: "claimable" | "locked" | "claimed" | "expired";
+  lockedReasons: string[];
+  expiresAtEpochMs: number;
+}> = [
+  {
+    id: "first_connect",
+    amount: 1,
+    quota: 500_000,
+    status: "claimable",
+    lockedReasons: [],
+    expiresAtEpochMs: Date.now() + 7 * 86400_000,
+  },
+  {
+    id: "first_call",
+    amount: 2,
+    quota: 1_000_000,
+    status: "locked",
+    lockedReasons: ["qualifying_call_missing"],
+    expiresAtEpochMs: Date.now() + 7 * 86400_000,
+  },
+];
+
 const handlers: Record<string, (a: Args) => unknown> = {
   account_session_read: () => ({
     hasStoredSession: scenario !== "signed_out",
@@ -781,6 +807,62 @@ const handlers: Record<string, (a: Args) => unknown> = {
           ],
         },
   account_announcement_follow: () => null,
+  account_rewards_read: (a) => {
+    const requestId = rid(a);
+    if (scenario === "signed_out" || scenario === "no_rewards") {
+      return {
+        requestId,
+        available: false,
+        missed: false,
+        campaign: "",
+        currency: "",
+        expiresAtEpochMs: 0,
+        rewards: [],
+      };
+    }
+    return {
+      requestId,
+      available: true,
+      missed: false,
+      campaign: "desktop_trial_v1",
+      currency: "CNY",
+      expiresAtEpochMs: Date.now() + 7 * 86400_000,
+      rewards: mockRewardStages.map((stage) => ({
+        ...stage,
+        lockedReasons: [...stage.lockedReasons],
+      })),
+    };
+  },
+  account_reward_claim: (a) => {
+    const requestId = rid(a);
+    const stageId =
+      (a as { request?: { stage?: string } }).request?.stage ?? "first_connect";
+    const found = mockRewardStages.find((stage) => stage.id === stageId);
+    if (!found || found.status !== "claimable") {
+      return {
+        requestId,
+        status: "rejected",
+        reasonCode: "reward_not_claimable",
+        id: stageId,
+        amount: 0,
+        quotaCredited: 0,
+        quota: 0,
+        claimedAtEpochMs: 0,
+      };
+    }
+    found.status = "claimed";
+    found.lockedReasons = [];
+    return {
+      requestId,
+      status: "claimed",
+      reasonCode: "none",
+      id: found.id,
+      amount: found.amount,
+      quotaCredited: found.quota,
+      quota: 5_500_000,
+      claimedAtEpochMs: Date.now(),
+    };
+  },
   connection_manage: (a) => {
     const request = (a as { request?: { operation?: string; toolId?: string } })
       .request;
