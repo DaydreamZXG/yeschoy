@@ -120,11 +120,44 @@ export function useJoinPricing({
     setShowAlong(null);
   }, [open]);
 
+  const plansOf = (id: string) =>
+    plansForApp(
+      app,
+      usable.find((item) => item.id === id),
+    ).map((group) => group.id);
+  const roleStrategyPlan = (
+    person: RosterId,
+    mode: PricingStrategy,
+  ): string | undefined => {
+    const rated: { id: string; ratio: number }[] = [];
+    for (const id of cast[person] ?? []) {
+      const item = usable.find((entry) => entry.id === id);
+      for (const group of plansForApp(app, item)) {
+        const ratio = effectiveRatioOf(group.ratio, id, !!group.plan);
+        if (ratio !== null) rated.push({ id: group.id, ratio });
+      }
+    }
+    return pickTierByStrategy(rated, mode);
+  };
+  // 这一家现在用的分组：那一行亲手点过的，否则按选路策略在她所有型号里挑的那档。
+  // 优先的型号（如 Opus 5.6）只在这个分组里有它时才先选，不为了它把分组换掉。
+  const inRoleGroup = (
+    person: RosterId,
+    plans: Partial<Record<RosterId, string>> = rolePlans,
+  ) => {
+    const group =
+      plans[person] ??
+      roleStrategyPlan(person, strategy ?? DEFAULT_PRICING_STRATEGY);
+    return group === undefined
+      ? undefined
+      : (id: string) => plansOf(id).includes(group);
+  };
+
   const ids = cast[who];
   const modelId =
     chosenModel && ids?.includes(chosenModel)
       ? chosenModel
-      : joinModel(who, ids, saved, picks);
+      : joinModel(who, ids, saved, picks, inRoleGroup(who));
   const model = usable.find((item) => item.id === modelId);
   // 这个应用里已经存过的型号和分组。分组决定价格，存过的原样沿用，不替用户换。
   const remembered = useMemo(
@@ -194,11 +227,6 @@ export function useJoinPricing({
 
   // 除了她，这个应用里还能一起带上的型号：原来名单里的排前面、默认带着。
   const room = modelRoom(app);
-  const plansOf = (id: string) =>
-    plansForApp(
-      app,
-      usable.find((item) => item.id === id),
-    ).map((group) => group.id);
   const priced = (id: string) =>
     (usable.find((item) => item.id === id)?.billing?.groups ?? []).length > 0;
   // Pi 只有一把密钥：能带上谁取决于这次用哪个方案，站点换了方案要重新算。
@@ -256,20 +284,6 @@ export function useJoinPricing({
     () => usable.some((item) => plansForApp(app, item).length > 1),
     [app, usable],
   );
-  const roleStrategyPlan = (
-    person: RosterId,
-    mode: PricingStrategy,
-  ): string | undefined => {
-    const rated: { id: string; ratio: number }[] = [];
-    for (const id of cast[person] ?? []) {
-      const item = usable.find((entry) => entry.id === id);
-      for (const group of plansForApp(app, item)) {
-        const ratio = effectiveRatioOf(group.ratio, id, !!group.plan);
-        if (ratio !== null) rated.push({ id: group.id, ratio });
-      }
-    }
-    return pickTierByStrategy(rated, mode);
-  };
   const rolePlansOf = (person: RosterId): string[] => {
     const seen = new Set<string>();
     const result: string[] = [];
@@ -314,7 +328,9 @@ export function useJoinPricing({
   // 每位其他可用同学各挑 1 个推荐型号：小白点一下就能配齐各家常用主力。
   const recommendedCompanions = people
     .filter((person) => person !== who)
-    .map((person) => joinModel(person, cast[person], undefined, picks))
+    .map((person) =>
+      joinModel(person, cast[person], undefined, picks, inRoleGroup(person)),
+    )
     .filter(
       (id, index, all) =>
         !!id && all.indexOf(id) === index && companions.includes(id),
@@ -469,7 +485,13 @@ export function useJoinPricing({
       const nextPrimaryWho = id === who && next.length > 0 ? next[0] : who;
       const nextPrimaryModel =
         id === who && next.length > 0
-          ? joinModel(nextPrimaryWho, cast[nextPrimaryWho], undefined, picks)
+          ? joinModel(
+              nextPrimaryWho,
+              cast[nextPrimaryWho],
+              undefined,
+              picks,
+              inRoleGroup(nextPrimaryWho),
+            )
           : modelId;
       setPickedVendors(next);
       setExtras((map) => {
@@ -494,7 +516,7 @@ export function useJoinPricing({
     const next = [...selectedVendors, id];
     const switchingPrimary = selectedVendors.length === 0;
     const nextPrimaryModel = switchingPrimary
-      ? joinModel(id, cast[id], undefined, picks)
+      ? joinModel(id, cast[id], undefined, picks, inRoleGroup(id))
       : modelId;
     const nextPrimaryPlan =
       switchingPrimary && nextPrimaryModel !== modelId
@@ -570,7 +592,9 @@ export function useJoinPricing({
       }
       return next;
     });
-    if (person === who && offered.includes(group)) {
+    // 新分组里没有现在的默认型号（比如 Opus 5.6）时默认型号会换成分组里有的那个：
+    // 先记下分组，换过去的型号用得上就照它，用不上（亲手挑的型号）照旧被忽略。
+    if (person === who) {
       setChosenPlan(group);
     }
   };
@@ -584,14 +608,19 @@ export function useJoinPricing({
   const applyStrategy = (mode: PricingStrategy) => {
     setStrategy(mode);
     setStrategyPicked(true);
-    const primaryPlan = planByStrategy(modelId, mode);
-    setChosenPlan(primaryPlan ?? "");
     const nextRolePlans: Partial<Record<RosterId, string>> = {};
     for (const person of people) {
       const chosen = roleStrategyPlan(person, mode);
       if (chosen) nextRolePlans[person] = chosen;
     }
     setRolePlans(nextRolePlans);
+    // 换了策略，这一家的分组变了，默认型号可能跟着换（分组里没有优先的型号了）。
+    const nextModel =
+      chosenModel && ids?.includes(chosenModel)
+        ? chosenModel
+        : joinModel(who, ids, saved, picks, inRoleGroup(who, nextRolePlans));
+    const primaryPlan = planByStrategy(nextModel, mode);
+    setChosenPlan(primaryPlan ?? "");
     setExtras((map) => {
       const next = { ...map };
       for (const id of companions) {

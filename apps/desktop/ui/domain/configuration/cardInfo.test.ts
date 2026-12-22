@@ -339,6 +339,24 @@ describe("card picks", () => {
     );
   });
 
+  it("prefers Opus 5.6 when nothing is chosen, but only inside the group in use", () => {
+    const none = { model: {}, plan: {} };
+    const ids = ["claude-fable-5-2", "claude-opus-5-6"];
+    expect(pickedModel("cla", ids, none)).toBe("claude-opus-5-6");
+    expect(pickedModel("cla", ids, none, () => true)).toBe("claude-opus-5-6");
+    // 这一家用的分组里没有它：不为它换分组，照旧挑别的。
+    expect(
+      pickedModel("cla", ids, none, (id) => id !== "claude-opus-5-6"),
+    ).toBe("claude-fable-5-2");
+    // 挑过的照旧。
+    expect(
+      pickedModel("cla", ids, { model: { cla: "claude-fable-5-2" }, plan: {} }),
+    ).toBe("claude-fable-5-2");
+    expect(pickedModel("cla", ["claude-fable-5-2"], none)).toBe(
+      "claude-fable-5-2",
+    );
+  });
+
   it("picks the cheapest tier for cheap, the middle tier for value and the priciest tier for quality", () => {
     const groups = [
       { id: "default", ratio: 0.6 },

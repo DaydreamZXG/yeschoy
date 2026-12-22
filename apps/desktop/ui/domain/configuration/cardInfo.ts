@@ -456,17 +456,32 @@ export function chosenModel(
   return picked && ids?.includes(picked) ? picked : undefined;
 }
 
-/** 她现在用哪个型号：挑过的；没挑过就用资料齐的那个，再不行是站点列的第一个。 */
+/**
+ * 站上有就先选的型号（新出的旗舰），排在前面的先选。只是没挑过时的默认：挑过的、接过的照旧。
+ */
+const PREFERRED_MODELS: readonly string[] = [
+  "claude-opus-5-6",
+  "claude-opus-5.6",
+];
+
+/**
+ * 她现在用哪个型号：挑过的；没挑过先看有没有优先的型号，再用资料齐的那个，再不行是站点列的第一个。
+ * `inGroup` 是这一家现在用的分组里有没有这个型号：给了就只在分组里有的型号里挑（一个都没有才放开），
+ * 优先的型号不在分组里也不硬塞进来、不为它换分组。
+ */
 export function pickedModel(
   who: RosterId,
   ids: string[] | undefined,
   picks: CardPicks,
+  inGroup?: (id: string) => boolean,
 ): string {
   if (!ids?.length) return "";
+  const pool = inGroup && ids.some(inGroup) ? ids.filter(inGroup) : ids;
   return (
     chosenModel(who, ids, picks) ??
-    ids.find((id) => hasReviewedCapabilities(id)) ??
-    ids[0]
+    PREFERRED_MODELS.find((id) => pool.includes(id)) ??
+    pool.find((id) => hasReviewedCapabilities(id)) ??
+    pool[0]
   );
 }
 
@@ -479,13 +494,14 @@ export function joinModel(
   ids: string[] | undefined,
   saved: Pick<ToolConnection, "state" | "modelId"> | undefined,
   picks: CardPicks,
+  inGroup?: (id: string) => boolean,
 ): string {
   if (!ids?.length) return "";
   const chosen = chosenModel(who, ids, picks);
   if (chosen) return chosen;
   if (saved && saved.state !== "not_connected" && ids.includes(saved.modelId))
     return saved.modelId;
-  return pickedModel(who, ids, picks);
+  return pickedModel(who, ids, picks, inGroup);
 }
 
 function registryEntry(app: string) {

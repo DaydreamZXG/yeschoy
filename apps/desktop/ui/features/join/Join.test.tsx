@@ -1191,6 +1191,116 @@ describe("接入：选应用、选人、点一下", () => {
     });
   });
 
+  describe("Opus 5.6 优先，但不为它换分组", () => {
+    const claudes = () => [
+      rated("claude-fable-5-2", [
+        ["default", 0.85],
+        ["cc-kiro特惠", 0.16],
+        ["ccmax", 1.35],
+      ]),
+      rated("claude-opus-5-6", [["ccmax", 1.35]]),
+    ];
+
+    it("没挑过：质量优先选到的分组里有它，默认就用它", async () => {
+      setup({ initialApp: "codex_desktop", current: "cla", models: claudes() });
+      await ready();
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "Claude Opus 5.6",
+      );
+      answer("ready", "configuration_ready");
+      fireEvent.click(go());
+      await waitFor(() => expect(activate).toHaveBeenCalled());
+      expect(activate.mock.calls[0][0]).toMatchObject({
+        modelId: "claude-opus-5-6",
+        billingGroup: "ccmax",
+      });
+    });
+
+    it("低价优先选到的分组里没有它：换回分组里有的型号，分组不动", async () => {
+      setup({ initialApp: "codex_desktop", current: "cla", models: claudes() });
+      await ready();
+      fireEvent.click(screen.getByTestId("kaifan-join-strategy-cheap"));
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "Claude Fable 5.2",
+      );
+      answer("ready", "configuration_ready");
+      fireEvent.click(go());
+      await waitFor(() => expect(activate).toHaveBeenCalled());
+      expect(activate.mock.calls[0][0]).toMatchObject({
+        modelId: "claude-fable-5-2",
+        billingGroup: "cc-kiro特惠",
+      });
+    });
+
+    it("名片上挑过别的、已经接过别的：照旧，不抢", async () => {
+      setup({
+        initialApp: "codex_desktop",
+        current: "cla",
+        models: claudes(),
+        picks: { model: { cla: "claude-fable-5-2" }, plan: {} },
+      });
+      await ready();
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "Claude Fable 5.2",
+      );
+      cleanup();
+      setup({
+        initialApp: "codex_desktop",
+        current: "cla",
+        models: claudes(),
+        connections: [
+          { ...savedOn("ccmax")[0], modelId: "claude-fable-5-2", models: [] },
+        ],
+      });
+      await ready();
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "Claude Fable 5.2",
+      );
+    });
+
+    it("在橘子那一行亲手点了没有它的分组：默认型号换成分组里有的，分组照点的", async () => {
+      setup({ initialApp: "codex_desktop", current: "cla", models: claudes() });
+      await ready();
+      fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
+      fireEvent.click(
+        screen.getByTestId("kaifan-join-role-plan-cla-cc-kiro特惠"),
+      );
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "Claude Fable 5.2",
+      );
+      answer("ready", "configuration_ready");
+      fireEvent.click(go());
+      await waitFor(() => expect(activate).toHaveBeenCalled());
+      expect(activate.mock.calls[0][0]).toMatchObject({
+        modelId: "claude-fable-5-2",
+        billingGroup: "cc-kiro特惠",
+      });
+    });
+
+    it("「一键带齐各家热门」带上的橘子也照这个规则", async () => {
+      setup({
+        initialApp: "codex_desktop",
+        current: "gpt",
+        models: [
+          rated("gpt-6.3-astra", [
+            ["default", 0.85],
+            ["gpt企业级号池", 0.3],
+          ]),
+          ...claudes(),
+        ],
+      });
+      await ready();
+      fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
+      answer("ready", "configuration_ready");
+      fireEvent.click(go());
+      await waitFor(() => expect(activate).toHaveBeenCalled());
+      expect(activate.mock.calls[0][0].models).toEqual([
+        { modelId: "gpt-6.3-astra", billingGroup: "gpt企业级号池" },
+        { modelId: "claude-opus-5-6", billingGroup: "ccmax" },
+      ]);
+    });
+  });
+
   it("只有一个方案：不用挑，但也写出省多少", async () => {
     setup({
       initialApp: "codex_desktop",
