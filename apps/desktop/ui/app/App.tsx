@@ -533,6 +533,19 @@ export function App() {
   const rewards = useRewards(lineId, rewardsEnabled, () => {
     void Promise.resolve(refresh({ noRetry: true })).catch(() => undefined);
   });
+  // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
+  const openLedger = () => {
+    show({ type: "panel", panel: "ledger" });
+    if (!signedIn) return;
+    if (rewardsEnabled) rewards.reload();
+    const run = ++ledgerRead.current;
+    setLedgerReading(true);
+    void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
+      .catch(() => undefined)
+      .finally(() => {
+        if (ledgerRead.current === run) setLedgerReading(false);
+      });
+  };
   const reach =
     state.cond === "out"
       ? "out"
@@ -654,17 +667,7 @@ export function App() {
             onHome={home}
             onLedger={() => {
               sound.whoosh();
-              show({ type: "panel", panel: "ledger" });
-              // 打开账本就去读一次最新的，不拿旧数给人看；刚读过一分钟内的就不再问站点。
-              if (!signedIn) return;
-              if (rewardsEnabled) rewards.reload();
-              const run = ++ledgerRead.current;
-              setLedgerReading(true);
-              void Promise.resolve(refresh({ maxAgeMs: LEDGER_FRESH_MS }))
-                .catch(() => undefined)
-                .finally(() => {
-                  if (ledgerRead.current === run) setLedgerReading(false);
-                });
+              openLedger();
             }}
             onNews={() => {
               sound.whoosh();
@@ -810,8 +813,7 @@ export function App() {
             claimableRewards={rewardsEnabled ? rewards.claimableCount : 0}
             onOpenRewards={() => {
               show({ type: "revealLeft" });
-              show({ type: "panel", panel: "ledger" });
-              if (rewardsEnabled) rewards.reload();
+              openLedger();
             }}
             onOpen={() => void openJoined()}
             onHome={() => show({ type: "revealLeft" })}
