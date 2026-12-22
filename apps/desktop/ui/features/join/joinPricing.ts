@@ -148,8 +148,9 @@ export function useJoinPricing({
   const unpriced = narrowed && offered.length === 0;
   const fits = (id: string | undefined) =>
     id !== undefined && (!narrowed || offered.includes(id)) ? id : undefined;
-  // 存过的标准分组（default）不算用户挑的：选路策略本来就不挑它，老连接存着它多半是
-  // 当初没得选，照默认策略重挑。这次在面板里亲手点的标准分组照旧算数（chosenPlan / extras）。
+  // 存过的、名片上记着的标准分组（default）都不算用户专门挑的：选路策略本来就不挑它，
+  // 老连接存着它多半是当初没得选，名片没挑过时也是默认亮着它、点一下就记下了。照默认策略
+  // 重挑。这次在面板里亲手点的标准分组照旧算数（chosenPlan / extras）。
   const keptPlan = (group: string | undefined) =>
     group === DEFAULT_BILLING_GROUP ? undefined : group;
   const savedGroup = keptPlan(
@@ -158,7 +159,7 @@ export function useJoinPricing({
   // 点头只算在当时那个应用上：别的应用存的是它自己的方案，不能跟着被换。
   const approval = `${app}\n${modelId}`;
   // 名片上挑的方案是用户自己定的，排在存过的前面；站点不再提供的不算。
-  const wanted = pickedPlan(model, picks);
+  const wanted = keptPlan(pickedPlan(model, picks));
   /** 这个型号按策略走哪个方案：每个型号各按它自己能用的分组挑。 */
   const planByStrategy = (id: string, mode: PricingStrategy | null) => {
     const item = usable.find((entry) => entry.id === id);
@@ -244,7 +245,7 @@ export function useJoinPricing({
           remembered.find((entry) => entry.modelId === id)?.billingGroup,
         ),
       ) ??
-      ok(pickedPlan(item, picks)) ??
+      ok(keptPlan(pickedPlan(item, picks))) ??
       ok(planByStrategy(id, DEFAULT_PRICING_STRATEGY)) ??
       ok(chooseBillingGroup(item, "")) ??
       offer[0] ??

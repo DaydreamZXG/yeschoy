@@ -1141,6 +1141,56 @@ describe("接入：选应用、选人、点一下", () => {
     });
   });
 
+  it("名片上存过的标准分组也不粘住：打开、点「一键带齐各家热门」都按质量优先挑", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6.2-astra", [
+          ["default", 0.85],
+          ["gpt特价-不降智", 0.15],
+          ["gpt企业级号池", 0.3],
+        ]),
+        rated("gpt-6.3-astra", [
+          ["default", 0.85],
+          ["gpt企业级号池", 0.3],
+        ]),
+        rated("claude-sonnet-4-5-20250929", [
+          ["default", 0.85],
+          ["ccmax", 1.35],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("default")[0],
+          modelId: "gpt-6.2-astra",
+        },
+      ],
+      picks: {
+        model: { gpt: "gpt-6.2-astra" },
+        plan: { "gpt-6.2-astra": "default" },
+      },
+    });
+    await ready();
+    expect(screen.getByTestId("kaifan-join-plan")).toHaveTextContent(
+      "gpt企业级号池",
+    );
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
+    expect(screen.getByTestId("kaifan-join-plan")).toHaveTextContent(
+      "gpt企业级号池",
+    );
+    expect(
+      screen.getByTestId("kaifan-join-role-plan-gpt-gpt企业级号池"),
+    ).toHaveAttribute("aria-checked", "true");
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "gpt-6.2-astra",
+      billingGroup: "gpt企业级号池",
+    });
+  });
+
   it("只有一个方案：不用挑，但也写出省多少", async () => {
     setup({
       initialApp: "codex_desktop",
