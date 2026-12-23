@@ -387,10 +387,26 @@ pub(crate) fn common_binary_directories() -> Vec<PathBuf> {
             directories.push(local_app_data.join("pnpm"));
             directories.push(local_app_data.join("Volta").join("bin"));
             directories.push(local_app_data.join("Yarn").join("bin"));
+            // The Store Codex app copies its bundled CLI here: the copy inside
+            // WindowsApps refuses to run outside the package.
+            directories.push(local_app_data.join("OpenAI").join("Codex").join("bin"));
+            // winget's portable installs, when its PATH entry has not reached
+            // this process yet.
+            directories.push(
+                local_app_data
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links"),
+            );
+        }
+        if let Some(program_data) = env::var_os("ProgramData") {
+            directories.push(PathBuf::from(program_data).join("chocolatey").join("bin"));
         }
         if let Some(profile) = crate::platform::user_home() {
             directories.push(profile.join(".bun").join("bin"));
             directories.push(profile.join("scoop").join("shims"));
+            // Claude Code's official install.ps1 puts claude.exe here.
+            directories.push(profile.join(".local").join("bin"));
         }
         // A global npm prefix moved to another drive, and the CLI that
         // DeepSeek Harness Desktop ships inside its own installation folder.

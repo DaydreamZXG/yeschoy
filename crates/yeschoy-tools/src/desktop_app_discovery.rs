@@ -252,6 +252,9 @@ fn manual_candidate_at(
     if !crate::desktop_app_discovery_core::windows_desktop_filename_matches(spec, &canonical) {
         return Err(Rejection::WrongFile);
     }
+    if is_windows_packaged_path(&canonical) {
+        return windows_packaged_manual_candidate(spec, &canonical).ok_or(Rejection::NotGenuine);
+    }
     if !windows_standalone_identity_matches(spec, &canonical) {
         return Err(Rejection::NotGenuine);
     }
@@ -263,6 +266,35 @@ fn manual_candidate_at(
         version,
         launch_target: DesktopLaunchTarget::WindowsExecutable(canonical),
     })
+}
+
+/// A picked executable inside a Store/MSIX package is genuine when Windows'
+/// installed-package APIs map one of the user's packages to exactly it.
+#[cfg(target_os = "windows")]
+fn windows_packaged_manual_candidate(spec: &DesktopSpec, path: &Path) -> Option<Candidate> {
+    let mut counts = PackageScanCounts::default();
+    windows_package_full_name_in_path(path)
+        .into_iter()
+        .flat_map(|full_name| windows_package_candidates_for(spec, &full_name, &mut counts))
+        .chain(discover_windows_package_candidates(spec))
+        .find(|candidate| candidate.path == path)
+        .map(|candidate| Candidate {
+            location_hint: LocationHint::Manual,
+            ..candidate
+        })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_package_full_name_in_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    let mut parts = text.split(['/', '\\']);
+    parts
+        .by_ref()
+        .find(|part| part.eq_ignore_ascii_case("WindowsApps"))?;
+    parts
+        .next()
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
 }
 
 /// Linux 上只探测在适配器里声明了 `linux` 规格的桌面应用；没有 Linux 版的返回 None。
@@ -407,10 +439,26 @@ fn discover_windows_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
         return vec![candidate];
     }
     let mut accepted = HashMap::new();
-    for candidate in discover_windows_package_candidates(spec)
+    let packages = discover_windows_package_candidates(spec);
+    let registered = discover_windows_uninstall_candidates(spec);
+    let app_paths = discover_windows_app_paths_candidates(spec);
+    let shortcuts = discover_windows_shortcut_candidates(spec);
+    let running = discover_windows_running_candidates(spec);
+    log::info!(
+        "desktop_app_discovery app={} stage=sources packages={} registered={} app_paths={} shortcuts={} running={}",
+        spec.slug(),
+        packages.len(),
+        registered.len(),
+        app_paths.len(),
+        shortcuts.len(),
+        running.len()
+    );
+    for candidate in packages
         .into_iter()
-        .chain(discover_windows_uninstall_candidates(spec))
-        .chain(discover_windows_app_paths_candidates(spec))
+        .chain(registered)
+        .chain(app_paths)
+        .chain(shortcuts)
+        .chain(running)
     {
         accepted.entry(candidate.path.clone()).or_insert(candidate);
     }
@@ -692,16 +740,26 @@ fn is_windows_packaged_path(path: &Path) -> bool {
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_gui_executable(path: &Path) -> bool {
+    windows_gui_executable_if_readable(path) == Some(true)
+}
+
+/// `None` when the file exists but its contents cannot be read. Store/MSIX
+/// packages can mark their executables "Application Protected" (EFS), which
+/// denies other processes read access to files the package APIs vouch for.
+#[cfg(any(target_os = "windows", test))]
+fn windows_gui_executable_if_readable(path: &Path) -> Option<bool> {
     use std::io::Read;
     let Ok(file) = std::fs::File::open(path) else {
-        return false;
+        return if path.is_file() { None } else { Some(false) };
     };
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-        return false;
+        return Some(false);
     }
     let mut header = Vec::new();
-    file.take(64 * 1024).read_to_end(&mut header).is_ok()
-        && crate::desktop_app_discovery_core::is_windows_gui_pe(&header)
+    file.take(64 * 1024).read_to_end(&mut header).ok()?;
+    Some(crate::desktop_app_discovery_core::is_windows_gui_pe(
+        &header,
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -930,59 +988,501 @@ fn preferred_windows_package_version(
     }
 }
 
+/// Installed packages are enumerated from two independent sources, because a
+/// package that only one of them reports is still installed: the per-user
+/// package repository in the registry, and the families that own a folder
+/// under `%LOCALAPPDATA%\Packages`, resolved through `GetPackagesByPackageFamily`.
 #[cfg(target_os = "windows")]
-fn discover_windows_package_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
+fn installed_windows_package_full_names(spec: &DesktopSpec) -> std::collections::BTreeSet<String> {
     const REPOSITORY: &str = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
-    let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
-    let Ok(packages) = HKCU.open_subkey_with_flags(REPOSITORY, KEY_READ) else {
-        return Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(packages) = HKCU.open_subkey_with_flags(REPOSITORY, KEY_READ) {
+        for package_full_name in packages.enum_keys().filter_map(Result::ok).take(4096) {
+            let matches = parse_windows_package_identity(&package_full_name)
+                .is_some_and(|(identity, _)| windows_package_identity_matches(spec, &identity));
+            if matches {
+                names.insert(package_full_name);
+            }
+        }
+    }
+    if let Some(root) = env::var_os("LOCALAPPDATA") {
+        if let Ok(entries) = std::fs::read_dir(PathBuf::from(root).join("Packages")) {
+            for entry in entries.filter_map(Result::ok).take(4096) {
+                let Some(family) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if windows_package_family_matches(spec, &family) {
+                    names.extend(windows_packages_in_family(&family));
+                }
+            }
+        }
+    }
+    names.extend(
+        package_manager_packages()
+            .into_iter()
+            .filter(|(name, _)| windows_package_identity_matches(spec, name))
+            .map(|(_, full_name)| full_name),
+    );
+    names
+}
+
+/// `(name, full name)` of every package installed for the current user, as
+/// Windows' package manager reports them: the source `Get-AppxPackage` reads.
+/// Kept for a few seconds because one scan asks once per desktop app.
+#[cfg(target_os = "windows")]
+fn package_manager_packages() -> Vec<(String, String)> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use windows::{core::HSTRING, Management::Deployment::PackageManager};
+    type Packages = Vec<(String, String)>;
+    static CACHE: Mutex<Option<(Instant, Packages)>> = Mutex::new(None);
+    const FRESH: Duration = Duration::from_secs(5);
+
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((taken, packages)) = cache.as_ref() {
+            if taken.elapsed() < FRESH {
+                return packages.clone();
+            }
+        }
+    }
+    let read = || -> windows::core::Result<Packages> {
+        let manager = PackageManager::new()?;
+        // An empty SID means the current user, which needs no elevation.
+        let packages = manager.FindPackagesByUserSecurityId(&HSTRING::new())?;
+        let mut found = Vec::new();
+        for package in packages.into_iter().take(8192) {
+            let Ok(id) = package.Id() else {
+                continue;
+            };
+            if let (Ok(name), Ok(full_name)) = (id.Name(), id.FullName()) {
+                found.push((name.to_string_lossy(), full_name.to_string_lossy()));
+            }
+        }
+        Ok(found)
     };
-    for package_full_name in packages.enum_keys().filter_map(Result::ok) {
-        let Some((identity, package_version)) = parse_windows_package_identity(&package_full_name)
-        else {
-            continue;
-        };
-        if !windows_package_identity_matches(spec, &identity) {
+    let packages = read().unwrap_or_else(|error| {
+        log::info!(
+            "desktop_app_discovery stage=package_manager_failed os_code={}",
+            error.code().0
+        );
+        Vec::new()
+    });
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((Instant::now(), packages.clone()));
+    }
+    packages
+}
+
+/// Whichever copy of the app is running right now, wherever it was
+/// installed. Packaged processes are resolved through their package so they
+/// launch the same way as a scanned package.
+#[cfg(target_os = "windows")]
+fn discover_windows_running_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE},
+        Storage::Packaging::Appx::GetPackageFullName,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            Threading::{
+                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+        },
+    };
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    fn wide_until_nul(buffer: &[u16]) -> Option<String> {
+        let end = buffer.iter().position(|unit| *unit == 0)?;
+        String::from_utf16(&buffer[..end]).ok()
+    }
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+        return Vec::new();
+    }
+    let snapshot = Handle(snapshot);
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut pids = Vec::new();
+    if unsafe { Process32FirstW(snapshot.0, &mut entry) } != 0 {
+        loop {
+            let named = wide_until_nul(&entry.szExeFile).is_some_and(|name| {
+                spec.windows
+                    .executables
+                    .iter()
+                    .any(|expected| name.eq_ignore_ascii_case(expected))
+            });
+            if named && entry.th32ProcessID != 0 && pids.len() < 64 {
+                pids.push(entry.th32ProcessID);
+            }
+            if unsafe { Process32NextW(snapshot.0, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+
+    let mut packages = std::collections::BTreeSet::new();
+    let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
+    for pid in pids {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
             continue;
         }
-        // Registry names are enumeration hints only. Path, family and AUMIDs
-        // must come from Windows' current-user installed-package APIs.
-        let Some((root, family, application_ids)) = installed_windows_package(&package_full_name)
+        let process = Handle(process);
+        let mut length = 1024u32;
+        let mut full_name = vec![0u16; length as usize];
+        if unsafe { GetPackageFullName(process.0, &mut length, full_name.as_mut_ptr()) }
+            == ERROR_SUCCESS
+        {
+            if let Some(full_name) = wide_until_nul(&full_name) {
+                packages.insert(full_name);
+            }
+            continue;
+        }
+        let mut length = 32_768u32;
+        let mut image = vec![0u16; length as usize];
+        let queried = unsafe {
+            QueryFullProcessImageNameW(
+                process.0,
+                PROCESS_NAME_WIN32,
+                image.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if queried == 0 {
+            continue;
+        }
+        let Some(image) = image
+            .get(..length as usize)
+            .and_then(|units| String::from_utf16(units).ok())
         else {
             continue;
         };
-        let Some(manifest) = read_bounded_file(&root.join("AppxManifest.xml"), 1024 * 1024) else {
+        if let Some(candidate) = windows_standalone_candidate(spec, Path::new(&image)) {
+            accepted.entry(candidate.path.clone()).or_insert(candidate);
+        }
+    }
+    let mut counts = PackageScanCounts::default();
+    for full_name in packages {
+        for candidate in windows_package_candidates_for(spec, &full_name, &mut counts) {
+            accepted.entry(candidate.path.clone()).or_insert(candidate);
+        }
+    }
+    accepted.into_values().collect()
+}
+
+/// A standalone (non-packaged) executable that passes the same identity
+/// checks as the fixed install locations.
+#[cfg(target_os = "windows")]
+fn windows_standalone_candidate(spec: &DesktopSpec, path: &Path) -> Option<Candidate> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if !crate::desktop_app_discovery_core::windows_desktop_filename_matches(spec, &canonical)
+        || !windows_standalone_identity_matches(spec, &canonical)
+    {
+        return None;
+    }
+    let local_app_data =
+        env::var_os("LOCALAPPDATA").and_then(|root| std::fs::canonicalize(root).ok());
+    let location_hint = if local_app_data.is_some_and(|root| canonical.starts_with(root)) {
+        LocationHint::LocalAppData
+    } else {
+        LocationHint::ProgramFiles
+    };
+    Some(Candidate {
+        version: windows_file_version(&canonical).unwrap_or_default(),
+        path: canonical.clone(),
+        location_hint,
+        bundle_identifier: String::new(),
+        launch_target: DesktopLaunchTarget::WindowsExecutable(canonical),
+    })
+}
+
+/// Start menu and desktop shortcuts point at installs in folders nobody
+/// predicted, such as a vendor installer pointed at another drive.
+#[cfg(target_os = "windows")]
+fn discover_windows_shortcut_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
+    let mut roots = Vec::new();
+    if let Some(root) = env::var_os("APPDATA") {
+        roots.push(PathBuf::from(root).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    }
+    if let Some(root) = env::var_os("ProgramData") {
+        roots.push(PathBuf::from(root).join("Microsoft\\Windows\\Start Menu\\Programs"));
+    }
+    if let Some(home) = crate::platform::user_home() {
+        roots.push(home.join("Desktop"));
+    }
+    if let Some(root) = env::var_os("PUBLIC") {
+        roots.push(PathBuf::from(root).join("Desktop"));
+    }
+    let mut shortcuts = Vec::new();
+    for root in roots {
+        collect_shortcuts_named_for(spec, &root, 3, &mut shortcuts);
+    }
+    if shortcuts.is_empty() {
+        return Vec::new();
+    }
+    let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
+    let targets = resolve_windows_shortcuts(&shortcuts);
+    for target in targets {
+        if let Some(candidate) = windows_standalone_candidate(spec, &target) {
+            accepted.entry(candidate.path.clone()).or_insert(candidate);
+        }
+    }
+    accepted.into_values().collect()
+}
+
+#[cfg(target_os = "windows")]
+fn collect_shortcuts_named_for(
+    spec: &DesktopSpec,
+    directory: &Path,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok).take(1024) {
+        if found.len() >= 16 {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else {
             continue;
         };
-        let mapped = windows_package_launch_candidates(
-            spec,
-            &package_full_name,
-            &root,
-            &family,
-            &application_ids,
-            &manifest,
-        );
-        for (path, identity) in &mapped {
+        let path = entry.path();
+        if kind.is_dir() && depth > 0 {
+            collect_shortcuts_named_for(spec, &path, depth - 1, found);
+        } else if kind.is_file() && windows_shortcut_named_for(spec, &path) {
+            found.push(path);
+        }
+    }
+}
+
+/// Only shortcuts whose name mentions the app are resolved; resolving every
+/// shortcut on the machine would cost a COM call each.
+#[cfg(any(target_os = "windows", test))]
+fn windows_shortcut_named_for(spec: &DesktopSpec, path: &Path) -> bool {
+    let is_link = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"));
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let stem = compact_windows_name(stem);
+    is_link
+        && spec.windows.executables.iter().any(|executable| {
+            let name = executable
+                .rsplit_once('.')
+                .map_or(*executable, |(name, _)| name);
+            stem.contains(&compact_windows_name(name))
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_shortcuts(shortcuts: &[PathBuf]) -> Vec<PathBuf> {
+    use windows::{
+        core::{Interface, HSTRING},
+        Win32::{
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, STGM_READ,
+            },
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+    };
+    struct Apartment(bool);
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    // A thread already in another apartment still has COM; only balance our own call.
+    let _apartment = Apartment(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
+    let mut targets = Vec::new();
+    for shortcut in shortcuts {
+        let resolve = || -> windows::core::Result<Option<PathBuf>> {
+            let link: IShellLinkW =
+                unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
+            let file: IPersistFile = link.cast()?;
+            unsafe { file.Load(&HSTRING::from(shortcut.as_os_str()), STGM_READ)? };
+            let mut buffer = vec![0u16; 32_768];
+            unsafe { link.GetPath(&mut buffer, std::ptr::null_mut(), 0)? };
+            let Some(end) = buffer.iter().position(|unit| *unit == 0) else {
+                return Ok(None);
+            };
+            Ok(String::from_utf16(&buffer[..end])
+                .ok()
+                .filter(|target| !target.is_empty())
+                .map(PathBuf::from))
+        };
+        if let Ok(Some(target)) = resolve() {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_package_family_matches(spec: &DesktopSpec, family: &str) -> bool {
+    family.rsplit_once('_').is_some_and(|(name, publisher)| {
+        publisher.len() == 13
+            && publisher.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            && windows_package_identity_matches(spec, name)
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn windows_packages_in_family(family: &str) -> Vec<String> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS},
+        Storage::Packaging::Appx::GetPackagesByPackageFamily,
+    };
+    let family = family
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let mut count = 0u32;
+    let mut length = 0u32;
+    let status = unsafe {
+        GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            std::ptr::null_mut(),
+            &mut length,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != ERROR_INSUFFICIENT_BUFFER
+        || count == 0
+        || count > 16
+        || !(2..=32768).contains(&length)
+    {
+        return Vec::new();
+    }
+    let mut pointers = vec![std::ptr::null_mut::<u16>(); count as usize];
+    let mut buffer = vec![0u16; length as usize];
+    let status = unsafe {
+        GetPackagesByPackageFamily(
+            family.as_ptr(),
+            &mut count,
+            pointers.as_mut_ptr(),
+            &mut length,
+            buffer.as_mut_ptr(),
+        )
+    };
+    if status != ERROR_SUCCESS || count as usize > pointers.len() || length as usize > buffer.len()
+    {
+        return Vec::new();
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), length as usize * 2) };
+    pointers[..count as usize]
+        .iter()
+        .filter_map(|pointer| native_buffer_wide_string(bytes, *pointer as usize))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct PackageScanCounts {
+    matched: usize,
+    installed: usize,
+    manifest_unreadable: usize,
+    mapped: usize,
+}
+
+#[cfg(target_os = "windows")]
+fn discover_windows_package_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
+    let mut accepted: HashMap<PathBuf, Candidate> = HashMap::new();
+    let mut counts = PackageScanCounts::default();
+    for package_full_name in installed_windows_package_full_names(spec) {
+        counts.matched += 1;
+        for candidate in windows_package_candidates_for(spec, &package_full_name, &mut counts) {
+            accepted.entry(candidate.path.clone()).or_insert(candidate);
+        }
+    }
+    log::info!(
+        "desktop_app_discovery app={} stage=packages matched={} installed={} manifest_unreadable={} mapped={}",
+        spec.slug(),
+        counts.matched,
+        counts.installed,
+        counts.manifest_unreadable,
+        counts.mapped
+    );
+    let mut candidates: Vec<_> = accepted.into_values().collect();
+    candidates.sort_by(|left, right| left.path.cmp(&right.path));
+    candidates.truncate(8);
+    candidates
+}
+
+#[cfg(target_os = "windows")]
+fn windows_package_candidates_for(
+    spec: &DesktopSpec,
+    package_full_name: &str,
+    counts: &mut PackageScanCounts,
+) -> Vec<Candidate> {
+    let Some((identity, package_version)) = parse_windows_package_identity(package_full_name)
+    else {
+        return Vec::new();
+    };
+    if !windows_package_identity_matches(spec, &identity) {
+        return Vec::new();
+    }
+    // Enumerated names are hints only. Path, family and AUMIDs must come
+    // from Windows' current-user installed-package APIs.
+    let Some((root, family, application_ids)) = installed_windows_package(package_full_name) else {
+        return Vec::new();
+    };
+    counts.installed += 1;
+    let manifest = read_bounded_file(&root.join("AppxManifest.xml"), 1024 * 1024);
+    if manifest.is_none() {
+        counts.manifest_unreadable += 1;
+    }
+    let mapped = windows_package_launch_candidates(
+        spec,
+        package_full_name,
+        &root,
+        &family,
+        &application_ids,
+        manifest.as_deref(),
+    );
+    counts.mapped += mapped.len();
+    mapped
+        .into_iter()
+        .map(|(path, identity)| {
             // Store/MSIX packages are versioned by their package identity.
             // Their launcher executable can carry the bundled Chromium or
             // WebView version instead, which is not the app version users see.
             let version = preferred_windows_package_version(
                 &package_version,
-                windows_file_version(path).filter(|value| !value.is_empty()),
+                windows_file_version(&path).filter(|value| !value.is_empty()),
             );
-            accepted.entry(path.clone()).or_insert(Candidate {
-                path: path.clone(),
+            Candidate {
+                path,
                 location_hint: LocationHint::LocalAppData,
                 bundle_identifier: String::new(),
                 version,
-                launch_target: DesktopLaunchTarget::WindowsPackage(identity.clone()),
-            });
-        }
-    }
-    let mut candidates: Vec<_> = accepted.into_values().collect();
-    candidates.sort_by(|left, right| left.path.cmp(&right.path));
-    candidates.truncate(8);
-    candidates
+                launch_target: DesktopLaunchTarget::WindowsPackage(identity),
+            }
+        })
+        .collect()
+}
+
+/// Package files can be unreadable to other processes, so the GUI check only
+/// rejects an executable it could actually read and found not to be a GUI.
+#[cfg(any(target_os = "windows", test))]
+fn windows_package_executable_usable(path: &Path) -> bool {
+    path.is_file() && windows_gui_executable_if_readable(path) != Some(false)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -992,18 +1492,25 @@ fn windows_package_launch_candidates(
     root: &Path,
     family: &str,
     application_ids: &[String],
-    manifest: &[u8],
+    manifest: Option<&[u8]>,
 ) -> Vec<(
     PathBuf,
     crate::desktop_app_discovery_core::WindowsPackageApplication,
 )> {
-    let Some(applications) =
-        crate::desktop_app_discovery_core::windows_manifest_applications(spec, manifest)
-    else {
-        return Vec::new();
-    };
     let Ok(root) = std::fs::canonicalize(root) else {
         return Vec::new();
+    };
+    let applications = manifest.and_then(|manifest| {
+        crate::desktop_app_discovery_core::windows_manifest_applications(spec, manifest)
+    });
+    let Some(applications) = applications else {
+        return windows_package_fallback_candidates(
+            spec,
+            full_name,
+            &root,
+            family,
+            application_ids,
+        );
     };
     let mut mapped = Vec::new();
     for (relative_id, executable) in applications {
@@ -1024,7 +1531,7 @@ fn windows_package_launch_candidates(
         let Ok(path) = std::fs::canonicalize(path) else {
             continue;
         };
-        if path.starts_with(&root) && windows_gui_executable(&path) {
+        if path.starts_with(&root) && windows_package_executable_usable(&path) {
             mapped.push((path, identity));
         }
     }
@@ -1036,6 +1543,54 @@ fn windows_package_launch_candidates(
         }
     }
     unique
+}
+
+/// Without a readable manifest, a package that declares exactly one
+/// application still maps unambiguously when exactly one of the spec's known
+/// in-package executables exists.
+#[cfg(any(target_os = "windows", test))]
+fn windows_package_fallback_candidates(
+    spec: &DesktopSpec,
+    full_name: &str,
+    root: &Path,
+    family: &str,
+    application_ids: &[String],
+) -> Vec<(
+    PathBuf,
+    crate::desktop_app_discovery_core::WindowsPackageApplication,
+)> {
+    let [aumid] = application_ids else {
+        return Vec::new();
+    };
+    let Ok(root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    let Some(identity) =
+        crate::desktop_app_discovery_core::WindowsPackageApplication::from_installed_package(
+            spec, full_name, family, aumid,
+        )
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for relative in spec.windows.relative_executables {
+        let path = relative
+            .split(['/', '\\'])
+            .fold(root.clone(), |path, part| path.join(part));
+        let Ok(path) = std::fs::canonicalize(path) else {
+            continue;
+        };
+        if path.starts_with(&root)
+            && windows_package_executable_usable(&path)
+            && !found.contains(&path)
+        {
+            found.push(path);
+        }
+    }
+    match found.as_slice() {
+        [only] => vec![(only.clone(), identity)],
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1711,12 +2266,14 @@ mod tests {
         let family = "OpenAI.Codex_2p2nqsd0c76g0";
         let ids = vec![format!("{family}!ActualCodex"), format!("{family}!Updater")];
         let manifest = br#"<Package><Applications><Application Id="Updater" Executable="Update.exe"/><Application Id="ActualCodex" Executable="app\Codex.exe"/></Applications></Package>"#;
-        let mapped = windows_package_launch_candidates(codex, full, &root, family, &ids, manifest);
+        let mapped =
+            windows_package_launch_candidates(codex, full, &root, family, &ids, Some(manifest));
         assert_eq!(mapped.len(), 1);
         assert_eq!(mapped[0].0, std::fs::canonicalize(&path).unwrap());
         assert_eq!(mapped[0].1.app_user_model_id(), ids[0]);
         assert!(
-            windows_package_launch_candidates(codex, full, &root, family, &[], manifest).is_empty()
+            windows_package_launch_candidates(codex, full, &root, family, &[], Some(manifest))
+                .is_empty()
         );
         assert!(windows_package_launch_candidates(
             codex,
@@ -1724,20 +2281,165 @@ mod tests {
             &root,
             "Other.Codex_2p2nqsd0c76g0",
             &ids,
-            manifest
+            Some(manifest)
         )
         .is_empty());
         let ambiguous = br#"<Package><Applications><Application Id="ActualCodex" Executable="app\Codex.exe"/><Application Id="Updater" Executable="app\Codex.exe"/></Applications></Package>"#;
-        assert!(
-            windows_package_launch_candidates(codex, full, &root, family, &ids, ambiguous)
-                .is_empty()
-        );
+        assert!(windows_package_launch_candidates(
+            codex,
+            full,
+            &root,
+            family,
+            &ids,
+            Some(ambiguous)
+        )
+        .is_empty());
         write_pe_fixture(&path, 3);
-        assert!(
+        assert!(windows_package_launch_candidates(
+            codex,
+            full,
+            &root,
+            family,
+            &ids,
+            Some(manifest)
+        )
+        .is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The Store build of Codex: package `OpenAI.Codex`, single application
+    /// `App`, launcher renamed to `app\ChatGPT.exe`, and executables that other
+    /// processes may not read ("Application Protected").
+    #[test]
+    fn store_codex_package_maps_even_when_its_files_cannot_be_read() {
+        let codex = spec("codex_desktop");
+        let root = crate::common::temporary_working_directory("desktop-store-codex").unwrap();
+        let path = root.join("app/ChatGPT.exe");
+        write_pe_fixture(&path, 2);
+        write_pe_fixture(&root.join("app/resources/codex.exe"), 3);
+        let full = "OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0";
+        let family = "OpenAI.Codex_2p2nqsd0c76g0";
+        let ids = vec![format!("{family}!App")];
+        let manifest = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Applications><Application Id=\"App\" Executable=\"app\\ChatGPT.exe\" EntryPoint=\"Windows.FullTrustApplication\"><uap:VisualElements DisplayName=\"ChatGPT\"/></Application></Applications></Package>";
+        let expected = std::fs::canonicalize(&path).unwrap();
+        let mapped = |manifest: Option<&[u8]>| {
             windows_package_launch_candidates(codex, full, &root, family, &ids, manifest)
-                .is_empty()
+                .into_iter()
+                .map(|(path, identity)| (path, identity.app_user_model_id().to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let want = vec![(expected.clone(), ids[0].clone())];
+        assert_eq!(mapped(Some(manifest.as_bytes())), want);
+        // An unreadable or unparsable manifest falls back to the known layout.
+        assert_eq!(mapped(None), want);
+        assert_eq!(mapped(Some(b"<Package>")), want);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&path).is_err() {
+                assert_eq!(windows_gui_executable_if_readable(&path), None);
+                assert!(!windows_gui_executable(&path));
+                assert_eq!(mapped(Some(manifest.as_bytes())), want);
+                assert_eq!(mapped(None), want);
+            }
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        // A readable executable that is not a GUI is still refused.
+        write_pe_fixture(&path, 3);
+        assert!(mapped(Some(manifest.as_bytes())).is_empty());
+        assert!(mapped(None).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn manifest_fallback_needs_one_application_and_one_known_executable() {
+        let claude = spec("claude_desktop");
+        let root = crate::common::temporary_working_directory("desktop-package-fallback").unwrap();
+        let full = "Claude_1.46388.4.0_x64__pzs8sxrjxfjjc";
+        let family = "Claude_pzs8sxrjxfjjc";
+        let one = vec![format!("{family}!Claude")];
+        assert!(windows_package_fallback_candidates(claude, full, &root, family, &one).is_empty());
+        write_pe_fixture(&root.join("app/Claude.exe"), 2);
+        let mapped = windows_package_fallback_candidates(claude, full, &root, family, &one);
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].1.app_user_model_id(), one[0]);
+        let two = vec![one[0].clone(), format!("{family}!Helper")];
+        assert!(windows_package_fallback_candidates(claude, full, &root, family, &two).is_empty());
+        write_pe_fixture(&root.join("Claude.exe"), 2);
+        assert!(windows_package_fallback_candidates(claude, full, &root, family, &one).is_empty());
+        let other = vec!["Other_pzs8sxrjxfjjc!Claude".to_owned()];
+        assert!(
+            windows_package_fallback_candidates(claude, full, &root, family, &other).is_empty()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_shortcuts_named_for_the_app_are_resolved() {
+        let codex = spec("codex_desktop");
+        let claude = spec("claude_desktop");
+        for name in [
+            "Codex.lnk",
+            "ChatGPT.lnk",
+            "OpenAI Codex.LNK",
+            "ChatGPT (Classic).lnk",
+        ] {
+            assert!(windows_shortcut_named_for(codex, Path::new(name)), "{name}");
+        }
+        for name in ["Claude.lnk", "Claude Desktop.lnk", "Anthropic Claude.lnk"] {
+            assert!(
+                windows_shortcut_named_for(claude, Path::new(name)),
+                "{name}"
+            );
+            assert!(
+                !windows_shortcut_named_for(codex, Path::new(name)),
+                "{name}"
+            );
+        }
+        for name in ["Codex.exe", "Codex.url", "Notepad.lnk", "Codex"] {
+            assert!(
+                !windows_shortcut_named_for(codex, Path::new(name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn package_folders_and_picked_paths_name_the_right_packages() {
+        let codex = spec("codex_desktop");
+        let claude = spec("claude_desktop");
+        assert!(windows_package_family_matches(
+            codex,
+            "OpenAI.Codex_2p2nqsd0c76g0"
+        ));
+        assert!(windows_package_family_matches(
+            claude,
+            "Claude_pzs8sxrjxfjjc"
+        ));
+        assert!(!windows_package_family_matches(
+            codex,
+            "Claude_pzs8sxrjxfjjc"
+        ));
+        assert!(!windows_package_family_matches(codex, "OpenAI.Codex"));
+        assert!(!windows_package_family_matches(codex, "OpenAI.Codex_short"));
+        assert!(!windows_package_family_matches(
+            codex,
+            "OpenAI.CodexHelper_2p2nqsd0c76g0"
+        ));
+        assert_eq!(
+            windows_package_full_name_in_path(Path::new(
+                "\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0\\app\\ChatGPT.exe"
+            ))
+            .as_deref(),
+            Some("OpenAI.Codex_26.1007.9446.0_x64__2p2nqsd0c76g0")
+        );
+        assert_eq!(
+            windows_package_full_name_in_path(Path::new("C:\\Apps\\Codex\\Codex.exe")),
+            None
+        );
     }
 
     #[cfg(target_os = "linux")]
