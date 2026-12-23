@@ -574,10 +574,13 @@ pub(super) async fn mint_tokens(
     // 各分组的密钥互不相干，一组一组排队时，绑了几个分组就要等几轮往返。
     // 结果按分组原来的顺序处理；整单失败之前已经铸出来的密钥照样记进
     // `leases`，由调用方收回。
-    let minted =
-        futures::stream::iter(groups.iter().map(|(group, model_ids)| {
-            acquire_token(api, origin, &request.tool_id, group, model_ids)
-        }))
+    // 先收成 Vec 再进流：流里留着借用参数的闭包时，命令的 future 过不了 Send 检查
+    // （「implementation of Send is not general enough」）。
+    let pending: Vec<_> = groups
+        .iter()
+        .map(|(group, model_ids)| acquire_token(api, origin, &request.tool_id, group, model_ids))
+        .collect();
+    let minted = futures::stream::iter(pending)
         .buffered(TOKEN_MINT_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
