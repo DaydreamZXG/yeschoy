@@ -243,8 +243,24 @@ pub(super) fn group_native_transport(
         "codex_desktop" => (declares(ENDPOINT_RESPONSES)
             && !(is_claude_model(model_id) && declares(ENDPOINT_ANTHROPIC)))
         .then_some(ModelTransport::Codex(CodexTransport::DirectResponses)),
-        "claude_code" | "claude_desktop" => declares(ENDPOINT_ANTHROPIC)
-            .then_some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
+        // 只有 Claude 系（和认不出的）型号才凭分组的 Anthropic 入口直连：号池类
+        // 渠道的入口列表什么格式都写，GPT 分组照样列着 `anthropic`，真发过去却回
+        // 403「This group does not allow /v1/messages dispatch」。GPT 和常见 Chat 系
+        // 型号按探测的先后顺序挑分组声明了的 OpenAI 入口走本机转换，都没声明就去探。
+        "claude_code" | "claude_desktop" => {
+            let transport = match model_family(model_id) {
+                ModelFamily::Claude | ModelFamily::Unknown => {
+                    declares(ENDPOINT_ANTHROPIC).then_some(ClaudeTransport::DirectAnthropic)
+                }
+                ModelFamily::OpenAiResponses if declares(ENDPOINT_RESPONSES) => {
+                    Some(ClaudeTransport::ResponsesBridge)
+                }
+                ModelFamily::OpenAiResponses | ModelFamily::KnownOpenAiChat => {
+                    declares(ENDPOINT_CHAT).then_some(ClaudeTransport::ChatBridge)
+                }
+            }?;
+            Some(ModelTransport::Claude(transport))
+        }
         "workbuddy" => {
             let gpt = model_family(model_id) == ModelFamily::OpenAiResponses;
             let transport = if gpt && declares(ENDPOINT_RESPONSES) {
@@ -412,7 +428,9 @@ mod tests {
             resolve_initial(station, "codex_desktop", "my-pool-model", &gpt_pool),
             direct_codex
         );
-        // 分组有 Anthropic 入口：Claude Code / 桌面版原样转发。
+        // 分组有 Anthropic 入口：Claude 系型号进 Claude Code / 桌面版原样转发；
+        // GPT 型号不信号池写的 Anthropic 入口，走本机转换。
+        let claude = |t| ResolvedTransport::settled(Some(ModelTransport::Claude(t)));
         for tool in ["claude_code", "claude_desktop"] {
             assert_eq!(
                 resolve_initial(station, tool, "claude-fable-5", &ccmax),
@@ -420,14 +438,44 @@ mod tests {
             );
             assert_eq!(
                 resolve_initial(station, tool, "gpt-6-astra", &gpt_pool),
+                claude(ClaudeTransport::ResponsesBridge)
+            );
+            let all = endpoints(&["anthropic", "openai", "openai-response"]);
+            assert_eq!(
+                resolve_initial(station, tool, "gpt-6-astra", &all),
+                claude(ClaudeTransport::ResponsesBridge)
+            );
+            assert_eq!(
+                resolve_initial(
+                    station,
+                    tool,
+                    "gpt-6-astra",
+                    &endpoints(&["anthropic", "openai"])
+                ),
+                claude(ClaudeTransport::ChatBridge)
+            );
+            assert_eq!(
+                resolve_initial(station, tool, "deepseek-v4", &all),
+                claude(ClaudeTransport::ChatBridge)
+            );
+            assert_eq!(
+                resolve_initial(station, tool, "my-pool-model", &all),
                 direct_claude
+            );
+            // 只写了 Anthropic 入口的 GPT 分组：不信，去探。
+            assert!(
+                !resolve_initial(station, tool, "gpt-6-astra", &endpoints(&["anthropic"])).settled
             );
         }
         // Claude 系型号进 Codex，分组也有 Anthropic 入口：照旧探测，好走本机 Messages 桥。
         assert!(!resolve_initial(station, "codex_desktop", "claude-fable-5", &ccmax).settled);
         // 分组没声明应用的原生入口，或者不知道：照旧探测。
         assert!(!resolve_initial(station, "codex_desktop", "gpt-6.1-terra", &chat_only).settled);
-        assert!(!resolve_initial(station, "claude_code", "gpt-6.1-terra", &chat_only).settled);
+        // GPT 型号进 Claude Code、分组只有 Chat 入口：直接走本机 Chat 转换。
+        assert_eq!(
+            resolve_initial(station, "claude_code", "gpt-6.1-terra", &chat_only),
+            ResolvedTransport::settled(Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)))
+        );
         assert!(!resolve_initial(station, "codex_desktop", "gpt-6-astra", &[]).settled);
         assert!(!resolve_initial(station, "claude_code", "claude-fable-5", &[]).settled);
 
