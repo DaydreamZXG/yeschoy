@@ -1419,6 +1419,18 @@ fn discover_windows_package_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
         counts.manifest_unreadable,
         counts.mapped
     );
+    // A package of this app is installed yet none of its programs mapped:
+    // the user sees "not found" for an app they have. Warnings reach the
+    // copied diagnostics; the info line above does not.
+    if counts.matched > 0 && counts.mapped == 0 {
+        log::warn!(
+            "desktop_app_discovery app={} stage=package_unmapped matched={} installed={} manifest_unreadable={}",
+            spec.slug(),
+            counts.matched,
+            counts.installed,
+            counts.manifest_unreadable
+        );
+    }
     let mut candidates: Vec<_> = accepted.into_values().collect();
     candidates.sort_by(|left, right| left.path.cmp(&right.path));
     candidates.truncate(8);

@@ -597,6 +597,7 @@
       "goMany": "Connect {{count}} models ➜",
       "working": "{{name}} is setting up {{app}}…",
       "stepLook": "Find {{app}}",
+      "stepRoute": "Check models and routes",
       "stepWrite": "Write the settings",
       "stepOpen": "Open {{app}}",
       "stepCheck": "Check {{app}} works",

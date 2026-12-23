@@ -190,9 +190,12 @@ export function JoinWork({
               {t("screens.join.stepLook", { app: appName })}
             </li>
             <li className={step > 1 ? "ok" : undefined}>
-              {t("screens.join.stepWrite")}
+              {t("screens.join.stepRoute")}
             </li>
             <li className={step > 2 ? "ok" : undefined}>
+              {t("screens.join.stepWrite")}
+            </li>
+            <li className={step > 3 ? "ok" : undefined}>
               {t(
                 inTerminal(app, installationId)
                   ? "screens.join.stepCheck"

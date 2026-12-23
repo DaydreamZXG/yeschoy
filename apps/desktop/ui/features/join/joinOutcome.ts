@@ -295,18 +295,26 @@ export function installStep(phase: string | undefined): 0 | 1 | 2 {
   }
 }
 
-/** 进度条上的三步；后端的十来个阶段归到这三步里。 */
-export function joinStep(stage: string | undefined): 0 | 1 | 2 | 3 {
+/**
+ * 进度条上的四步；后端的十来个阶段归到这四步里。
+ * 找应用只要一眨眼，慢的是后面为每个型号申请密钥、确认线路，所以单列一步，
+ * 免得这段时间一直停在「找到应用」上，看着像找不到。
+ */
+export function joinStep(stage: string | undefined): 0 | 1 | 2 | 3 | 4 {
   switch (stage) {
+    case "authenticating":
+    case "checking_models":
+    case "securing_access":
+      return 1;
     case "preparing_settings":
     case "applying_settings":
     case "restoring_settings":
-      return 1;
+      return 2;
     case "opening_application":
     case "checking_application_started":
-      return 2;
-    case "complete":
       return 3;
+    case "complete":
+      return 4;
     default:
       return 0;
   }

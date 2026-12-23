@@ -537,6 +537,10 @@ async fn authenticate(ctx: &Context<'_>, epoch: NativeSessionEpoch) -> Step<Auth
 ///
 /// 会话没了、助手在退出，或者 `proceed` 喊停，就整单停下；已经拿到的留在 `leases`
 /// 里，由调用方一起收回。
+/// 同时在铸的分组密钥数。一次接入通常只绑一两个分组；上限防的是绑了很多分组时
+/// 对账户接口一下子发出一串请求。
+const TOKEN_MINT_CONCURRENCY: usize = 4;
+
 pub(super) async fn mint_tokens(
     api: &impl TokenApi,
     origin: &str,
@@ -545,27 +549,49 @@ pub(super) async fn mint_tokens(
     leases: &mut Vec<(String, TokenLease)>,
     proceed: impl Fn() -> Step<()>,
 ) -> Step<Vec<SkippedBinding>> {
+    use futures::StreamExt;
     let mut skipped: Vec<SkippedBinding> = Vec::new();
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for binding in bindings {
         let group = &binding.billing_group;
         if leases.iter().any(|(leased, _)| leased == group)
-            || skipped.iter().any(|s| &s.billing_group == group)
+            || groups.iter().any(|(pending, _)| pending == group)
         {
             continue;
         }
-        proceed()?;
         let mut group_model_ids = bindings
             .iter()
             .filter(|candidate| &candidate.billing_group == group)
             .map(|candidate| candidate.model_id.clone())
             .collect::<Vec<_>>();
         group_model_ids.sort_unstable();
-        match acquire_token(api, origin, &request.tool_id, group, &group_model_ids).await {
-            Ok(lease) => leases.push((group.clone(), lease)),
+        groups.push((group.clone(), group_model_ids));
+    }
+    if groups.is_empty() {
+        return Ok(skipped);
+    }
+    proceed()?;
+    // 各分组的密钥互不相干，一组一组排队时，绑了几个分组就要等几轮往返。
+    // 结果按分组原来的顺序处理；整单失败之前已经铸出来的密钥照样记进
+    // `leases`，由调用方收回。
+    let minted =
+        futures::stream::iter(groups.iter().map(|(group, model_ids)| {
+            acquire_token(api, origin, &request.tool_id, group, model_ids)
+        }))
+        .buffered(TOKEN_MINT_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    let mut global_failure = None;
+    for ((group, group_model_ids), minted) in groups.into_iter().zip(minted) {
+        match minted {
+            Ok(lease) => leases.push((group, lease)),
             // 会话没了 / 助手在退出：不是这个分组的事，停下来按整单失败报 ——
             // 而不是记成一个「跳过」。
-            Err(e) if token_failure_is_global(&e) => return Err(e.into()),
+            Err(e) if token_failure_is_global(&e) => {
+                global_failure.get_or_insert(e);
+            }
             Err(e) => {
+                let group = &group;
                 // 记下来，其余分组照常。分组名是中转返回的数据，不进日志；
                 // 哈希（密钥名里本来就带这一截）足够把日志和后台的密钥对上，
                 // 模型 id 与 `codex_probe` 那几行的口径一致。
@@ -589,6 +615,10 @@ pub(super) async fn mint_tokens(
             }
         }
     }
+    if let Some(failure) = global_failure {
+        return Err(failure.into());
+    }
+    proceed()?;
     Ok(skipped)
 }
 

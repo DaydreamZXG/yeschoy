@@ -157,12 +157,15 @@ describe("接入结果怎么说", () => {
   });
 });
 
-describe("进度的三步", () => {
-  it("后端的阶段归到三步里", () => {
+describe("进度的四步", () => {
+  it("后端的阶段归到四步里", () => {
     expect(joinStep(undefined)).toBe(0);
-    expect(joinStep("checking_models")).toBe(0);
-    expect(joinStep("applying_settings")).toBe(1);
-    expect(joinStep("opening_application")).toBe(2);
-    expect(joinStep("complete")).toBe(3);
+    expect(joinStep("checking_application")).toBe(0);
+    expect(joinStep("authenticating")).toBe(1);
+    expect(joinStep("checking_models")).toBe(1);
+    expect(joinStep("securing_access")).toBe(1);
+    expect(joinStep("applying_settings")).toBe(2);
+    expect(joinStep("opening_application")).toBe(3);
+    expect(joinStep("complete")).toBe(4);
   });
 });

@@ -597,6 +597,7 @@
       "goMany": "一键接入 {{count}} 个模型 ➜",
       "working": "{{name}} 正在帮你把 {{app}} 接好…",
       "stepLook": "找到 {{app}}",
+      "stepRoute": "确认型号和线路",
       "stepWrite": "写好设置",
       "stepOpen": "打开 {{app}}",
       "stepCheck": "确认 {{app}} 能用",

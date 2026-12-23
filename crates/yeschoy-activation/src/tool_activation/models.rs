@@ -259,15 +259,16 @@ pub(super) async fn probe_once(
 ///
 /// 第一版是全部 `join_all`：一次接入绑十几个模型就同时发十几个请求，中转按
 /// 用户限流，探测于是**自己制造**了 429 —— 而 429 当时又被读成「拒绝」。
-/// 取 2：比串行快一倍，又远在限流阈值之下；每个探测至多问三遍，总时长仍可接受。
-pub(super) const PROBE_CONCURRENCY: usize = 2;
+/// 取 4：2 的时候绑十来个型号要排二三十秒；4 仍远低于当初全放开触发限流的量。
+pub(super) const PROBE_CONCURRENCY: usize = 4;
 
 /// 一整批探测最多花多久。
 ///
 /// 每个型号自己有上限（三遍、每遍 8 秒），但型号多的站加起来没有：两百个型号
 /// 遇上一个不回话的站，能让用户在「接入中」等上几十分钟。到点还没问出来的，
-/// 和问不出结论的一样停在直连。
-pub(super) const PROBE_BATCH_BUDGET: Duration = Duration::from_secs(30);
+/// 和问不出结论的一样停在直连；问出来的结论有 24 小时缓存，下次接入不再重问。
+/// 30 秒时，一个不回话的型号就能让每次接入都等满半分钟。
+pub(super) const PROBE_BATCH_BUDGET: Duration = Duration::from_secs(15);
 
 /// 限并发、限总时长地跑一批探测，返回到点前问出来的那些（带着各自的下标）。
 pub(super) async fn probed_within<T>(

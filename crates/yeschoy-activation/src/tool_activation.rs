@@ -1988,7 +1988,7 @@ mod tests {
         ));
         assert_eq!(
             leases.len(),
-            1,
+            2,
             "already minted keys stay in the footprint for the caller to retract"
         );
     }
