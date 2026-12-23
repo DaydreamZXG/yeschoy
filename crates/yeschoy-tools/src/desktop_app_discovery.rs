@@ -1547,11 +1547,14 @@ fn windows_package_launch_candidates(
             mapped.push((path, identity));
         }
     }
-    // A path-only selection cannot disambiguate two apps sharing one EXE.
-    let mut unique = Vec::new();
-    for (path, identity) in &mapped {
-        if mapped.iter().filter(|(other, _)| other == path).count() == 1 {
-            unique.push((path.clone(), identity.clone()));
+    // Selection is by path, so each EXE keeps exactly one application: the
+    // first the manifest declares. Claude's package lists `Claude` and then a
+    // hidden `ClaudeDirect` entry on the same `app\Claude.exe`; dropping both
+    // made an installed Claude look absent.
+    let mut unique: Vec<(PathBuf, _)> = Vec::new();
+    for (path, identity) in mapped {
+        if !unique.iter().any(|(kept, _)| kept == &path) {
+            unique.push((path, identity));
         }
     }
     unique
@@ -2296,16 +2299,11 @@ mod tests {
             Some(manifest)
         )
         .is_empty());
-        let ambiguous = br#"<Package><Applications><Application Id="ActualCodex" Executable="app\Codex.exe"/><Application Id="Updater" Executable="app\Codex.exe"/></Applications></Package>"#;
-        assert!(windows_package_launch_candidates(
-            codex,
-            full,
-            &root,
-            family,
-            &ids,
-            Some(ambiguous)
-        )
-        .is_empty());
+        let shared = br#"<Package><Applications><Application Id="ActualCodex" Executable="app\Codex.exe"/><Application Id="Updater" Executable="app\Codex.exe"/></Applications></Package>"#;
+        let mapped =
+            windows_package_launch_candidates(codex, full, &root, family, &ids, Some(shared));
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].1.app_user_model_id(), ids[0]);
         write_pe_fixture(&path, 3);
         assert!(windows_package_launch_candidates(
             codex,
@@ -2319,6 +2317,40 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// Claude's MSIX (19.56994.1) declares `Claude` and a hidden `ClaudeDirect`
+    /// on the same `app\Claude.exe`, plus helper programs.
+    #[test]
+    fn store_claude_package_with_two_entries_on_one_exe_maps_to_the_first() {
+        let claude = spec("claude_desktop");
+        let root = crate::common::temporary_working_directory("desktop-store-claude").unwrap();
+        let path = root.join("app/Claude.exe");
+        write_pe_fixture(&path, 2);
+        let full = "Claude_19.56994.1.0_x64__pzs8sxrjxfjjc";
+        let family = "Claude_pzs8sxrjxfjjc";
+        let ids: Vec<String> = [
+            "Claude",
+            "SshAskpass",
+            "SshProxy",
+            "MakeDataFolder",
+            "ClaudeDirect",
+        ]
+        .iter()
+        .map(|id| format!("{family}!{id}"))
+        .collect();
+        let manifest = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Applications><Application Id=\"Claude\" Executable=\"app\\Claude.exe\" EntryPoint=\"Windows.FullTrustApplication\"></Application><Application Id=\"SshAskpass\" Executable=\"app\\resources\\claude-ssh-askpass.exe\" EntryPoint=\"Windows.FullTrustApplication\"/><Application Id=\"SshProxy\" Executable=\"app\\resources\\claude-ssh-proxy.exe\" EntryPoint=\"Windows.FullTrustApplication\"/><Application Id=\"MakeDataFolder\" Executable=\"app\\resources\\claude-make-data-folder.exe\"/><Application Id=\"ClaudeDirect\" Executable=\"app\\Claude.exe\"><uap:VisualElements DisplayName=\"Claude\" AppListEntry=\"none\"/></Application></Applications></Package>";
+        let mapped = windows_package_launch_candidates(
+            claude,
+            full,
+            &root,
+            family,
+            &ids,
+            Some(manifest.as_bytes()),
+        );
+        assert_eq!(mapped.len(), 1);
+        assert_eq!(mapped[0].0, std::fs::canonicalize(&path).unwrap());
+        assert_eq!(mapped[0].1.app_user_model_id(), format!("{family}!Claude"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     /// The Store build of Codex: package `OpenAI.Codex`, single application
     /// `App`, launcher renamed to `app\ChatGPT.exe`, and executables that other
     /// processes may not read ("Application Protected").
