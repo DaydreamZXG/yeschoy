@@ -438,6 +438,7 @@ fn discover_windows_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     if let Some(candidate) = manual_candidate(spec) {
         return vec![candidate];
     }
+    let started = std::time::Instant::now();
     let mut accepted = HashMap::new();
     let packages = discover_windows_package_candidates(spec);
     let registered = discover_windows_uninstall_candidates(spec);
@@ -445,13 +446,14 @@ fn discover_windows_candidates(spec: &DesktopSpec) -> Vec<Candidate> {
     let shortcuts = discover_windows_shortcut_candidates(spec);
     let running = discover_windows_running_candidates(spec);
     log::info!(
-        "desktop_app_discovery app={} stage=sources packages={} registered={} app_paths={} shortcuts={} running={}",
+        "desktop_app_discovery app={} stage=sources packages={} registered={} app_paths={} shortcuts={} running={} elapsed_ms={}",
         spec.slug(),
         packages.len(),
         registered.len(),
         app_paths.len(),
         shortcuts.len(),
-        running.len()
+        running.len(),
+        started.elapsed().as_millis()
     );
     for candidate in packages
         .into_iter()
@@ -691,8 +693,42 @@ fn windows_standalone_identity_matches(spec: &DesktopSpec, path: &Path) -> bool 
     })
 }
 
+/// WinVerifyTrust hashes the whole file, and an Electron EXE is 150+ MB that
+/// security software rescans on every read. One join resolves the same EXE
+/// from several sources and again at each step, so a trusted verdict is kept
+/// while the file is unchanged. Only trust is kept: a refusal may come from a
+/// chain that the offline cache had not fetched yet.
 #[cfg(target_os = "windows")]
 fn windows_authenticode_is_trusted(path: &Path) -> bool {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type Key = (PathBuf, u64, Option<SystemTime>);
+    static TRUSTED: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+    const KEEP: usize = 64;
+
+    let key = std::fs::metadata(path)
+        .ok()
+        .map(|metadata| (path.to_path_buf(), metadata.len(), metadata.modified().ok()));
+    if let Some(key) = &key {
+        if TRUSTED.lock().is_ok_and(|trusted| trusted.contains(key)) {
+            return true;
+        }
+    }
+    let trusted = windows_authenticode_verify(path);
+    if let (true, Some(key)) = (trusted, key) {
+        if let Ok(mut kept) = TRUSTED.lock() {
+            kept.retain(|entry| entry.0 != key.0);
+            if kept.len() >= KEEP {
+                kept.remove(0);
+            }
+            kept.push(key);
+        }
+    }
+    trusted
+}
+
+#[cfg(target_os = "windows")]
+fn windows_authenticode_verify(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Security::WinTrust::{
         WinVerifyTrustEx, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
