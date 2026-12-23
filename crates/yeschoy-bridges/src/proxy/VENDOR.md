@@ -1,8 +1,8 @@
 # vendored 自 cc-switch
 
 来源：`github.com/farion1231/cc-switch`
-提交：`f9b7253b182adb89e7e8196918e0faa25df4bc74`（tag `v4.0.59`，2026-12-19）
-取回日期：2026-12-20
+提交：`4e9fb3075fa6bd495bbe9da040d85c5f4272f38b`（tag `v4.0.60`，2026-12-21）
+取回日期：2026-12-23
 
 ## 规矩
 
@@ -60,14 +60,14 @@ shasum -a 256 $(find . -name '*.rs' ! -name mod.rs | sed 's|^\./||' | sort)
 | 文件 | sha256 |
 | --- | --- |
 | `cache_injector.rs` | `27b50945ead1840ba8ff941bfb9f9be2dd77d1f18aaeb9de36de99fb2c3388e8` |
-| `error.rs` | `8d532978c78921146ff3b68e5e096f023fa964ed434dd8c354dec8acf759df49` |
+| `error.rs` | `a1247f0f57119c2a32d7787662b47f48682af9435d16850bc5893bae255f047c` |
 | `json_canonical.rs` | `c02077c1c330af29d41ee9b63e7d90424894f92d839e2d06a8bbdbb534b4b68b` |
 | `providers/codex_chat_common.rs` | `34938fcb769ee044f7d46ee16e44ed8088fae7acf8f9dd08d1ca4e7c29193c19` |
 | `providers/codex_chat_history.rs` | `4cd3ae069a8857c5073221f6d69d8e32b868677915d3771b226b12f744c6157a` |
 | `providers/codex_chat_tool_history.rs` | `31ea22a5ecb5a450a307609884f63dcaac322c0b48b2275bcc52f9797b38f31c` |
-| `providers/codex_compaction.rs` | `7308bd29dd78dd08d3dd2fc8e57c3b2e708f3c6e103587423bb9f7534fd6e323` |
+| `providers/codex_compaction.rs` | `a3fee4ba21ec3b5ff85701744a80289c25e60162340716d8a88c393710dd81c1` |
 | `providers/codex_responses_arguments.rs` | `a1f117571180471fe0303c1f8bab32050067b8b720057d52003e7af7eee1beee` |
-| `providers/codex_responses_sse.rs` | `8010bb6320e13170c5a5ac1a6bbcfb5f81aa950db0ffdac8ac728d9407e1ecc0` |
+| `providers/codex_responses_sse.rs` | `1cce4787a3cc723b04426c42f0bf9cb10d7362dadc167d82445dc66307a1b9e5` |
 | `providers/inline_think.rs` | `6c9da28dea48980a0334016b801926842f031b3e3bc7e35ccd7dd61e71062617` |
 | `providers/reasoning_bridge.rs` | `8607e9bd5bd48f404eda3755711614293b7851b457bbca5360fd5e1c745cfb30` |
 | `providers/responses_late_arguments.rs` | `2f742e19c6504546bebc2c2136282cc97b5823baa4827e1a26f4bcc3cf952526` |
@@ -76,18 +76,18 @@ shasum -a 256 $(find . -name '*.rs' ! -name mod.rs | sed 's|^\./||' | sort)
 | `providers/streaming_codex_chat.rs` | `b1c6e0a67e770fd63e8ea7749060fc011b436c6d0d140f41fd5a74cb70e6f60b` |
 | `providers/streaming_responses.rs` | `eb39a1a62d309f9d706c6e866f6cc8f86d6a8b00998888b3ce5a590d01629b05` |
 | `providers/streaming_responses/tests.rs` | `803657a4affab76cd8e5954bd13d82cb9227377684b201618a3dff22565d7506` |
-| `providers/transform.rs` | `ba16bf1ad5cb99bf86951d21f3f022773b6b94883640a702ee2ab06709edfeb7` |
+| `providers/transform.rs` | `fde8e5c01c6066430bfb3163543323510304a54765b0cef3083010d1d3eb0ee4` |
 | `providers/transform_codex_anthropic.rs` | `b8e53542bec107599da3b195c41de5de864c8184d00eef5ab20f502032f37ba6` |
 | `providers/transform_codex_chat.rs` | `219e39d0d13bf58c79e102f4d0a839637fde1ddb3ecdb530608c25b0695645ab` |
 | `providers/transform_codex_chat/tests.rs` | `dffeeeedba6735c38d0c05f1596aff5f6ffa61200b0a62a6f8b93d793156ef44` |
 | `providers/transform_codex_chat_gemini_schema.rs` | `0623918514645f59fb49c7cf46642bb896bd2fde93da9caaa8dcfdbc75d2a91c` |
 | `providers/transform_codex_chat_moonshot_schema.rs` | `b4496d32a70ca312a5b47588064686d98b02d6b480fd34126ceb8a651a6ad5b2` |
-| `providers/transform_responses.rs` | `4ddde52122457cd3bb123056c37dc2deb72c3f495f2024b0fdb1d2b16437c33f` |
+| `providers/transform_responses.rs` | `3c329efd2758144106f66bf496c925bb0b24b5cb40757776bc8c24dfae77003e` |
 | `providers/transform_responses/tests.rs` | `eb88daa89d9c10c99b35d92ed01cd4e81ed2001a320fba8462ed8464c1b6f3bc` |
 | `sse.rs` | `b72af790534be0ed3793459cad60c28ea3c930b3d6758aa3cd3b88c79cb01cb1` |
 | `thinking_optimizer.rs` | `8cd8af3a7d187be86d1b716ef4300ba684b781cd5c2d8ccee044f4be98bcd075` |
 | `tool_media.rs` | `e0c66c3c2cd9e4e8c1fc2a15ab6eeb81b79ff22fc07be7568d9e3fb4bf41432e` |
-| `types.rs` | `7676969e332b1a90bd4bca1cabf3043f78ef96e9ffa6e39a58714f2cb5130383` |
+| `types.rs` | `2e61061cf253ebab72759882b051a1f1ce692ceb953dd1417d227bfde3781310` |
 | `usage/parser.rs` | `2e4494e2a5874af3908683eab3a1fdece6e25b8ca030559d3fc4a30c5bfa02b7` |
 
 ## 依赖
@@ -138,16 +138,10 @@ vendored 的文件带来了四个直接依赖。**四个的对应版本都已在
 
 ## 与系统代理的关系
 
-上游 `error.rs` 自带的 `describe_reqwest_error_keeps_cause_and_drops_url` 用
-`reqwest::Client::new()` 连本机一个刚释放的端口，期望连接被拒。开发机开着系统代理时
-请求被代理接走、回来的是 502，这条就红；CI 没有代理，不受影响。
-
-**不改文件。** `scripts/ci/run-rust-tests.py` 跑测试时已经把环回地址加进了 `NO_PROXY`。
-直接跑 `cargo test` 的话自己带上：
-
-```bash
-NO_PROXY=127.0.0.1,localhost cargo test -p yeschoy-bridges --lib
-```
+上游 `error.rs` 自带的 `describe_reqwest_error_keeps_cause_and_drops_url` 连本机一个刚释放的端口，
+期望连接被拒。`v4.0.60` 起它从 `crate::proxy::http_client::get_for_url` 取客户端；上游那个模块连着
+它自己的代理设置，没取。`mod.rs` 里有一个只给测试用的同名入口，返回不走系统代理的直连客户端，
+所以开着系统代理也不会被代理接走、回 502。**不改 `error.rs`。**
 
 ## 同步记录
 
@@ -157,3 +151,4 @@ NO_PROXY=127.0.0.1,localhost cargo test -p yeschoy-bridges --lib
 | 2026-12-17 | `74136b06`（`v4.0.52`，2026-12-10） | 24 个文件。`responses_to_chat_completions_with_reasoning` 多了第三个参数（`codex_responses_bridge.rs` 传 `true`，行为照旧）；`resolve_reasoning_effort` 在请求没带 `thinking` 时把档位降到最低档（`claude_bridge/chat.rs` 的 DeepSeek `max` 改成只在上游解析出 `xhigh` 时才还原，测试跟着改） |
 | 2026-12-17 | `3580f33c`（`v4.0.57`，2026-12-17） | 文件集合不变，11 个文件有更新，我们这边一行没改。带上了 `v4.0.52` 之后的修复，其中 #10650 把 Codex 的时间提醒留在历史原位、不再拼进 system —— 拼进去的话每来一条提醒，Anthropic 的缓存就从头断一次 |
 | 2026-12-20 | `f9b7253b`（`v4.0.59`，2026-12-19） | 30 个文件（原 24 个中 4 个更新，新增 6 个纯转换文件：`streaming_responses.rs` + `tests.rs`、`transform_codex_chat_gemini_schema.rs`、`transform_codex_chat_moonshot_schema.rs`、`codex_responses_arguments.rs`、`responses_late_arguments.rs`），零新依赖。桥侧接入单调 `sequence_number` 盖章、Responses→Anthropic 上游流式状态机、Gemini/Moonshot 工具 Schema 适配、重复参数键去重、迟到参数与空身份 SSE 修复 |
+| 2026-12-23 | `4e9fb307`（`v4.0.60`，2026-12-21） | 文件集合不变，6 个文件有更新（`error.rs`、`types.rs`、`providers/codex_compaction.rs`、`codex_responses_sse.rs`、`transform.rs`、`transform_responses.rs`），零新依赖。`error.rs` 的测试改用 `http_client::get_for_url`，`mod.rs` 补了只给测试用的直连入口。新增的 `drop_auto_tool_choice_without_tools`（#10850，Codex 本地压缩 `tools: []` + `tool_choice: "auto"` 被严格上游拒）上游只在原样转发第三方 Responses 时调用；我们的 `direct_responses` 照旧一个字节不碰，没接 |

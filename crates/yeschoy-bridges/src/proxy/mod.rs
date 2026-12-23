@@ -32,6 +32,18 @@ pub(crate) mod types;
 #[allow(dead_code)]
 pub(crate) mod usage;
 
+/// 上游 `error.rs` 的测试从 `http_client` 取客户端。上游那份连着它自己的代理设置，
+/// 不取；这里只给测试一个同名入口：直连、不走系统代理，连本机的端口才真会被拒。
+#[cfg(test)]
+pub(crate) mod http_client {
+    pub fn get_for_url(_url: &str) -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("a client without a proxy always builds")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
@@ -85,7 +97,7 @@ mod tests {
         (
             "error.rs",
             include_str!("error.rs"),
-            "8d532978c78921146ff3b68e5e096f023fa964ed434dd8c354dec8acf759df49",
+            "a1247f0f57119c2a32d7787662b47f48682af9435d16850bc5893bae255f047c",
         ),
         (
             "json_canonical.rs",
@@ -110,7 +122,7 @@ mod tests {
         (
             "providers/codex_compaction.rs",
             include_str!("providers/codex_compaction.rs"),
-            "7308bd29dd78dd08d3dd2fc8e57c3b2e708f3c6e103587423bb9f7534fd6e323",
+            "a3fee4ba21ec3b5ff85701744a80289c25e60162340716d8a88c393710dd81c1",
         ),
         (
             "providers/codex_responses_arguments.rs",
@@ -120,7 +132,7 @@ mod tests {
         (
             "providers/codex_responses_sse.rs",
             include_str!("providers/codex_responses_sse.rs"),
-            "8010bb6320e13170c5a5ac1a6bbcfb5f81aa950db0ffdac8ac728d9407e1ecc0",
+            "1cce4787a3cc723b04426c42f0bf9cb10d7362dadc167d82445dc66307a1b9e5",
         ),
         (
             "providers/inline_think.rs",
@@ -165,7 +177,7 @@ mod tests {
         (
             "providers/transform.rs",
             include_str!("providers/transform.rs"),
-            "ba16bf1ad5cb99bf86951d21f3f022773b6b94883640a702ee2ab06709edfeb7",
+            "fde8e5c01c6066430bfb3163543323510304a54765b0cef3083010d1d3eb0ee4",
         ),
         (
             "providers/transform_codex_anthropic.rs",
@@ -195,7 +207,7 @@ mod tests {
         (
             "providers/transform_responses.rs",
             include_str!("providers/transform_responses.rs"),
-            "4ddde52122457cd3bb123056c37dc2deb72c3f495f2024b0fdb1d2b16437c33f",
+            "3c329efd2758144106f66bf496c925bb0b24b5cb40757776bc8c24dfae77003e",
         ),
         (
             "providers/transform_responses/tests.rs",
@@ -220,7 +232,7 @@ mod tests {
         (
             "types.rs",
             include_str!("types.rs"),
-            "7676969e332b1a90bd4bca1cabf3043f78ef96e9ffa6e39a58714f2cb5130383",
+            "2e61061cf253ebab72759882b051a1f1ce692ceb953dd1417d227bfde3781310",
         ),
         (
             "usage/parser.rs",
