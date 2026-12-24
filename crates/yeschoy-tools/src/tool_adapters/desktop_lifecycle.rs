@@ -28,15 +28,47 @@ pub async fn open_and_wait(tool_id: &str, path: &Path) -> Result<(), AdapterFail
     tokio::task::spawn_blocking(move || super::desktop_launch::launch(&tool, &target))
         .await
         .map_err(|_| AdapterFailure::LaunchError("desktop_launch_start_failed"))??;
+    let observe = || async {
+        let tool = tool_id.to_owned();
+        let target = path.to_owned();
+        tokio::task::spawn_blocking(move || platform::startup_observed(&tool, &target))
+            .await
+            .map_err(|_| AdapterFailure::LaunchError("desktop_state_unavailable"))?
+    };
+    #[cfg(target_os = "windows")]
+    if tool_id == "codex_desktop" {
+        return wait_for_windows_codex(observe, running_at_path(tool_id, path), START_LIMIT).await;
+    }
+    wait_for_start(observe, START_LIMIT).await
+}
+
+// A Windows cold start can outlive the first observation window. Give the
+// exact installation one extra window only if it's still running. Never
+// redispatch the launch or accept a background process as startup evidence.
+#[cfg(any(target_os = "windows", test))]
+async fn wait_for_windows_codex<Fut>(
+    mut observe: impl FnMut() -> Fut,
+    running: impl std::future::Future<Output = Result<bool, AdapterFailure>>,
+    limit: Duration,
+) -> Result<(), AdapterFailure>
+where
+    Fut: std::future::Future<Output = Result<bool, AdapterFailure>>,
+{
+    let result = wait_for_start(&mut observe, limit).await;
+    if result != Err(AdapterFailure::LaunchError("desktop_start_unconfirmed")) {
+        return result;
+    }
+    let deadline = tokio::time::Instant::now() + limit;
+    if !tokio::time::timeout_at(deadline, running)
+        .await
+        .map_err(|_| AdapterFailure::LaunchError("desktop_state_unavailable"))??
+    {
+        return result;
+    }
+    log::info!("desktop_lifecycle tool=codex_desktop stage=waiting_for_window");
     wait_for_start(
-        || async {
-            let tool = tool_id.to_owned();
-            let target = path.to_owned();
-            tokio::task::spawn_blocking(move || platform::startup_observed(&tool, &target))
-                .await
-                .map_err(|_| AdapterFailure::LaunchError("desktop_state_unavailable"))?
-        },
-        START_LIMIT,
+        observe,
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
     )
     .await
 }
@@ -115,6 +147,13 @@ pub async fn is_running(tool_id: &str, path: &Path) -> Result<bool, AdapterFailu
     {
         return Ok(false);
     }
+    running_at_path(tool_id, path).await
+}
+
+// The caller has already distinguished a desktop installation from the CLI.
+// In particular, do not rediscover packages, shortcuts and signatures on every
+// exit poll, or reclassify a disappearing Codex installation as a stopped CLI.
+async fn running_at_path(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
     let tool_id = tool_id.to_owned();
     let path = path.to_owned();
     // A read-only OS query may outlive its caller, but it cannot later close
@@ -136,7 +175,7 @@ async fn blocking_normal_quit(tool_id: &str, path: &Path) -> Result<bool, Adapte
         .map_err(|_| AdapterFailure::LaunchError("desktop_state_unavailable"))?
 }
 
-async fn blocking_force_quit(tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
+async fn blocking_force_quit(tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
     let tool_id = tool_id.to_owned();
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || platform::force_quit(&tool_id, &path))
@@ -151,7 +190,7 @@ async fn wait_until_stopped(
 ) -> Result<bool, AdapterFailure> {
     let deadline = tokio::time::Instant::now() + limit;
     while tokio::time::Instant::now() < deadline {
-        if !tokio::time::timeout_at(deadline, is_running(tool_id, path))
+        if !tokio::time::timeout_at(deadline, running_at_path(tool_id, path))
             .await
             .map_err(|_| AdapterFailure::LaunchError("desktop_state_unavailable"))??
         {
@@ -188,12 +227,27 @@ pub async fn quit_for_reconfigure(tool_id: &str, path: &Path) -> Result<bool, Ad
     if !requested {
         return Ok(false);
     }
-    if wait_until_stopped(tool_id, path, NORMAL_QUIT_LIMIT).await? {
+    finish_reconfigure_quit(
+        |limit| wait_until_stopped(tool_id, path, limit),
+        blocking_force_quit(tool_id, path),
+    )
+    .await
+}
+
+async fn finish_reconfigure_quit<Fut>(
+    mut wait: impl FnMut(Duration) -> Fut,
+    fallback: impl std::future::Future<Output = Result<(), AdapterFailure>>,
+) -> Result<bool, AdapterFailure>
+where
+    Fut: std::future::Future<Output = Result<bool, AdapterFailure>>,
+{
+    if wait(NORMAL_QUIT_LIMIT).await? {
         return Ok(true);
     }
-    if blocking_force_quit(tool_id, path).await?
-        && wait_until_stopped(tool_id, path, FORCED_QUIT_LIMIT).await?
-    {
+    // Nothing left to terminate is not a refusal. Only a fresh observation
+    // can confirm that all processes have gone, even after a no-op fallback.
+    fallback.await?;
+    if wait(FORCED_QUIT_LIMIT).await? {
         return Ok(true);
     }
     Err(AdapterFailure::LaunchError("graceful_restart_required"))
@@ -269,9 +323,20 @@ mod platform {
         Ok(false)
     }
 
-    pub(super) fn force_quit(_tool_id: &str, _path: &Path) -> Result<bool, AdapterFailure> {
-        Ok(false)
+    pub(super) fn force_quit(_tool_id: &str, _path: &Path) -> Result<(), AdapterFailure> {
+        Err(AdapterFailure::LaunchError("graceful_restart_required"))
     }
+}
+
+// Toolhelp's name is only a cheap negative filter. Ambiguous/short names
+// still go through the exact, canonical executable path comparison below.
+#[cfg(any(target_os = "windows", test))]
+fn windows_image_candidate(image: &[u16], filename: &str) -> bool {
+    let Some(end) = image.iter().position(|&unit| unit == 0) else {
+        return true;
+    };
+    let name = String::from_utf16_lossy(&image[..end]);
+    name.is_empty() || !name.is_ascii() || name.contains('~') || name.eq_ignore_ascii_case(filename)
 }
 
 #[cfg(target_os = "windows")]
@@ -279,17 +344,20 @@ mod platform {
     use std::{collections::HashSet, path::Path};
 
     use windows::{
-        core::{BOOL, PWSTR},
+        core::{BOOL, HRESULT, PWSTR},
         Win32::{
-            Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM},
+            Foundation::{
+                CloseHandle, ERROR_INVALID_PARAMETER, ERROR_INVALID_WINDOW_HANDLE,
+                ERROR_NO_MORE_FILES, HANDLE, HWND, LPARAM, STILL_ACTIVE, WPARAM,
+            },
             System::{
                 Diagnostics::ToolHelp::{
                     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
                     TH32CS_SNAPPROCESS,
                 },
                 Threading::{
-                    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
-                    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+                    GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+                    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
                 },
             },
             UI::WindowsAndMessaging::{
@@ -346,6 +414,11 @@ mod platform {
         String::from_utf16(buffer.get(..length as usize)?).ok()
     }
 
+    fn has_exited(process: HANDLE) -> bool {
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code != STILL_ACTIVE.0 as u32
+    }
+
     fn process_path(pid: u32) -> Option<String> {
         let process =
             Process(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? });
@@ -366,6 +439,7 @@ mod platform {
 
     fn matching_processes(path: &Path) -> Result<HashSet<u32>, AdapterFailure> {
         let target = normalized(path);
+        let filename = target.rsplit('\\').next().unwrap_or_default();
         let snapshot = Snapshot(
             unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
                 .map_err(|_| AdapterFailure::LaunchError("desktop_state_unavailable"))?,
@@ -380,13 +454,17 @@ mod platform {
         loop {
             let pid = entry.th32ProcessID;
             if pid != 0
+                && super::windows_image_candidate(&entry.szExeFile, filename)
                 && process_path(pid)
                     .map(|path| normalized(Path::new(&path)) == target)
                     .unwrap_or(false)
             {
                 pids.insert(pid);
             }
-            if unsafe { Process32NextW(snapshot.0, &mut entry) }.is_err() {
+            if let Err(error) = unsafe { Process32NextW(snapshot.0, &mut entry) } {
+                if error.code() != HRESULT::from_win32(ERROR_NO_MORE_FILES.0) {
+                    return Err(AdapterFailure::LaunchError("desktop_state_unavailable"));
+                }
                 break;
             }
         }
@@ -424,10 +502,25 @@ mod platform {
         if pids.is_empty() {
             return Ok(false);
         }
-        let windows = matching_windows(pids)?;
-        for hwnd in &windows {
-            unsafe { PostMessageW(Some(*hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
-                .map_err(|_| AdapterFailure::LaunchError("graceful_restart_required"))?;
+        for hwnd in matching_windows(pids.clone())? {
+            // Closing one Electron window can destroy other windows from the
+            // snapshot. Never send WM_CLOSE to a recycled, unrelated HWND.
+            let mut owner = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+            if !pids.contains(&owner) {
+                continue;
+            }
+            if let Err(error) = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+            {
+                if error.code() == HRESULT::from_win32(ERROR_INVALID_WINDOW_HANDLE.0) {
+                    continue;
+                }
+                log::warn!(
+                    "desktop_lifecycle stage=post_close os_code={:?}",
+                    error.code()
+                );
+                return Err(AdapterFailure::LaunchError("graceful_restart_required"));
+            }
         }
         // A background-only process has no window to receive WM_CLOSE. It is
         // still a live exact installation and is handled by the controlled
@@ -435,11 +528,11 @@ mod platform {
         Ok(true)
     }
 
-    pub(super) fn force_quit(_tool_id: &str, path: &Path) -> Result<bool, AdapterFailure> {
+    pub(super) fn force_quit(_tool_id: &str, path: &Path) -> Result<(), AdapterFailure> {
         let target = normalized(path);
         let pids = matching_processes(path)?;
         if pids.is_empty() {
-            return Ok(false);
+            return Ok(());
         }
         // Consent promises a fallback for background remnants, not killing a
         // still-visible editor or its save dialog after the grace period.
@@ -447,34 +540,64 @@ mod platform {
             .into_iter()
             .any(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
         {
+            log::warn!("desktop_lifecycle stage=quit_blocked reason=visible_window");
             return Err(AdapterFailure::LaunchError("graceful_restart_required"));
         }
-        let mut terminated = false;
         for pid in pids {
-            let process = Process(
-                unsafe {
-                    OpenProcess(
-                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
-                        false,
-                        pid,
-                    )
+            // Electron children often exit together with the main process.
+            let process = match unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    false,
+                    pid,
+                )
+            } {
+                Ok(handle) => Process(handle),
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) => {
+                    continue
                 }
-                .map_err(|_| AdapterFailure::LaunchError("graceful_restart_required"))?,
-            );
+                Err(error) => {
+                    log::warn!(
+                        "desktop_lifecycle stage=open_residual os_code={:?}",
+                        error.code()
+                    );
+                    return Err(AdapterFailure::LaunchError("graceful_restart_required"));
+                }
+            };
             // Revalidate on the same process handle immediately before the
             // destructive call; a recycled PID or different installation is
             // never terminated.
-            let still_matches = process_path_from_handle(process.0)
-                .map(|candidate| normalized(Path::new(&candidate)) == target)
-                .unwrap_or(false);
-            if !still_matches {
-                continue;
+            match process_path_from_handle(process.0) {
+                Some(candidate) if normalized(Path::new(&candidate)) == target => {}
+                Some(_) => continue,
+                None if has_exited(process.0) => continue,
+                None => return Err(AdapterFailure::LaunchError("desktop_state_unavailable")),
             }
-            unsafe { TerminateProcess(process.0, 0) }
-                .map_err(|_| AdapterFailure::LaunchError("graceful_restart_required"))?;
-            terminated = true;
+            if let Err(error) = unsafe { TerminateProcess(process.0, 0) } {
+                // Windows can report access denied for an already exited process.
+                // Distinguish that race from a real refusal on the same handle.
+                if has_exited(process.0) {
+                    continue;
+                }
+                log::warn!(
+                    "desktop_lifecycle stage=quit_residual os_code={:?}",
+                    error.code()
+                );
+                return Err(AdapterFailure::LaunchError("graceful_restart_required"));
+            }
         }
-        Ok(terminated)
+        Ok(())
+    }
+
+    #[test]
+    fn windows_snapshot_requires_the_exact_executable_path() {
+        let exe = std::env::current_exe().unwrap();
+        let other = exe
+            .with_file_name("other-install")
+            .join(exe.file_name().unwrap());
+        let pid = std::process::id();
+        assert!(matching_processes(&exe).unwrap().contains(&pid));
+        assert!(!matching_processes(&other).unwrap().contains(&pid));
     }
 }
 
@@ -499,8 +622,8 @@ mod platform {
         Ok(false)
     }
 
-    pub(super) fn force_quit(_tool_id: &str, _path: &Path) -> Result<bool, AdapterFailure> {
-        Ok(false)
+    pub(super) fn force_quit(_tool_id: &str, _path: &Path) -> Result<(), AdapterFailure> {
+        Err(AdapterFailure::LaunchError("graceful_restart_required"))
     }
 }
 
@@ -508,6 +631,88 @@ mod platform {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn windows_snapshot_skips_unrelated_images_but_keeps_ambiguous_names() {
+        let check = |image: &str| {
+            windows_image_candidate(&image.encode_utf16().collect::<Vec<_>>(), "codex.exe")
+        };
+        assert!(check("Codex.EXE\0padding"));
+        assert!(!check("other.exe\0"));
+        assert!(check("CODEX~1.EXE\0"));
+        assert!(check("truncated"));
+        assert!(check("\0"));
+    }
+
+    #[tokio::test]
+    async fn already_exited_between_grace_period_and_fallback_is_rechecked() {
+        let unavailable = AdapterFailure::LaunchError("desktop_state_unavailable");
+        for (last_check, expected) in [
+            (Ok(true), Ok(true)),
+            (
+                Ok(false),
+                Err(AdapterFailure::LaunchError("graceful_restart_required")),
+            ),
+            (Err(unavailable), Err(unavailable)),
+        ] {
+            // The final normal poll saw a live process. By the time Windows
+            // took the fallback snapshot there was nothing left to terminate.
+            let mut checks = [Ok(false), last_check].into_iter();
+            let result =
+                finish_reconfigure_quit(|_| std::future::ready(checks.next().unwrap()), async {
+                    Ok(())
+                })
+                .await;
+            assert_eq!(result, expected);
+            assert_eq!(checks.len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn reconfigure_never_forces_on_unknown_state_or_ignores_a_refusal() {
+        let unavailable = AdapterFailure::LaunchError("desktop_state_unavailable");
+        let refused = AdapterFailure::LaunchError("graceful_restart_required");
+        for first in [Ok(true), Err(unavailable)] {
+            assert_eq!(
+                finish_reconfigure_quit(|_| std::future::ready(first), async {
+                    panic!("do not attempt fallback")
+                })
+                .await,
+                first,
+            );
+        }
+        assert_eq!(
+            finish_reconfigure_quit(|_| std::future::ready(Ok(false)), async { Err(refused) })
+                .await,
+            Err(refused),
+        );
+    }
+
+    #[tokio::test]
+    async fn windows_codex_cold_start_needs_a_window_not_just_a_process() {
+        let unconfirmed = Err(AdapterFailure::LaunchError("desktop_start_unconfirmed"));
+        let unavailable = Err(AdapterFailure::LaunchError("desktop_state_unavailable"));
+        for (running, second_window_check, expected) in [
+            (Ok(true), Some(true), Ok(())),
+            (Ok(true), Some(false), unconfirmed),
+            (Ok(false), None, unconfirmed),
+            (
+                unavailable,
+                None,
+                Err(AdapterFailure::LaunchError("desktop_state_unavailable")),
+            ),
+        ] {
+            let mut windows = std::iter::once(false).chain(second_window_check);
+            let result = wait_for_windows_codex(
+                || std::future::ready(Ok(windows.next().unwrap())),
+                std::future::ready(running),
+                Duration::ZERO,
+            )
+            .await;
+            assert_eq!(result, expected);
+            assert_eq!(windows.next(), None);
+        }
+    }
 
     #[tokio::test]
     async fn dispatch_without_startup_evidence_is_not_success() {
