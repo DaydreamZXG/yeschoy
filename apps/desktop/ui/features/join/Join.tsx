@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccountModel } from "../../domain/account/session";
 import type { ActivationToolId } from "../../domain/configuration/activation";
+import {
+  buildAutoImageMcpInput,
+  supportsAutoImageMcp,
+} from "../../domain/image-mcp/imageMcpApi";
 import type {
   ConnectionResponse,
   ToolConnection,
@@ -77,6 +81,8 @@ export function Join({
   const [other, setOther] = useState(false);
   // Cursor++ 是用户自己装的第三方插件：默认允许修改它的配置，用户也可手动取消。
   const [cursorppAllowed, setCursorppAllowed] = useState(true);
+  // Codex / Claude Code 在站点配有可用生图分组时默认顺带注入生图 MCP，用户可取消。
+  const [injectImageMcp, setInjectImageMcp] = useState(true);
 
   const scan = useJoinScan({ connections, lineId, preset });
   const { app } = scan;
@@ -89,6 +95,10 @@ export function Join({
     saved: scan.saved,
     picks,
   });
+  const autoImageMcp = useMemo(
+    () => (supportsAutoImageMcp(app) ? buildAutoImageMcpInput(models) : null),
+    [app, models],
+  );
   const appName = appDisplayName(app, findApp(app)?.name ?? app, t);
   const activate = useJoinActivate({
     open,
@@ -97,6 +107,7 @@ export function Join({
     scan,
     pricing,
     appName,
+    imageMcp: injectImageMcp ? autoImageMcp : null,
     onJoined,
     onReconnect,
     onUndo,
@@ -105,7 +116,10 @@ export function Join({
   });
   const name = t(`roster.${pricing.who}.name`);
   const { working, undoing, undone, outcome, waiting } = activate;
-  useEffect(() => setCursorppAllowed(true), [app, open]);
+  useEffect(() => {
+    setCursorppAllowed(true);
+    setInjectImageMcp(true);
+  }, [app, open]);
 
   // 每次打开都重新看一遍电脑上有哪些应用，并回到「选」这一步。
   useEffect(() => {
@@ -198,6 +212,9 @@ export function Join({
             setMoreApps={setMoreApps}
             cursorppAllowed={cursorppAllowed}
             setCursorppAllowed={setCursorppAllowed}
+            autoImageMcp={autoImageMcp}
+            injectImageMcp={injectImageMcp}
+            setInjectImageMcp={setInjectImageMcp}
           />
         ) : (
           <JoinWork

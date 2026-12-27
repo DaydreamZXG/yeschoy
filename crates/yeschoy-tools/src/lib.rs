@@ -28,6 +28,7 @@ use yeschoy_registry as tool_registry;
 pub mod common;
 pub mod desktop_app_discovery;
 pub mod desktop_app_discovery_core;
+pub mod image_mcp_configs;
 pub mod manual_locations;
 mod manual_store;
 mod shell_environment;

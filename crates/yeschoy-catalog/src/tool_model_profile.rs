@@ -550,6 +550,45 @@ pub fn fallback_reasoning_levels(id: &str) -> (&'static [&'static str], Option<&
     (&[], None)
 }
 
+/// 接入时写的默认思考档位：GPT 一律 `xhigh`，其余型号取支持档位里比最高档
+/// 低一档的（最高档只有一档时就用它自己）。
+///
+/// 旧规则是「medium 优先，其次 high」，高能力型号默认只拿到中档思考。Codex
+/// 的型号目录和 ZCode 的默认型号选择都从这一个入口取，别再各写一份。
+pub fn preferred_default_effort(id: &str) -> Option<&'static str> {
+    let levels: Vec<&'static str> = match resolve_profile_with_aliases(id) {
+        Some(profile) => profile
+            .reasoning_levels
+            .iter()
+            .map(String::as_str)
+            .collect(),
+        None => fallback_reasoning_levels(id).0.to_vec(),
+    };
+    if levels.is_empty() {
+        return None;
+    }
+    if is_gpt_model(id) && levels.contains(&"xhigh") {
+        return Some("xhigh");
+    }
+    // 「比最高档低一档」只在会思考的档位里排：none/minimal 是不思考，不能当默认。
+    let floor = effort_rank("low")?;
+    let mut ranked = levels
+        .iter()
+        .copied()
+        .filter(|level| effort_rank(level).is_some_and(|rank| rank >= floor))
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|level| effort_rank(level).unwrap_or(0));
+    match ranked.len() {
+        0 => levels
+            .iter()
+            .rev()
+            .copied()
+            .find(|level| !matches!(*level, "none" | "minimal" | "off" | "disabled"))
+            .or_else(|| levels.last().copied()),
+        1 => ranked.first().copied(),
+        _ => ranked.get(ranked.len() - 2).copied(),
+    }
+}
 fn find_profile(id: &str, any_case: bool) -> Option<&'static ModelProfile> {
     // Copy the &'static out before releasing the guard so the search itself
     // holds no lock.
@@ -691,7 +730,15 @@ pub(crate) fn supports_reasoning_level(id: &str, effort: &str) -> bool {
 
 fn effort_rank(effort: &str) -> Option<usize> {
     [
-        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
     ]
     .iter()
     .position(|candidate| *candidate == effort)
@@ -741,7 +788,7 @@ fn clamp_against_levels(id: &str, supported: &[&str], effort: &str) -> Option<St
         })
 }
 
-/// 将请求中的思考档位夹紧到模型实际支持的档位（含 `max` / `ultra` 全 8 档序）。
+/// 将请求中的思考档位夹紧到模型实际支持的档位，`persistent` 排在 `ultra` 之后。
 /// 已知非推理或未知模型返回 `None`。
 pub fn clamp_effort_for_model(id: &str, effort: &str) -> Option<String> {
     let (supported, _) = resolved_reasoning_levels(id)?;
@@ -1792,5 +1839,30 @@ mod tests {
         assert_eq!(prefixed["reasoning_effort"], "high");
         // 第二次调用已幂等，返回 false。
         assert!(!normalize_chat_reasoning(&mut prefixed));
+    }
+
+    #[test]
+    fn preferred_default_is_xhigh_for_gpt_and_one_below_the_top_for_the_rest() {
+        // GPT：不管最高有几档，默认都落在 xhigh。
+        assert_eq!(preferred_default_effort("gpt-6.2-astra"), Some("xhigh"));
+        assert_eq!(preferred_default_effort("gpt-6-sol"), Some("xhigh"));
+        assert_eq!(preferred_default_effort("gpt-5.4-mini"), Some("xhigh"));
+        // 没有 xhigh 的 GPT 往下夹，而不是夹断。
+        assert_eq!(preferred_default_effort("gpt-5"), Some("medium"));
+        // 目录里没有的新 GPT 走兜底档位，同样是 xhigh。
+        assert_eq!(preferred_default_effort("gpt-9-nova"), Some("xhigh"));
+        // 其余型号：比最高档低一档。
+        assert_eq!(preferred_default_effort("claude-fable-5"), Some("xhigh"));
+        assert_eq!(
+            preferred_default_effort("deepseek-v4.1-flash"),
+            Some("high")
+        );
+        assert_eq!(preferred_default_effort("gemini-4-carbon"), Some("medium"));
+        assert_eq!(preferred_default_effort("grok-4.6"), Some("high"));
+        // Kimi 别名兜底档为 none / low / medium / high；MiniMax 才是 none / adaptive。
+        assert_eq!(preferred_default_effort("kimi-k3.5"), Some("medium"));
+        assert_eq!(preferred_default_effort("minimax-m3"), Some("adaptive"));
+        // 完全不认识的型号不给默认。
+        assert_eq!(preferred_default_effort("unknown/model"), None);
     }
 }

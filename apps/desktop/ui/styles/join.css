@@ -1028,6 +1028,15 @@
   background-color: rgba(255, 255, 255, 0.12);
   border-color: rgba(255, 255, 255, 0.28);
 }
+.jn select.inp.join-select[data-gone] {
+  color: #ffd37a;
+  background-color: rgba(255, 196, 92, 0.14);
+  border-color: rgba(255, 196, 92, 0.55);
+}
+.jn select.inp.join-select[data-gone]:hover {
+  background-color: rgba(255, 196, 92, 0.2);
+  border-color: rgba(255, 196, 92, 0.72);
+}
 .along select.inp.along-role-plan {
   height: 28px;
   max-width: 196px;

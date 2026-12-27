@@ -44,6 +44,7 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
     bringRole,
     replanRole,
     makePrimary,
+    removePrimary,
   } = pricing;
 
   const [query, setQuery] = useState("");
@@ -157,6 +158,21 @@ export function JoinAlong({ pricing, retired, appName }: Props) {
           >
             <em>{t("screens.join.defaultBadge")}</em>
             <b>{modelDisplayName(modelId)}</b>
+            {brought.length > 0 && !frozen(modelId) && (
+              <button
+                type="button"
+                className="pill-remove"
+                aria-label={t("screens.join.removeModel", {
+                  model: modelDisplayName(modelId),
+                })}
+                onClick={() => {
+                  sound.tick();
+                  removePrimary();
+                }}
+              >
+                ×
+              </button>
+            )}
           </span>
           {shownBrought.map((id) => {
             const owner = characterOfModel(id);

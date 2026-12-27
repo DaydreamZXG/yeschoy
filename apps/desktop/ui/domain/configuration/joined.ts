@@ -1,5 +1,5 @@
 import type { RosterId } from "../roster/roster";
-import type { ActivationToolId } from "./activation";
+import type { ActivationImageMcpStatus, ActivationToolId } from "./activation";
 
 export interface Joined {
   toolId: ActivationToolId;
@@ -15,4 +15,6 @@ export interface Joined {
   why?: string;
   /** 名单里这次没接上的型号（站点没让用）。有就要告诉用户，不能当作全成了。 */
   skipped: string[];
+  /** 顺带注入生图 MCP 的结果（未请求时省略）。 */
+  imageMcp?: ActivationImageMcpStatus;
 }

@@ -1,6 +1,4 @@
 import type { JoinToolExtras } from "./index";
 
-/** WorkBuddy 的型号目录只加不删：已经接进去的型号不给去掉，免得留下用不了的型号。 */
-export const WORKBUDDY_EXTRAS: JoinToolExtras = {
-  appendOnlyCatalog: true,
-};
+/** WorkBuddy 重接时会清理取消勾选的 YesChoy 条目，已接入型号可照常取消或移除。 */
+export const WORKBUDDY_EXTRAS: JoinToolExtras = {};

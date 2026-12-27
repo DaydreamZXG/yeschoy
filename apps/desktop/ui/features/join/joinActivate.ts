@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ActivationToolId } from "../../domain/configuration/activation";
+import type { AutoImageMcpInput } from "../../domain/image-mcp/imageMcpApi";
 import type { ConnectionResponse } from "../../domain/configuration/connections";
 import type { Joined } from "../../domain/configuration/joined";
 import type { OpenResult } from "../../domain/configuration/launchApi";
@@ -37,6 +38,8 @@ interface Input {
   scan: JoinScan;
   pricing: JoinPricing;
   appName: string;
+  /** 勾选并存在可用生图分组时顺带注入生图 MCP 的输入。 */
+  imageMcp: AutoImageMcpInput | null;
   onJoined: (result: Joined) => void;
   onReconnect: () => void;
   onUndo: (toolId: ActivationToolId) => Promise<ConnectionResponse>;
@@ -55,6 +58,7 @@ export function useJoinActivate({
   scan,
   pricing,
   appName,
+  imageMcp,
   onJoined,
   onReconnect,
   onUndo,
@@ -164,6 +168,7 @@ export function useJoinActivate({
         models: bindings(group),
         ...(fresh ? { installationJobId: fresh.installationJobId } : {}),
         ...(inTerminal(app, at) ? { opensInTerminal: true } : {}),
+        ...(imageMcp ? { imageMcp } : {}),
         ...extra,
       },
       {
@@ -208,6 +213,9 @@ export function useJoinActivate({
         terminal: inTerminal(app, at),
         why: next.why,
         skipped,
+        ...(result.imageMcp && result.imageMcp !== "none"
+          ? { imageMcp: result.imageMcp }
+          : {}),
       });
       return;
     }

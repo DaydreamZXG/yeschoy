@@ -169,6 +169,29 @@ async fn read_preset(
     Ok(projection)
 }
 
+/// 提取 new-api / one-api 在 `GET /v1/models` 条目里附带的 `supported_endpoint_types`。
+/// 字段缺失时返回空条目，保证标准 OpenAI 站点仍保持 `None`（与契约夹具完全一致）。
+fn model_endpoints(models: &Value) -> BTreeMap<String, Vec<String>> {
+    let mut by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let Some(items) = models.get("data").and_then(Value::as_array) else {
+        return BTreeMap::new();
+    };
+    for item in items.iter().take(500) {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if !plain(id, 200) || item.get("supported_endpoint_types").is_none() {
+            continue;
+        }
+        let endpoints = pricing_endpoint_types(item);
+        by_id.entry(id.to_owned()).or_default().extend(endpoints);
+    }
+    by_id
+        .into_iter()
+        .map(|(id, set)| (id, set.into_iter().collect()))
+        .collect()
+}
+
 /// 把站点的回答变成界面看的账户投影。只有 `models` 是必需的，其余三样
 /// 站点给不出来就留空：界面会照实说「看不到」。
 fn project(
@@ -180,10 +203,17 @@ fn project(
 ) -> AccountProjection {
     let mut projection = AccountProjection::empty(request_id, "signed_in", "key_session");
     projection.observed_at_epoch_ms = now_epoch_ms();
+    let endpoints_by_id = model_endpoints(models);
     projection.models = model_ids(models)
         .into_iter()
         .filter(|id| plain(id, 200))
-        .map(unpriced_model)
+        .map(|id| {
+            let mut model = unpriced_model(id);
+            if let Some(endpoints) = endpoints_by_id.get(&model.id) {
+                model.supported_endpoint_types = Some(endpoints.clone());
+            }
+            model
+        })
         .collect();
     // 没有账户可言，但界面把「已连接」和「有账户」当成一回事；这里只说
     // 「连上了」，名字用站点自己报的名字，其余账户数字全部留空。
@@ -448,6 +478,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(legacy.api_key, None);
+    }
+
+    #[test]
+    fn new_api_models_endpoint_preserves_supported_endpoint_types() {
+        let models = json!({"object":"list","data":[
+            {"id":"custom-draw-v2","object":"model","supported_endpoint_types":["image-generation","openai"]},
+            {"id":"gpt-5.5","object":"model"}
+        ]});
+        let projection = project("account-test-img".into(), &models, None, None, None);
+        let draw = projection
+            .models
+            .iter()
+            .find(|m| m.id == "custom-draw-v2")
+            .unwrap();
+        assert_eq!(
+            draw.supported_endpoint_types,
+            Some(vec!["image-generation".to_owned(), "openai".to_owned()])
+        );
+        let chat = projection
+            .models
+            .iter()
+            .find(|m| m.id == "gpt-5.5")
+            .unwrap();
+        assert_eq!(chat.supported_endpoint_types, None);
     }
 
     #[test]

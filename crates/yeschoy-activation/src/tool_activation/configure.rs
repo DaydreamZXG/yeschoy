@@ -280,7 +280,7 @@ async fn settle(
     // commit. From here failures require an explicit successful rollback, not
     // a Drop that could reopen a partially-written or unrecoverable
     // configuration.
-    if let Err(error) = apply(ctx, epoch, &mut staged, &mut footprint, installation).await {
+    if let Err(error) = apply(ctx, auth, epoch, &mut staged, &mut footprint, installation).await {
         return roll_back(ctx, auth, &mut staged, &mut footprint, installation, error).await;
     }
     deliver(ctx, auth, staged, &footprint, installation).await
@@ -724,6 +724,8 @@ struct Staged {
     bindings: Vec<ModelBinding>,
     /// 剔掉的型号和原因。只在设置真的写进去的出口带给界面。
     skipped: Vec<SkippedBinding>,
+    /// 顺带注入生图 MCP 的结果（`none` / `connected` / `failed`）。
+    image_mcp: &'static str,
 }
 
 /// 记下的 pending 日志和它所在的存储。
@@ -841,6 +843,7 @@ async fn stage(
         credential,
         bindings,
         skipped,
+        image_mcp: "none",
     })
 }
 
@@ -942,9 +945,10 @@ fn publish(
         .and_then(|()| prepared.commit())
 }
 
-/// 提交，然后起本机转发、按需重开桌面应用、把日志转为完成。
+/// 提交，然后起本机转发、按需注入生图 MCP、重开桌面应用、把日志转为完成。
 async fn apply(
     ctx: &Context<'_>,
+    auth: &Authenticated,
     epoch: NativeSessionEpoch,
     staged: &mut Staged,
     footprint: &mut Footprint,
@@ -979,11 +983,44 @@ async fn apply(
             ))),
     };
     let mut desktop_open_attempted = false;
+    let mut image_mcp_outcome: &'static str = "none";
     let journal = &mut staged.journal;
     let result = finalize_after_start(
         configured,
         commit_codex_history_on_worker(&mut footprint.codex_history),
         async {
+            // 在打开桌面应用 / 终端之前注入生图 MCP，这样拉起来的 Codex / Claude Code
+            // 第一时间就能读到 `yeschoy-image`，无需再重启一次；失败只记录状态，绝不拖垮主接入。
+            if let Some(image_input) = &request.image_mcp {
+                if crate::image_mcp_activation::image_client_for_tool(ctx.tool).is_some() {
+                    if let Some(home) = ctx.home() {
+                        match crate::image_mcp_activation::configure_for_tool_activation(
+                            ctx.tool,
+                            &request.request_id,
+                            &request.line_id,
+                            &auth.origin,
+                            &auth.access_token,
+                            auth.pasted_key.as_deref(),
+                            image_input,
+                            &home,
+                        )
+                        .await
+                        {
+                            Ok(()) => image_mcp_outcome = "connected",
+                            Err(reason) => {
+                                log::warn!(
+                                    "image_mcp stage=auto_inject_failed tool={} reason={}",
+                                    request.tool_id,
+                                    reason
+                                );
+                                image_mcp_outcome = "failed";
+                            }
+                        }
+                    } else {
+                        image_mcp_outcome = "failed";
+                    }
+                }
+            }
             if desktop_lifecycle::reloads_installation(&request.tool_id, &installation.path) {
                 if ctx.is_cancelled() {
                     return Err(AdapterFailure::ConfigurationFailed("activation_cancelled"));
@@ -1011,6 +1048,7 @@ async fn apply(
         },
     )
     .await;
+    staged.image_mcp = image_mcp_outcome;
     footprint.desktop_open_attempted = desktop_open_attempted;
     if result.is_ok() {
         if let Some(history) = footprint.codex_history.as_mut() {
@@ -1060,6 +1098,9 @@ async fn roll_back(
     .await;
     if let Some(failure) = cleanup {
         return ActivationFailure::Adapter(failure).projection(request);
+    }
+    if staged.image_mcp == "connected" {
+        crate::image_mcp_activation::disconnect_client_for_tool_restore(ctx.tool);
     }
     if footprint
         .release(Some(&staged.journal), &auth.tokens(), &auth.origin)
@@ -1186,15 +1227,16 @@ async fn deliver(
         )
         .await;
     }
-    // 这两条是「设置已经写进去了」的出口，所以必须带上 `skipped`：其余返回点
-    // 都已经回滚，跳过了谁不再有意义。
+    // 这两条是「设置已经写进去了」的出口，所以必须带上 `skipped` 与 `image_mcp`：
+    // 其余返回点都已经回滚，跳过了谁不再有意义。
     if let Err(error) = open_result {
         let reason = match error {
             AdapterFailure::LaunchError(reason) => reason,
             _ => "configuration_ready_open_failed",
         };
         return ToolActivationProjection::new(request, "launch_failed", reason)
-            .with_skipped(staged.skipped);
+            .with_skipped(staged.skipped)
+            .with_image_mcp(staged.image_mcp);
     }
     ctx.progress("complete", 7);
     ToolActivationProjection::new(
@@ -1207,6 +1249,7 @@ async fn deliver(
         },
     )
     .with_skipped(staged.skipped)
+    .with_image_mcp(staged.image_mcp)
 }
 
 /// 这次接入到目前为止做过、失败时要收回的事。各步边做边记。
@@ -1237,7 +1280,7 @@ impl Footprint {
         let _ = self.release(self.journal.as_ref(), api, origin).await;
     }
 
-    /// 收回的最后两步，提交前后共用：删掉这次铸的令牌，再撤日志。
+    /// 收回的最后两步，提交前后共用：删掉这次铸的令牌，恢复原地改过的令牌，再撤日志。
     pub(super) async fn release(
         &self,
         journal: Option<&Journal>,
@@ -1245,6 +1288,7 @@ impl Footprint {
         origin: &str,
     ) -> Result<(), connection_recovery::Failure> {
         delete_created_tokens(api, origin, &self.leases).await;
+        restore_updated_tokens(api, origin, &self.leases).await;
         journal.map_or(Ok(()), |journal| journal.store.abandon(&journal.record))
     }
 }
@@ -1707,6 +1751,7 @@ mod tests {
             installation_job_id: None,
             restart_running_app: false,
             displace_claude_login: false,
+            image_mcp: None,
         }
     }
 

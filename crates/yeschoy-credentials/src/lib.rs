@@ -6,4 +6,5 @@ use yeschoy_platform::shutdown_coordinator;
 use yeschoy_platform::{legacy, origin_rules, platform};
 use yeschoy_registry as tool_registry;
 
+pub mod image_mcp_credentials;
 pub mod tool_credentials;

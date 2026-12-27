@@ -112,6 +112,41 @@ function account(requestId: string, status: string) {
       model("claude-sonnet-4-5-20250929", ["anthropic"], true, 0.6),
       // /api/pricing 没有收录 —— 旧闸门会挂「哪个应用都用不了」
       model("deepseek-v4-flash", [], false, 0),
+      // 生图模型（覆盖多分组与单一分组，供生图 MCP 面板演练）
+      {
+        ...model("gpt-image-2-4k", ["openai", "image-generation"], true, 0.8),
+        billing: {
+          groups: [
+            { id: "image生图分组", description: "", ratio: 0.6 },
+            { id: "default", description: "", ratio: 1.0 },
+          ],
+          baseInputUsd: 2,
+          baseOutputUsd: 8,
+          expression: "",
+        },
+      },
+      {
+        ...model("gpt-image-2.5", ["openai", "image-generation"], true, 0.8),
+        billing: {
+          groups: [
+            { id: "image生图分组", description: "", ratio: 0.6 },
+            { id: "default", description: "", ratio: 1.0 },
+          ],
+          baseInputUsd: 2,
+          baseOutputUsd: 8,
+          expression: "",
+        },
+      },
+      model("flux-1.1-pro", ["openai"], true, 0.5),
+      {
+        ...model("station-draw-pro", ["openai", "image-generation"], true, 0.6),
+        billing: {
+          groups: [{ id: "image生图分组", description: "", ratio: 0.6 }],
+          baseInputUsd: 2,
+          baseOutputUsd: 8,
+          expression: "",
+        },
+      },
     ],
     comparisonFx: "1",
     reasonCode: "none",
@@ -332,9 +367,17 @@ function activationResult(args: Args) {
       billingGroup: String(request.billingGroup ?? ""),
     },
   ];
+  const imageMcp = request.imageMcp ? "connected" : "none";
+  if (request.imageMcp) {
+    if (request.toolId === "codex_desktop")
+      mockImageState.connectedClients.add("codex");
+    if (request.toolId === "claude_code")
+      mockImageState.connectedClients.add("claude_code");
+  }
   const base = {
     requestId: String(request.requestId ?? ""),
-    schemaVersion: 5,
+    schemaVersion: 6,
+    imageMcp,
     toolId: request.toolId,
     modelId: request.modelId,
     billingGroup: request.billingGroup,
@@ -490,6 +533,68 @@ function targets(requestId: string) {
 let keyLine: string | null = null;
 /** 预览里的「开机自动启动」：默认开着，只记在这一页，刷新就回到开。 */
 let loginLaunch = true;
+const mockImageState: {
+  configured: boolean;
+  lineId: string | null;
+  origin: string | null;
+  defaultModel: string | null;
+  models: { modelId: string; billingGroup: string; protocol: string }[];
+  connectedClients: Set<string>;
+} = {
+  configured: scenario === "connected",
+  lineId: scenario === "connected" ? "mainland_optimized" : null,
+  origin: scenario === "connected" ? "https://yeschoy.com" : null,
+  defaultModel: scenario === "connected" ? "gpt-image-2-4k" : null,
+  models:
+    scenario === "connected"
+      ? [
+          {
+            modelId: "gpt-image-2-4k",
+            billingGroup: "image生图分组",
+            protocol: "openai_images",
+          },
+          {
+            modelId: "gpt-image-2.5",
+            billingGroup: "image生图分组",
+            protocol: "openai_images",
+          },
+        ]
+      : [],
+  connectedClients: new Set(
+    scenario === "connected" ? ["claude_code", "cursor"] : [],
+  ),
+};
+
+function mockImageMcpStatus(requestId: string) {
+  const all = [
+    "claude_code",
+    "codex",
+    "cursor",
+    "claude_desktop",
+    "opencode",
+  ] as const;
+  return {
+    schemaVersion: 1,
+    requestId,
+    configured: mockImageState.configured,
+    lineId: mockImageState.lineId,
+    origin: mockImageState.origin,
+    defaultModel: mockImageState.defaultModel,
+    models: mockImageState.models,
+    clients: all.map((client) => ({
+      client,
+      supported: true,
+      detected:
+        client === "claude_code" || client === "codex" || client === "cursor",
+      connected: mockImageState.connectedClients.has(client),
+      needsRepair: false,
+      requiresRestart:
+        client === "codex" ||
+        client === "cursor" ||
+        client === "claude_desktop",
+    })),
+  };
+}
 
 const mockRewardStages: Array<{
   id: "first_connect" | "first_call";
@@ -959,6 +1064,67 @@ const handlers: Record<string, (a: Args) => unknown> = {
     status: "bundled",
     reasonCode: "not_newer",
   }),
+  image_mcp_status_get: (a) => mockImageMcpStatus(rid(a)),
+  image_mcp_configure: (a) => {
+    const req = (a as { request?: Record<string, unknown> }).request ?? {};
+    const clients = Array.isArray(req.clients) ? (req.clients as string[]) : [];
+    const models = Array.isArray(req.models)
+      ? (req.models as {
+          modelId: string;
+          billingGroup: string;
+          protocol: string;
+        }[])
+      : [];
+    mockImageState.configured = clients.length > 0 && models.length > 0;
+    mockImageState.lineId = String(req.lineId ?? "mainland_optimized");
+    mockImageState.origin = "https://yeschoy.com";
+    mockImageState.defaultModel = String(
+      req.defaultModel ?? models[0]?.modelId ?? "",
+    );
+    mockImageState.models = models.map((m) => ({
+      modelId: m.modelId,
+      billingGroup: m.billingGroup || "default",
+      protocol: m.protocol === "mj_async" ? "mj_async" : "openai_images",
+    }));
+    mockImageState.connectedClients = new Set(clients);
+    const restartRequiredClients = clients.filter(
+      (c) => c === "codex" || c === "cursor" || c === "claude_desktop",
+    );
+    return {
+      schemaVersion: 1,
+      requestId: rid(a),
+      status: mockImageMcpStatus(rid(a)),
+      appliedClients: clients,
+      restartRequiredClients,
+    };
+  },
+  image_mcp_disconnect: (a) => {
+    const req = (a as { request?: { client?: string | null } }).request;
+    const target = req?.client ?? null;
+    const restoredClients: string[] = [];
+    if (target) {
+      if (mockImageState.connectedClients.delete(target)) {
+        restoredClients.push(target);
+      }
+    } else {
+      restoredClients.push(...mockImageState.connectedClients);
+      mockImageState.connectedClients.clear();
+    }
+    if (mockImageState.connectedClients.size === 0) {
+      mockImageState.configured = false;
+      mockImageState.lineId = null;
+      mockImageState.origin = null;
+      mockImageState.defaultModel = null;
+      mockImageState.models = [];
+    }
+    return {
+      schemaVersion: 1,
+      requestId: rid(a),
+      status: mockImageMcpStatus(rid(a)),
+      restoredClients,
+      preservedClients: [],
+    };
+  },
   app_ui_language_set: () => null,
   app_ui_theme_set: () => true,
   update_manage: (a) => {

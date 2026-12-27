@@ -192,7 +192,10 @@ describe("接入：选应用、选人、点一下", () => {
   it("默认让首页那位去；站上没有的人不摆出来；画图的型号不算", async () => {
     setup();
     await ready();
-    expect(go()).toHaveTextContent("让橘子去接入");
+    expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+      "橘子 去 Claude Desktop 干活",
+    );
+    expect(go()).toHaveTextContent("一键接入 2 个模型");
     expect(screen.queryByRole("button", { name: /小星/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /阿青/ })).toBeNull();
     expect(screen.getByRole("button", { name: /橘子 CLAUDE/ })).toBeEnabled();
@@ -232,7 +235,8 @@ describe("接入：选应用、选人、点一下", () => {
     const props = setup();
     await ready();
     fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
-    fireEvent.click(screen.getByRole("button", { name: /小鲸/ }));
+    // 多模型应用默认已带齐各家热门；取消橘子后，小鲸自动顶替为主用。
+    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     answer("ready", "configuration_ready");
     fireEvent.click(go());
     await waitFor(() => expect(props.onJoined).toHaveBeenCalled());
@@ -242,19 +246,16 @@ describe("接入：选应用、选人、点一下", () => {
       modelId: "deepseek-v4-flash",
       installationId: "codex_desktop-1",
       billingGroup: "default",
-      models: [
-        { modelId: "deepseek-v4-flash", billingGroup: "default" },
-        { modelId: "deepseek-v4", billingGroup: "default" },
-      ],
+      models: [{ modelId: "deepseek-v4-flash", billingGroup: "default" }],
     });
     expect(props.onJoined).toHaveBeenCalledWith({
       toolId: "codex_desktop",
       who: "ds",
       modelId: "deepseek-v4-flash",
-      models: ["deepseek-v4-flash", "deepseek-v4"],
       opened: true,
       terminal: false,
       skipped: [],
+      why: undefined,
     });
     expect(props.onSettled).toHaveBeenCalled();
   });
@@ -410,19 +411,16 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    // 没选策略和模型厂商之前，下方多模型区不展示。
-    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
-    // 仅选第一步策略，还没选第二步模型厂商时，仍不展示。
-    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
-    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
-    // 点第二步模型厂商（橘子）后，下方第三块才展示出来，且只展示已选中的厂商（未选的小鲸不展示）。
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
+    // 多模型应用默认选中「一键带齐各家热门」：两家各带 1 个热门型号，下方多模型区直接展示。
+    expect(
+      screen.getByTestId("kaifan-join-preset-recommended"),
+    ).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
-      "共 1 个",
+      "共 2 个",
     );
-    expect(screen.queryByTestId("kaifan-join-role-expand-ds")).toBeNull();
-    // 多选第二步模型厂商：再勾选小鲸后，两家都亮起、下方只展示选中的小鲸分组，且小鲸分组内 3 个模型已自动全注入。
-    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
+    fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
+    // 点小鲸的「全选」按钮，把小鲸分组内全部 3 个模型都带上。
+    fireEvent.click(screen.getByTestId("kaifan-join-role-toggle-ds"));
     expect(screen.getByRole("button", { name: /橘子 CLAUDE/ })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -506,15 +504,14 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
-
-    // 没点过策略：质量优先默认亮着，点了模型厂商就解锁第三块，默认与附带模型全部走
+    // 没点过策略：质量优先与「一键带齐各家热门」默认亮着，默认与附带模型全部走
     // 除标准分组外最高价的 premium
     expect(strategyPill("quality")).toHaveAttribute("aria-pressed", "true");
     expect(strategyPill("cheap")).toHaveAttribute("aria-pressed", "false");
     expect(strategyPill("value")).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
-    fireEvent.click(screen.getByTestId("kaifan-join-preset-all"));
+    expect(
+      screen.getByTestId("kaifan-join-preset-recommended"),
+    ).toHaveAttribute("aria-pressed", "true");
     expect(
       screen.getByTestId("kaifan-join-role-plan-cla-premium"),
     ).toHaveAttribute("aria-checked", "true");
@@ -572,8 +569,6 @@ describe("接入：选应用、选人、点一下", () => {
       models: [tiered("claude-sonnet-4-5-20250929"), tiered("deepseek-v4")],
     });
     await ready();
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
-    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
     answer("ready", "configuration_ready");
     fireEvent.click(go());
     await waitFor(() => expect(activate).toHaveBeenCalled());
@@ -614,8 +609,7 @@ describe("接入：选应用、选人、点一下", () => {
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-premium"),
     ).toHaveAttribute("aria-checked", "true");
-    // 新带上的型号没存过方案：按默认策略走 premium。
-    fireEvent.click(screen.getByRole("button", { name: /阿青 GPT/ }));
+    // 默认自动补齐的新厂商型号没存过方案：按默认策略走 premium。
     expect(
       screen.getByTestId("kaifan-join-role-plan-gpt-premium"),
     ).toHaveAttribute("aria-checked", "true");
@@ -656,17 +650,12 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    // 站点只有一个价格分组（无策略可选）时，点模型厂商后才展示第三块多模型区。
-    expect(screen.queryByTestId("kaifan-join-along")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
-    // 首次接入默认只选 1 个
-    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
-      "共 1 个",
-    );
     // 第 2 步标题行只保留「一键带齐各家热门」和「全部带上」两个快捷按钮（不渲染「只留默认」）。
     expect(screen.queryByTestId("kaifan-join-preset-clear")).toBeNull();
-    // 点一下「一键带齐各家热门」：每位其他同学各挑 1 个推荐型号并展开下方已选厂商
-    fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
+    // 多模型应用打开即默认选中「一键带齐各家热门」：每位其他同学各挑 1 个推荐型号并展开下方已选厂商
+    expect(
+      screen.getByTestId("kaifan-join-preset-recommended"),
+    ).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 3 个",
     );
@@ -683,6 +672,11 @@ describe("接入：选应用、选人、点一下", () => {
     );
     expect(screen.getByTestId("kaifan-join-card-extra-ds")).toHaveTextContent(
       "+2",
+    );
+    // 再点回「一键带齐各家热门」：回到各家 1 个推荐型号（共 3 个）
+    fireEvent.click(screen.getByTestId("kaifan-join-preset-recommended"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 3 个",
     );
     expect(screen.queryByTestId("kaifan-join-preset-clear")).toBeNull();
   });
@@ -744,9 +738,7 @@ describe("接入：选应用、选人、点一下", () => {
     });
     await ready();
     fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
-    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
-    // 选中橘子和小鲸后，两家模型已自动注入（共 2 个）；默认收起型号明细，点开「挑型号」可查看勾选态。
+    // 默认已带齐橘子和小鲸（共 2 个）；默认收起型号明细，点开「挑型号」可查看勾选态。
     expect(within(alongBox()).queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
       "共 2 个",
@@ -791,16 +783,19 @@ describe("接入：选应用、选人、点一下", () => {
     // 多模型选择厂商时不展示误导性的单选型号下拉框
     expect(screen.queryByLabelText("型号")).toBeNull();
 
-    // 只选橘子时：橘子分组内的 2 个 Claude 模型全部自动注入；阿青和小鲸都不在下方展示
-    fireEvent.click(claCard);
+    // 默认带齐三家各 1 个热门（共 3 个）；取消阿青和小鲸后，只剩橘子，且阿青与小鲸立即隐藏
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
-      "共 2 个",
+      "共 3 个",
     );
-    expect(screen.getByTestId("kaifan-join-role-expand-cla")).toBeVisible();
+    fireEvent.click(gptCard);
+    fireEvent.click(dsCard);
+    expect(gptCard).toHaveAttribute("aria-pressed", "false");
+    expect(dsCard).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByTestId("kaifan-join-role-expand-gpt")).toBeNull();
     expect(screen.queryByTestId("kaifan-join-role-expand-ds")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-role-expand-cla")).toBeVisible();
 
-    // 多选阿青和小鲸：三家全部高亮，各自模型自动全部注入（2 + 1 + 1 = 4 个）
+    // 重新勾选阿青和小鲸：三家全部高亮，各自模型自动注入
     fireEvent.click(gptCard);
     fireEvent.click(dsCard);
     expect(claCard).toHaveAttribute("aria-pressed", "true");
@@ -809,16 +804,16 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByTestId("kaifan-join-role-expand-gpt")).toBeVisible();
     expect(screen.getByTestId("kaifan-join-role-expand-ds")).toBeVisible();
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
-      "共 4 个",
+      "共 3 个",
     );
 
-    // 再点一次小鲸卡片取消选中：小鲸立即隐藏且其模型被移除，剩余橘子(2) + 阿青(1) = 共 3 个
+    // 再点一次小鲸卡片取消选中：小鲸立即隐藏且其模型被移除，剩余橘子(1) + 阿青(1) = 共 2 个
     fireEvent.click(dsCard);
     expect(dsCard).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByTestId("kaifan-join-role-expand-ds")).toBeNull();
     expect(screen.getByTestId("kaifan-join-role-expand-gpt")).toBeVisible();
     expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
-      "共 3 个",
+      "共 2 个",
     );
   });
 
@@ -879,7 +874,7 @@ describe("接入：选应用、选人、点一下", () => {
     ]);
   });
 
-  it("WorkBuddy 已经接进去的型号不给去掉勾", async () => {
+  it("WorkBuddy 已经接进去的型号也支持取消勾选或点 × 移除", async () => {
     found([target("claude_desktop"), target("workbuddy")]);
     setup({
       initialApp: "workbuddy",
@@ -898,8 +893,20 @@ describe("接入：选应用、选人、点一下", () => {
     fireEvent.click(screen.getByTestId("kaifan-join-role-expand-ds"));
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes[0]).toBeChecked();
-    expect(boxes[0]).toBeDisabled();
-    expect(boxes[1]).not.toBeDisabled();
+    expect(boxes[0]).not.toBeDisabled();
+    // 默认主用胶囊也带 ×，点一下即可取消原默认并由下一个型号顶替。
+    fireEvent.click(screen.getByLabelText("取消带上 Claude Sonnet 4.5"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 1 个",
+    );
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      toolId: "workbuddy",
+      modelId: "deepseek-v4",
+      models: [{ modelId: "deepseek-v4", billingGroup: "default" }],
+    });
   });
 
   it("原来名单里的型号方案不提供了：换成哪个先摊开给人看", async () => {
@@ -976,7 +983,6 @@ describe("接入：选应用、选人、点一下", () => {
       ],
     });
     await ready();
-    fireEvent.click(screen.getByRole("button", { name: /阿青 GPT/ }));
     expect(
       screen.getByTestId("kaifan-join-role-plan-gpt-gpt企业级号池"),
     ).toHaveTextContent("gpt企业级号池 · 省 96%");
@@ -984,7 +990,6 @@ describe("接入：选应用、选人、点一下", () => {
       screen.getByTestId("kaifan-join-role-plan-gpt-default"),
     ).toHaveTextContent(/· 省 85%$/);
 
-    fireEvent.click(screen.getByRole("button", { name: /小鲸/ }));
     expect(
       screen.getByTestId("kaifan-join-role-plan-ds-promo"),
     ).toHaveTextContent("promo · 省 65%");
@@ -1043,8 +1048,6 @@ describe("接入：选应用、选人、点一下", () => {
       connections: savedOn("ccmax"),
     });
     await ready();
-    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
     expect(
       screen.getByTestId("kaifan-join-role-plan-cla-ccmax"),
@@ -1299,6 +1302,33 @@ describe("接入：选应用、选人、点一下", () => {
         { modelId: "claude-opus-5-6", billingGroup: "ccmax" },
       ]);
     });
+
+    it("阿青没挑过时默认用 GPT-6.3 Astra，所用分组里没有它时改选分组里有的", async () => {
+      const gpts = [
+        rated("gpt-6-astra", [
+          ["default", 0.85],
+          ["gpt优惠池", 0.2],
+          ["gpt企业级号池", 0.6],
+        ]),
+        rated("gpt-6.3-astra", [["gpt企业级号池", 0.6]]),
+      ];
+      setup({ initialApp: "codex_desktop", current: "gpt", models: gpts });
+      await ready();
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "GPT-6.3 Astra",
+      );
+      fireEvent.click(screen.getByTestId("kaifan-join-strategy-cheap"));
+      expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+        "GPT-6 Astra",
+      );
+      answer("ready", "configuration_ready");
+      fireEvent.click(go());
+      await waitFor(() => expect(activate).toHaveBeenCalled());
+      expect(activate.mock.calls[0][0]).toMatchObject({
+        modelId: "gpt-6-astra",
+        billingGroup: "gpt优惠池",
+      });
+    });
   });
 
   it("只有一个方案：不用挑，但也写出省多少", async () => {
@@ -1335,12 +1365,10 @@ describe("接入：选应用、选人、点一下", () => {
     });
     await ready();
     fireEvent.click(screen.getByTestId("kaifan-join-strategy-value"));
-    fireEvent.click(screen.getByRole("button", { name: /橘子 CLAUDE/ }));
     fireEvent.change(screen.getByTestId("kaifan-join-plan-select"), {
       target: { value: "promo" },
     });
-    // 选小鲸时自动注入 promo 可用的型号；没有 promo 的型号带不上。
-    fireEvent.click(screen.getByRole("button", { name: /小鲸 DEEPSEEK/ }));
+    // 切到 promo 后，自动带上的小鲸只保留 promo 可用的型号；没有 promo 的型号带不上。
     fireEvent.click(screen.getByTestId("kaifan-join-role-expand-ds"));
     const boxes = within(alongBox()).getAllByRole("checkbox");
     expect(boxes).toHaveLength(1);
@@ -1526,6 +1554,243 @@ describe("接入：选应用、选人、点一下", () => {
       toolId: "claude_desktop",
       billingGroup: "promo",
     });
+  });
+
+  it("已选标签条的默认主用支持点 × 取消：自动由下一个模型顶替默认并清除失效旧方案，只剩一个时隐藏 ×", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6-astra", [
+          ["default", 0.85],
+          ["gpt特价-不降智", 0.15],
+        ]),
+        rated("gpt-6.1-sol", [
+          ["default", 0.85],
+          ["gpt企业级号池", 0.3],
+          ["gpt特价-不降智", 0.15],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("gpt企业级号池")[0],
+          modelId: "gpt-6-astra",
+          models: [{ modelId: "gpt-6.1-sol", billingGroup: "gpt企业级号池" }],
+        },
+      ],
+    });
+    await ready();
+    // 失效旧方案：下拉框明确标示「已不提供」，且三个选路策略按钮均不高亮以免矛盾
+    const planSelect = screen.getByTestId("kaifan-join-plan-select");
+    expect(planSelect).toHaveAttribute("data-gone", "");
+    expect(planSelect).toHaveTextContent("gpt企业级号池（已不提供）");
+    expect(screen.getByTestId("kaifan-join-strategy-quality")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("kaifan-join-strategy-cheap")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(screen.getByTestId("kaifan-join-strategy-value")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    // 点默认胶囊上的 × 取消 GPT-6 Astra：GPT-6.1 Sol 顶替为默认，失效下拉框消失，只剩 1 个模型时不再显示 ×
+    fireEvent.click(screen.getByLabelText("取消带上 GPT-6 Astra"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 1 个",
+    );
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    expect(screen.queryByLabelText("取消带上 GPT-6.1 Sol")).toBeNull();
+    expect(screen.getByRole("button", { name: /阿青 GPT/ })).toHaveTextContent(
+      "GPT-6.1 Sol",
+    );
+
+    answer("ready", "configuration_ready");
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "gpt-6.1-sol",
+      billingGroup: "gpt企业级号池",
+      models: [{ modelId: "gpt-6.1-sol", billingGroup: "gpt企业级号池" }],
+    });
+  });
+
+  it("多模型应用（含已接入过 1 个模型的 WorkBuddy）打开时默认选中「一键带齐各家热门」补齐其他厂商", async () => {
+    found([target("workbuddy")]);
+    setup({
+      initialApp: "workbuddy",
+      current: "gpt",
+      models: [
+        rated("gpt-6.2-astra", [["gpt企业级号池", 0.3]]),
+        rated("claude-fable-5-2", [["ccmax", 0.2]]),
+        rated("gemini-4-neon", [["default", 0.5]]),
+        rated("glm-5.3", [["default", 0.3]]),
+      ],
+      connections: [
+        {
+          ...savedOn("gpt企业级号池")[0],
+          toolId: "workbuddy",
+          modelId: "gpt-6.2-astra",
+          models: [],
+        },
+      ],
+    });
+    await ready();
+    expect(
+      screen.getByTestId("kaifan-join-preset-recommended"),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 4 个",
+    );
+    // 已接入过的主用模型和补齐的热门模型都支持点 × 取消
+    fireEvent.click(screen.getByLabelText("取消带上 GPT-6.2 Astra"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 3 个",
+    );
+    fireEvent.click(screen.getByLabelText("取消带上 GLM-5.3"));
+    expect(screen.getByTestId("kaifan-join-total-count")).toHaveTextContent(
+      "共 2 个",
+    );
+    expect(
+      screen.getByTestId("kaifan-join-preset-recommended"),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("旧方案下架后推荐新方案照当前选路策略挑，不硬推高价的标准分组（default），点策略按钮也能直接清掉旧方案", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6-astra", [
+          ["default", 0.85],
+          ["gpt特价-不降智", 0.15],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("gpt企业级号池")[0],
+          modelId: "gpt-6-astra",
+          models: [],
+        },
+      ],
+    });
+    await ready();
+    // 直接点接入：按策略避开 default，推荐 gpt特价-不降智
+    fireEvent.click(go());
+    await waitFor(() =>
+      expect(says()).toContain("换成「gpt特价-不降智」可以接"),
+    );
+    answer("ready", "configuration_ready");
+    fireEvent.click(
+      screen.getByRole("button", { name: "换成「gpt特价-不降智」接入" }),
+    );
+    await waitFor(() => expect(activate).toHaveBeenCalled());
+    expect(activate.mock.calls[0][0]).toMatchObject({
+      modelId: "gpt-6-astra",
+      billingGroup: "gpt特价-不降智",
+    });
+  });
+
+  it("旧方案失效时点一下选路策略按钮，立刻按策略切到有效方案并亮起该策略", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6-astra", [
+          ["default", 0.85],
+          ["gpt特价-不降智", 0.15],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("gpt企业级号池")[0],
+          modelId: "gpt-6-astra",
+          models: [],
+        },
+      ],
+    });
+    await ready();
+    const qualityBtn = screen.getByTestId("kaifan-join-strategy-quality");
+    expect(qualityBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(qualityBtn);
+    expect(qualityBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("kaifan-join-plan-select")).toHaveValue(
+      "gpt特价-不降智",
+    );
+    expect(screen.getByTestId("kaifan-join-plan-select")).not.toHaveAttribute(
+      "data-gone",
+    );
+  });
+
+  it("跨站旧连接的失效分组不污染当前站；取消再重选厂商不会弹回已失效的旧模型", async () => {
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6-astra", [
+          ["default", 0.85],
+          ["gpt特价-不降智", 0.15],
+        ]),
+        rated("gpt-6.1-sol", [
+          ["default", 0.85],
+          ["gpt企业级号池", 0.3],
+          ["gpt特价-不降智", 0.15],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("gpt企业级号池")[0],
+          lineId: "station:other.example" as ToolConnection["lineId"],
+          modelId: "gpt-6-astra",
+          models: [],
+        },
+      ],
+    });
+    await ready();
+    // 另一个站的旧分组不应触发本站点 gone
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-strategy-quality")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    cleanup();
+
+    // 同站旧连接失效时，取消再重新勾选该厂商：挑该厂商当前有效分组里的模型，不弹回失效的 gpt-6-astra
+    setup({
+      initialApp: "codex_desktop",
+      current: "gpt",
+      models: [
+        rated("gpt-6-astra", [
+          ["default", 0.85],
+          ["gpt特价-不降智", 0.15],
+        ]),
+        rated("gpt-6.1-sol", [
+          ["default", 0.85],
+          ["gpt企业级号池", 0.3],
+          ["gpt特价-不降智", 0.15],
+        ]),
+      ],
+      connections: [
+        {
+          ...savedOn("gpt企业级号池")[0],
+          modelId: "gpt-6-astra",
+          models: [{ modelId: "gpt-6.1-sol", billingGroup: "gpt企业级号池" }],
+        },
+      ],
+    });
+    await ready();
+    const gptCard = screen.getByRole("button", { name: /阿青 GPT/ });
+    // 取消勾选阿青，再重新勾选阿青
+    fireEvent.click(gptCard);
+    fireEvent.click(gptCard);
+    expect(screen.queryByTestId("kaifan-join-plan-select")).toBeNull();
+    expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+      "GPT-6.1 Sol",
+    );
   });
 
   describe("客户端专属价的方案", () => {
@@ -2035,6 +2300,7 @@ describe("接入：选应用、选人、点一下", () => {
       billingGroup: "default",
       models: [
         { modelId: "claude-sonnet-4-5-20250929", billingGroup: "default" },
+        { modelId: "deepseek-v4-flash", billingGroup: "default" },
       ],
     });
     // 接入用的是安装报回来的那一处，并带着那次安装的凭证；内容和安装时说好的一样。
@@ -2226,12 +2492,18 @@ describe("接入：选应用、选人、点一下", () => {
     expect(screen.getByRole("button", { name: /Codex/ })).toHaveTextContent(
       "橘子",
     );
-    expect(go()).toHaveTextContent("让橘子去接入");
+    expect(screen.getByTestId("kaifan-join-summary")).toHaveTextContent(
+      "橘子 去 Claude Desktop 干活",
+    );
+    expect(go()).toHaveTextContent("一键接入 2 个模型");
   });
 
   it("装了的都接好了：照旧选第一个，说清已经有人在那儿", async () => {
     found([target("codex_desktop")]);
-    setup({ connections: savedOn("default") });
+    setup({
+      models: [model("claude-sonnet-4-5-20250929")],
+      connections: savedOn("default"),
+    });
     await ready();
     expect(screen.getByRole("button", { name: /Codex/ })).toHaveAttribute(
       "aria-pressed",
@@ -2292,7 +2564,7 @@ describe("接入：选应用、选人、点一下", () => {
       })),
     });
     await ready();
-    expect(go()).toHaveTextContent("让橘子去接入");
+    expect(go()).toHaveTextContent("一键接入 2 个模型");
     expect(screen.queryByText("在这儿")).toBeNull();
   });
 
@@ -2620,6 +2892,159 @@ describe("接入：应用多了不堆在一起", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /没复制上.*自己复制/,
     );
+  });
+
+  it("Codex 和 Claude Code 在站点有生图模型分组时默认勾选并注入生图 MCP，取消勾选或无生图分组时不注入", async () => {
+    const imageModel: AccountModel = {
+      id: "gpt-image-2",
+      description: "",
+      billingMode: "per_request",
+      supportedEndpointTypes: ["openai", "image-generation"],
+      pricingAvailable: true,
+      officialInputCnyPerMillion: "",
+      officialOutputCnyPerMillion: "",
+      actualInputCnyPerMillion: "",
+      actualOutputCnyPerMillion: "",
+      billing: {
+        groups: [{ id: "image生图分组", description: "", ratio: 1 }],
+        baseInputUsd: null,
+        baseOutputUsd: null,
+        requestUsd: 0.04,
+        expression: "",
+      },
+    };
+    const modelsWithImageGroup = [
+      ...MODELS.filter((m) => m.id !== "gpt-image-2"),
+      imageModel,
+    ];
+    found([
+      target("codex_desktop"),
+      target("claude_code"),
+      target("workbuddy"),
+    ]);
+    const onJoined = vi.fn();
+    setup({
+      initialApp: "codex_desktop",
+      models: modelsWithImageGroup,
+      onJoined,
+    });
+    await ready();
+    const toggle = screen.getByTestId(
+      "kaifan-join-image-mcp-toggle",
+    ) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByTestId("kaifan-join-image-mcp")).toHaveTextContent(
+      "gpt-image-2",
+    );
+
+    activate.mockResolvedValueOnce({
+      requestId: "req-img-1",
+      schemaVersion: 6,
+      status: "ready",
+      toolId: "codex_desktop",
+      modelId: "claude-sonnet-4-5-20250929",
+      billingGroup: "default",
+      observedAtEpochMs: 1,
+      reasonCode: "configuration_ready",
+      skipped: [],
+      imageMcp: "connected",
+    } as ToolActivationProjection);
+    fireEvent.click(go());
+    await waitFor(() => expect(onJoined).toHaveBeenCalledTimes(1));
+    expect(activate.mock.calls.at(-1)![0]).toMatchObject({
+      toolId: "codex_desktop",
+      imageMcp: {
+        defaultModel: "gpt-image-2",
+        models: [
+          {
+            modelId: "gpt-image-2",
+            billingGroup: "image生图分组",
+            protocol: "openai_images",
+            supportedEndpointTypes: ["openai", "image-generation"],
+          },
+        ],
+      },
+    });
+    expect(onJoined).toHaveBeenCalledWith(
+      expect.objectContaining({ imageMcp: "connected" }),
+    );
+    cleanup();
+
+    // 取消勾选后不带 imageMcp
+    setup({
+      initialApp: "claude_code",
+      models: modelsWithImageGroup,
+    });
+    await ready();
+    const ccToggle = screen.getByTestId(
+      "kaifan-join-image-mcp-toggle",
+    ) as HTMLInputElement;
+    expect(ccToggle.checked).toBe(true);
+    fireEvent.click(ccToggle);
+    expect(ccToggle.checked).toBe(false);
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalledTimes(2));
+    expect(activate.mock.calls.at(-1)![0]).not.toHaveProperty("imageMcp");
+
+    // 切到 WorkBuddy 不展示生图 MCP 勾选框
+    fireEvent.click(screen.getByRole("button", { name: /^WorkBuddy/ }));
+    expect(screen.queryByTestId("kaifan-join-image-mcp-toggle")).toBeNull();
+  });
+
+  it("站点没有生图模型分组时，Codex 不显示生图 MCP 选项且不发送 imageMcp", async () => {
+    found([target("codex_desktop")]);
+    setup({ initialApp: "codex_desktop", models: MODELS });
+    await ready();
+    expect(screen.queryByTestId("kaifan-join-image-mcp-toggle")).toBeNull();
+    fireEvent.click(go());
+    await waitFor(() => expect(activate).toHaveBeenCalledTimes(1));
+    expect(activate.mock.calls.at(-1)![0]).not.toHaveProperty("imageMcp");
+  });
+
+  it("完成页在生图 MCP 注入成功或失败时分别给出提示", () => {
+    const { rerender } = render(
+      <Reveal
+        joined={{
+          toolId: "codex_desktop",
+          who: "gpt",
+          modelId: "gpt-5.4",
+          opened: true,
+          terminal: false,
+          skipped: [],
+          imageMcp: "connected",
+        }}
+        opening={false}
+        openFailed={false}
+        onOpen={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("kaifan-reveal-image-mcp")).toHaveTextContent(
+      "yeschoy-image",
+    );
+    expect(screen.queryByTestId("kaifan-reveal-image-mcp-failed")).toBeNull();
+
+    rerender(
+      <Reveal
+        joined={{
+          toolId: "claude_code",
+          who: "cla",
+          modelId: "claude-sonnet-4-5-20250929",
+          opened: true,
+          terminal: true,
+          skipped: [],
+          imageMcp: "failed",
+        }}
+        opening={false}
+        openFailed={false}
+        onOpen={vi.fn()}
+        onHome={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("kaifan-reveal-image-mcp")).toBeNull();
+    expect(
+      screen.getByTestId("kaifan-reveal-image-mcp-failed"),
+    ).toHaveTextContent("生图 MCP");
   });
 });
 

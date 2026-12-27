@@ -152,11 +152,126 @@ export function modelDisplayName(id: string): string {
   return resolveProfile(id)?.displayName ?? humanizeModelId(id);
 }
 
-// Image generation is not a chat/agent model. Do not hide vision-capable chat.
-export function isImageGenerationModel(id: string): boolean {
-  return /^(?:gpt-image(?:-|$)|dall-e(?:-|$))/.test(
-    id.toLowerCase().split("/").at(-1) ?? "",
+// 识别 new-api / one-api 中转站生图模型：
+// 1. 先按已知生图模型族规则匹配；
+// 2. 再结合站点下发的 supported_endpoint_types（image-generation / openai-image / midjourney 等）；
+// 3. 当渠道混合声明 ["openai", "image-generation"] 时，用对话/音频/向量模型排除表避免误抓 gpt-4o、claude 等。
+const IMAGE_MODEL_PATTERN =
+  /^(?:gpt-image(?:[-._]|$)|dall-e(?:[-._]|$)|gpt-4o-image(?:[-._]|$)|sora[-_]image(?:[-._]|$)|flux(?:[-._]|$)|imagen(?:[-._]|$)|midjourney(?:[-._]|$)|mj(?:[-_]|$)|niji(?:[-._]|$)|stable-diffusion(?:[-._]|$)|sdxl(?:[-._]|$)|sd-?3(?:\.|-|$)|ideogram(?:[-._]|$)|recraft(?:[-._]|$)|kolors(?:[-._]|$)|kling-image(?:[-._]|$)|seedream(?:[-._]|$)|doubao-seedream|seededit(?:[-._]|$)|doubao-seededit|jimeng(?:[-._]|$)|cogview(?:[-._]|$)|wanx(?:[-._]|$)|wan2\.[0-9a-z.-]*-(?:t2i|i2i)|qwen-image(?:[-._]|$)|z-image(?:[-._]|$)|hunyuan-image(?:[-._]|$)|grok-[0-9]+-image|grok-imagine|hidream(?:[-._]|$)|playground-v|gemini-[a-z0-9.-]+-image(?:[-._]|$)|nano-banana)/;
+
+// 语音、向量、重排、内容审核模型绝不可能是生图接口，即使站点渠道误标了 image-generation 也排除。
+const ALWAYS_NON_IMAGE_PATTERN =
+  /^(?:whisper|tts-|text-embedding|embedding|bge-|rerank|jina-rerank|omni-moderation|text-moderation)/;
+
+// 明确属于文本/对话/推理的模型族：当 new-api 混合渠道同时挂了 ["openai", "image-generation"] 时不误抓为生图；
+// 若站点为独立生图渠道仅声明 image-generation/midjourney（如自定义别名 doubao-art），仍允许放行。
+const CHAT_MODEL_PATTERN =
+  /^(?:gpt-3\.5|gpt-4(?:$|-turbo|-vision|-o(?:-mini|-audio|-realtime|-search|-transcribe)?$)|gpt-4o(?:-mini|-audio|-realtime|-search|-transcribe)?(?:-\d{4}|$)|gpt-4\.[0-9]|gpt-5|chatgpt-|o1(?:[-._]|$)|o3(?:[-._]|$)|o4(?:[-._]|$)|claude-|deepseek-|gemini-|qwen|glm-|kimi-|moonshot-|doubao-|grok-|llama|mistral|mixtral|codestral)/;
+
+const IMAGE_ENDPOINTS = new Set([
+  "image-generation",
+  "openai-image",
+  "images",
+  "image",
+  "dall-e",
+  "midjourney",
+  "mj",
+]);
+
+export type ImageProtocol = "openai_images" | "mj_async";
+
+export type ImageDetectionSource = "endpoint" | "rule" | "endpoint_and_rule";
+
+export interface ImageModelClassification {
+  isImage: boolean;
+  source: ImageDetectionSource | null;
+  protocol: ImageProtocol;
+}
+
+/** 与后端 `image_mcp_credentials::infer_protocol` 保持一致的生图协议推断。 */
+export function inferImageProtocol(
+  id: string,
+  supportedEndpointTypes?: readonly string[],
+): ImageProtocol {
+  const bare = (id.toLowerCase().split("/").at(-1) ?? "").trim();
+  if (
+    bare === "mj" ||
+    bare.startsWith("mj_") ||
+    bare.startsWith("mj-") ||
+    bare.startsWith("midjourney") ||
+    bare === "niji" ||
+    bare.startsWith("niji_") ||
+    bare.startsWith("niji-") ||
+    bare.includes("midjourney")
+  ) {
+    return "mj_async";
+  }
+  if (
+    supportedEndpointTypes?.some((ep) => {
+      const lower = ep.toLowerCase();
+      return (
+        lower === "midjourney" || lower === "mj" || lower.includes("midjourney")
+      );
+    })
+  ) {
+    return "mj_async";
+  }
+  return "openai_images";
+}
+
+/** 综合模型名规则与 new-api 端点元数据，判断是否为生图模型并给出识别来源与默认协议。 */
+export function classifyImageModel(
+  id: string,
+  supportedEndpointTypes?: readonly string[],
+): ImageModelClassification {
+  const bare = (id.toLowerCase().split("/").at(-1) ?? "").trim();
+  const protocol = inferImageProtocol(id, supportedEndpointTypes);
+  if (!bare) {
+    return { isImage: false, source: null, protocol };
+  }
+
+  const normalizedEndpoints = (supportedEndpointTypes ?? [])
+    .map((ep) => ep.trim().toLowerCase())
+    .filter((ep) => ep.length > 0);
+  const hasImageEndpoint = normalizedEndpoints.some((ep) =>
+    IMAGE_ENDPOINTS.has(ep),
   );
+  const onlyImageEndpoints =
+    normalizedEndpoints.length > 0 &&
+    normalizedEndpoints.every((ep) => IMAGE_ENDPOINTS.has(ep));
+
+  const ruleMatch = IMAGE_MODEL_PATTERN.test(bare);
+  if (ruleMatch) {
+    return {
+      isImage: true,
+      source: hasImageEndpoint ? "endpoint_and_rule" : "rule",
+      protocol,
+    };
+  }
+
+  if (ALWAYS_NON_IMAGE_PATTERN.test(bare)) {
+    return { isImage: false, source: null, protocol };
+  }
+
+  // 站点明确仅声明了生图端点（无 openai/anthropic 等对话端点）：认定为生图模型。
+  if (onlyImageEndpoints) {
+    return { isImage: true, source: "endpoint", protocol };
+  }
+
+  // 混合渠道声明了 image-generation（例如 ["openai", "image-generation"]）：
+  // 排除明确对话/推理模型后，认定为站点自定义生图模型。
+  if (hasImageEndpoint && !CHAT_MODEL_PATTERN.test(bare)) {
+    return { isImage: true, source: "endpoint", protocol };
+  }
+
+  return { isImage: false, source: null, protocol };
+}
+
+export function isImageGenerationModel(
+  id: string,
+  supportedEndpointTypes?: readonly string[],
+): boolean {
+  return classifyImageModel(id, supportedEndpointTypes).isImage;
 }
 
 export interface ModelCapabilities {

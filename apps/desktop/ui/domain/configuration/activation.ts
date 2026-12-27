@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import type { AccountLineId } from "../account/lineId";
+import type { AutoImageMcpInput } from "../image-mcp/imageMcpApi";
 import { hasExactKeys, isRecord } from "../../platform/ipc/contract";
 import { invoke } from "../../platform/ipc/invoke";
 import { nextRequestId } from "../../platform/ipc/requestId";
@@ -142,9 +143,18 @@ export interface SkippedBinding extends ModelBinding {
   reasonCode: string;
 }
 
+export const ACTIVATION_IMAGE_MCP_STATUSES = [
+  "none",
+  "connected",
+  "failed",
+] as const;
+
+export type ActivationImageMcpStatus =
+  (typeof ACTIVATION_IMAGE_MCP_STATUSES)[number];
+
 export interface ToolActivationProjection {
   requestId: string;
-  schemaVersion: 3 | 4 | 5;
+  schemaVersion: 3 | 4 | 5 | 6;
   status: ToolActivationStatus;
   toolId: ActivationToolId;
   modelId: string;
@@ -153,6 +163,7 @@ export interface ToolActivationProjection {
   reasonCode: string;
   models?: ModelBinding[];
   skipped?: SkippedBinding[];
+  imageMcp?: ActivationImageMcpStatus;
 }
 
 export const ACTIVATION_PROGRESS_EVENT = "yeschoy://activation-progress";
@@ -329,8 +340,8 @@ export function decodeToolActivation(
 ): ToolActivationProjection | null {
   if (!isRecord(value)) return null;
   if (
-    // 4 起带 `models`，5 起多带一个 `skipped`。`exactKeys` 是键集精确比对，
-    // 所以每加一个字段都必须升版本 —— 不能在旧版本号上悄悄多带一个键。
+    // 4 起带 `models`，5 起带 `skipped`，6 起带 `imageMcp`。`exactKeys` 是键集精确
+    // 比对，所以每加一个字段都必须升版本 —— 不能在旧版本号上悄悄多带一个键。
     !hasExactKeys(value, [
       "requestId",
       "schemaVersion",
@@ -342,9 +353,10 @@ export function decodeToolActivation(
       "reasonCode",
       ...(Number(value.schemaVersion) >= 4 ? ["models"] : []),
       ...(Number(value.schemaVersion) >= 5 ? ["skipped"] : []),
+      ...(Number(value.schemaVersion) >= 6 ? ["imageMcp"] : []),
     ]) ||
     value.requestId !== requestId ||
-    ![3, 4, 5].includes(Number(value.schemaVersion)) ||
+    ![3, 4, 5, 6].includes(Number(value.schemaVersion)) ||
     (Number(value.schemaVersion) >= 4 &&
       (!decodeModelBindings(value.models) ||
         !(value.models as ModelBinding[]).some(
@@ -354,6 +366,10 @@ export function decodeToolActivation(
         ))) ||
     (Number(value.schemaVersion) >= 5 &&
       !decodeSkippedBindings(value.skipped)) ||
+    (Number(value.schemaVersion) >= 6 &&
+      !ACTIVATION_IMAGE_MCP_STATUSES.includes(
+        value.imageMcp as ActivationImageMcpStatus,
+      )) ||
     !TOOL_ACTIVATION_STATUSES.includes(value.status as ToolActivationStatus) ||
     !ACTIVATION_TOOL_IDS.includes(value.toolId as ActivationToolId) ||
     !safeText(value.modelId, 200, false) ||
@@ -397,6 +413,8 @@ export async function activateDesktopTool(input: {
   installationJobId?: string;
   restartRunningApp?: boolean;
   displaceClaudeLogin?: boolean;
+  /** 可选：接入 Codex / Claude Code 时顺带注入生图 MCP。 */
+  imageMcp?: AutoImageMcpInput;
   /** 挑中的这一份在终端里打开：打开那一步可能在等人选文件夹。不发给后端。 */
   opensInTerminal?: boolean;
   onRequestId?: (requestId: string) => void;
@@ -427,6 +445,7 @@ export async function activateDesktopTool(input: {
         : {}),
       ...(input.restartRunningApp ? { restartRunningApp: true } : {}),
       ...(input.displaceClaudeLogin ? { displaceClaudeLogin: true } : {}),
+      ...(input.imageMcp ? { imageMcp: input.imageMcp } : {}),
     },
   });
   let live = true;

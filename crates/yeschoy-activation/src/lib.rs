@@ -24,5 +24,9 @@ use yeschoy_tools::{tool_adapters, tool_discovery};
 pub mod claude_login_takeover;
 mod codex_history_takeover;
 pub mod exit_restore;
+pub mod image_mcp_activation;
+/// 进程内接入、还原、生图 MCP 写入与启动恢复共用的互斥锁。
+pub static ACTIVATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub mod open_connection;
 pub mod tool_activation;

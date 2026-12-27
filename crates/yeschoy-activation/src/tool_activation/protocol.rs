@@ -219,8 +219,10 @@ const ENDPOINT_ANTHROPIC: &str = "anthropic";
 ///
 /// - Codex：分组有 Responses 入口。
 /// - Claude Code / Claude 桌面版：分组有 Anthropic 入口。
-/// - WorkBuddy（Chat、Responses 都会说）：GPT 系型号且分组有 Responses 入口时用
-///   Responses，否则分组有 Chat 入口就用 Chat，只有 Responses 入口就用 Responses。
+/// - WorkBuddy（Chat、Responses 都会说）：分组有 Chat 入口就优先用 Chat，只有
+///   Responses 入口时才用 Responses（WorkBuddy 内置的 `@openai/agents` SDK 在
+///   Responses 模式收尾时会用严格 Zod schema 校验 `usage.input_tokens_details`，
+///   中转站附带嵌套对象时会直接抛错中断整轮对话）。
 /// - Cursor++（Chat、Anthropic 都会说）：Claude 系型号且分组有 Anthropic 入口时用
 ///   Anthropic，否则分组有 Chat 入口就用 Chat，只有 Anthropic 入口就用 Anthropic。
 ///
@@ -261,11 +263,13 @@ pub(super) fn group_native_transport(
             }?;
             Some(ModelTransport::Claude(transport))
         }
+        // WorkBuddy 内置的 `@openai/agents` SDK 在 Responses 模式收尾时会用严格 Zod schema
+        // 校验 `usage.input_tokens_details`（要求值全为数字），中转站若带嵌套对象（如
+        // `cache_write_tokens_details`）会直接抛出 ZodError 并中断整轮对话；Chat 模式只
+        // 显式读 `cached_tokens` 数值字段，不受影响。因此只要分组有 Chat 入口就优先走 Chat，
+        // 仅纯 Responses 渠道回退到 Responses。
         "workbuddy" => {
-            let gpt = model_family(model_id) == ModelFamily::OpenAiResponses;
-            let transport = if gpt && declares(ENDPOINT_RESPONSES) {
-                WorkBuddyTransport::Responses
-            } else if declares(ENDPOINT_CHAT) {
+            let transport = if declares(ENDPOINT_CHAT) {
                 WorkBuddyTransport::ChatCompletions
             } else if declares(ENDPOINT_RESPONSES) {
                 WorkBuddyTransport::Responses
@@ -330,20 +334,14 @@ pub(super) fn claude_transport_from_ordered_probes(
 }
 
 /// WorkBuddy 的协议探测结论：
-/// - GPT-5/6/Codex/o 系列先问 `/v1/responses`，受理就用 Responses；
-/// - 其余模型先问 `/v1/chat/completions`，只有明确被拒且 `/v1/responses` 明确受理才切 Responses。
+/// 统一先问 `/v1/chat/completions`，只有明确被拒且 `/v1/responses` 明确受理才切 Responses。
+/// （WorkBuddy 的 Responses 模式在中转站扩展嵌套 `usage` 字段时会抛 ZodError 中断，
+/// 因此仅纯 Responses 渠道回退到 Responses。）
 pub(super) fn workbuddy_transport_from_probes(
-    model_id: &str,
-    first: ProbeOutcome,
-    second: Option<ProbeOutcome>,
+    chat: ProbeOutcome,
+    responses: Option<ProbeOutcome>,
 ) -> WorkBuddyTransport {
-    if model_family(model_id) == ModelFamily::OpenAiResponses {
-        if first == ProbeOutcome::Accepted {
-            WorkBuddyTransport::Responses
-        } else {
-            WorkBuddyTransport::ChatCompletions
-        }
-    } else if first == ProbeOutcome::Rejected && second == Some(ProbeOutcome::Accepted) {
+    if chat == ProbeOutcome::Rejected && responses == Some(ProbeOutcome::Accepted) {
         WorkBuddyTransport::Responses
     } else {
         WorkBuddyTransport::ChatCompletions
@@ -494,6 +492,10 @@ mod tests {
         );
         assert_eq!(
             workbuddy("gpt-6-astra", &gpt_pool),
+            wb(WorkBuddyTransport::ChatCompletions)
+        );
+        assert_eq!(
+            workbuddy("gpt-6-astra", &endpoints(&["openai-response"])),
             wb(WorkBuddyTransport::Responses)
         );
         assert_eq!(
@@ -620,28 +622,28 @@ mod tests {
     }
 
     #[test]
-    fn workbuddy_probe_decisions_select_responses_for_codex_and_responses_only_models() {
+    fn workbuddy_probe_decisions_prefer_chat_and_fallback_only_for_responses_only_models() {
         use ProbeOutcome::{Accepted, Inconclusive, Rejected};
 
         assert_eq!(
-            workbuddy_transport_from_probes("gpt-5.3-codex", Accepted, None),
+            workbuddy_transport_from_probes(Accepted, None),
+            WorkBuddyTransport::ChatCompletions
+        );
+        assert_eq!(
+            workbuddy_transport_from_probes(Inconclusive, None),
+            WorkBuddyTransport::ChatCompletions
+        );
+        assert_eq!(
+            workbuddy_transport_from_probes(Rejected, Some(Accepted)),
             WorkBuddyTransport::Responses
         );
         assert_eq!(
-            workbuddy_transport_from_probes("gpt-5.3-codex", Rejected, None),
+            workbuddy_transport_from_probes(Rejected, Some(Rejected)),
             WorkBuddyTransport::ChatCompletions
         );
         assert_eq!(
-            workbuddy_transport_from_probes("gpt-5.3-codex", Inconclusive, None),
+            workbuddy_transport_from_probes(Rejected, Some(Inconclusive)),
             WorkBuddyTransport::ChatCompletions
-        );
-        assert_eq!(
-            workbuddy_transport_from_probes("deepseek-chat", Accepted, None),
-            WorkBuddyTransport::ChatCompletions
-        );
-        assert_eq!(
-            workbuddy_transport_from_probes("custom-responses-only", Rejected, Some(Accepted)),
-            WorkBuddyTransport::Responses
         );
     }
 }

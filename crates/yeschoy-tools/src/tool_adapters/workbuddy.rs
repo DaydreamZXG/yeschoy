@@ -20,6 +20,12 @@ const VENDOR: &str = "野菜API";
 const VENDOR_MARK: &str = "YesChoy";
 /// 国内版用 `~/.workbuddy`，海外版（WorkBuddy AI）用 `~/.workbuddy-ai`。
 const CONFIG_DIRS: [&str; 2] = [".workbuddy", ".workbuddy-ai"];
+/// WorkBuddy 查找配置目录时按顺序优先看这两个环境变量（前者优先于后者），
+/// 均未设置时才回退到 `~/.workbuddy` / `~/.workbuddy-ai`。
+const CONFIG_DIR_VARIABLES: [&str; 2] = ["WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"];
+/// WorkBuddy 界面与会话配置识别的思考档位；目录里的 `none` / `adaptive` / `ultra`
+/// 不属于 WorkBuddy 的档位枚举，不原样写进 `reasoning.supportedEfforts`。
+const WORKBUDDY_EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 struct ExpectedModel {
     id: String,
@@ -110,6 +116,8 @@ fn apply_profile(model: &mut Map<String, Value>, id: &str) {
         "supportsToolCall",
         "supportsImages",
         "supportsReasoning",
+        "onlyReasoning",
+        "reasoning",
         "maxInputTokens",
         "maxOutputTokens",
     ] {
@@ -127,10 +135,45 @@ fn apply_profile(model: &mut Map<String, Value>, id: &str) {
                 .is_some_and(|items| items.iter().any(|item| item == "image"))
                 .into(),
         );
-        model.insert(
-            "supportsReasoning".into(),
-            (!profile.reasoning_levels.is_empty()).into(),
-        );
+        let supports_reasoning = !profile.reasoning_levels.is_empty();
+        model.insert("supportsReasoning".into(), supports_reasoning.into());
+        if supports_reasoning {
+            let can_disable = profile.reasoning_levels.iter().any(|level| level == "none");
+            if !can_disable {
+                model.insert("onlyReasoning".into(), true.into());
+            }
+            let mut efforts = Vec::new();
+            for level in &profile.reasoning_levels {
+                if WORKBUDDY_EFFORTS.contains(&level.as_str()) && !efforts.contains(level) {
+                    efforts.push(level.clone());
+                }
+            }
+            let mut reasoning = Map::new();
+            if !efforts.is_empty() {
+                reasoning.insert(
+                    "supportedEfforts".into(),
+                    efforts
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect::<Vec<_>>()
+                        .into(),
+                );
+            }
+            if let Some(default) = profile.default_reasoning.as_deref() {
+                if WORKBUDDY_EFFORTS.contains(&default)
+                    && (efforts.is_empty() || efforts.iter().any(|level| level == default))
+                {
+                    reasoning.insert("defaultEffort".into(), default.into());
+                }
+            }
+            if !can_disable {
+                reasoning.insert("canDisableThinking".into(), false.into());
+            }
+            if !reasoning.is_empty() {
+                model.insert("reasoning".into(), Value::Object(reasoning));
+            }
+        }
         if let Some(value) = profile.effective_context_window() {
             model.insert("maxInputTokens".into(), value.into());
         }
@@ -168,18 +211,29 @@ fn refreshed(bytes: &[u8]) -> Option<Vec<u8>> {
     changed.then_some(bytes)
 }
 
+fn is_ours(value: &Value) -> bool {
+    value.get("vendor").and_then(Value::as_str) == Some(VENDOR)
+}
+
 fn update_models(
     models: &mut Vec<Value>,
     credential: &ToolCredential,
-) -> Result<Vec<ExpectedModel>, ()> {
+) -> Result<(Vec<ExpectedModel>, BTreeSet<String>), ()> {
     let ids = credential.model_ids();
     let selected = ids.iter().collect::<std::collections::HashSet<_>>();
     let mut previous = std::collections::HashMap::<String, Value>::new();
+    let mut removed = BTreeSet::<String>::new();
     let mut retained = Vec::with_capacity(models.len() + ids.len());
     for value in std::mem::take(models) {
         let id = value.get("id").and_then(Value::as_str).map(str::to_owned);
-        if let Some(id) = id.filter(|id| selected.contains(id)) {
-            previous.entry(id).or_insert(value);
+        if let Some(id) = id.as_ref().filter(|id| selected.contains(*id)) {
+            previous.entry(id.clone()).or_insert(value);
+        } else if is_ours(&value) {
+            // 之前由 YesChoy 写入、本次取消勾选的型号同步清理，免得在 WorkBuddy 里残留失效密钥条目；
+            // 用户自己手配的其他 vendor 条目原样保留。
+            if let Some(id) = id {
+                removed.insert(id);
+            }
         } else {
             retained.push(value);
         }
@@ -206,7 +260,7 @@ fn update_models(
         });
     }
     *models = retained;
-    Ok(expected)
+    Ok((expected, removed))
 }
 
 /// Rendered catalog bytes, plus the expected per-model wire metadata written
@@ -216,18 +270,34 @@ type RenderedCatalog = (Vec<u8>, Vec<ExpectedModel>);
 fn render(existing: Option<&[u8]>, credential: &ToolCredential) -> Result<RenderedCatalog, ()> {
     let mut root = parse(existing)?;
     let expected = match &mut root {
-        Value::Array(models) => update_models(models, credential)?,
+        Value::Array(models) => update_models(models, credential)?.0,
         Value::Object(object) => {
             let models = object
                 .entry("models")
                 .or_insert_with(|| Value::Array(Vec::new()))
                 .as_array_mut()
                 .ok_or(())?;
-            let expected = update_models(models, credential)?;
+            let (expected, removed) = update_models(models, credential)?;
+            let still_present = if removed.is_empty() {
+                BTreeSet::new()
+            } else {
+                models
+                    .iter()
+                    .filter_map(|model| model.get("id").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+            };
             if let Some(available) = object
                 .get_mut("availableModels")
                 .and_then(Value::as_array_mut)
             {
+                if !removed.is_empty() {
+                    available.retain(|value| {
+                        value
+                            .as_str()
+                            .is_none_or(|id| !removed.contains(id) || still_present.contains(id))
+                    });
+                }
                 for item in &expected {
                     if !available
                         .iter()
@@ -254,9 +324,51 @@ fn model_array(root: &Value) -> Option<&Vec<Value>> {
     }
 }
 
-/// 按本机已经存在的配置目录决定写哪几份 `models.json`；两份都还没建过（刚装好还没打开）
-/// 时两边都写，确保不论用户装的是国内版 WorkBuddy 还是海外版 WorkBuddy AI，首次打开都能直接读到。
-fn catalog_paths(home: &Path) -> Vec<PathBuf> {
+fn validate_config_dir(raw: &std::ffi::OsStr) -> Result<Option<PathBuf>, AdapterFailure> {
+    let path = match raw.to_str() {
+        Some(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            PathBuf::from(trimmed)
+        }
+        None => {
+            let path = PathBuf::from(raw);
+            if path.as_os_str().is_empty() {
+                return Ok(None);
+            }
+            path
+        }
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(AdapterFailure::ExternalOverride);
+    }
+    Ok(Some(path))
+}
+
+fn configured_config_dir() -> Result<Option<PathBuf>, AdapterFailure> {
+    for variable in CONFIG_DIR_VARIABLES {
+        if let Some(raw) = crate::shell_environment::var_os(variable) {
+            if let Some(dir) = validate_config_dir(&raw)? {
+                return Ok(Some(dir));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// 按本机已经存在的配置目录决定写哪几份 `models.json`；若用户设置了
+/// `WORKBUDDY_CONFIG_DIR` / `CODEBUDDY_CONFIG_DIR` 则直接写该目录；两份默认目录
+/// 都还没建过（刚装好还没打开）时两边都写，确保国内版和海外版首次打开都能直接读到。
+fn catalog_paths_in(home: &Path, configured: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(dir) = configured {
+        return vec![dir.join("models.json")];
+    }
     let existing = CONFIG_DIRS
         .into_iter()
         .map(|dir| home.join(dir))
@@ -277,11 +389,20 @@ pub(crate) fn prepare_catalog(
     home: &Path,
     credential: &ToolCredential,
 ) -> Result<Prepared, AdapterFailure> {
+    let configured = configured_config_dir()?;
+    prepare_catalog_in(home, configured.as_deref(), credential)
+}
+
+fn prepare_catalog_in(
+    home: &Path,
+    configured: Option<&Path>,
+    credential: &ToolCredential,
+) -> Result<Prepared, AdapterFailure> {
     let base = crate::provider_presets::openai_base(&credential.origin);
     if base.starts_with("http://127.") || base.starts_with("http://localhost") {
         return Err(AdapterFailure::ConfigurationFailed("invalid_request"));
     }
-    let paths = catalog_paths(home);
+    let paths = catalog_paths_in(home, configured);
     let mut transaction = FileTransaction::default();
     let mut expected = Vec::new();
     for path in &paths {
@@ -386,15 +507,24 @@ impl Prepared {
     }
 }
 
-/// `~/.workbuddy/models.json` 或 `~/.workbuddy-ai/models.json`。第一次接入时我们新建它，
-/// 顶层是数组；之后 WorkBuddy 自己保存的是对象。
+fn is_catalog_with(path: &Path, configured: Option<&Path>) -> bool {
+    if path.file_name().is_none_or(|name| name != "models.json") {
+        return false;
+    }
+    if configured.is_some_and(|dir| path.parent() == Some(dir)) {
+        return true;
+    }
+    path.parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| CONFIG_DIRS.contains(&name))
+}
+
+/// `~/.workbuddy/models.json`、`~/.workbuddy-ai/models.json`，或 `WORKBUDDY_CONFIG_DIR` /
+/// `CODEBUDDY_CONFIG_DIR` 下的 `models.json`。第一次接入时我们新建它，顶层是数组；之后
+/// WorkBuddy 自己保存的是对象。
 pub(crate) fn is_catalog(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "models.json")
-        && path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| CONFIG_DIRS.contains(&name))
+    is_catalog_with(path, configured_config_dir().ok().flatten().as_deref())
 }
 
 fn json_string_set(value: Option<&Value>) -> BTreeSet<String> {
@@ -605,7 +735,14 @@ impl super::ToolAdapter for Adapter {
         super::Handoff::OpenUnlessRunning
     }
 
+    fn env_vars(&self) -> &'static [&'static str] {
+        &CONFIG_DIR_VARIABLES
+    }
+
     fn legacy_paths(&self, home: &Path) -> Result<Vec<PathBuf>, AdapterFailure> {
+        if let Some(dir) = configured_config_dir()? {
+            return Ok(vec![dir.join("models.json")]);
+        }
         Ok(CONFIG_DIRS
             .into_iter()
             .map(|dir| home.join(dir).join("models.json"))
@@ -773,6 +910,48 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_prunes_unselected_yeschoy_models_while_keeping_user_models() {
+        let source = serde_json::to_vec(&json!({
+            "models": [
+                {"id": "user-custom", "vendor": "Other", "apiKey": "user-key"},
+                {"id": "gpt-6.2-astra", "vendor": "Other", "apiKey": "user-dup-key"},
+                {"id": "gpt-6.2-astra", "vendor": VENDOR, "apiKey": "old-yeschoy-key"},
+                {"id": "removed-old", "vendor": VENDOR, "apiKey": "old-removed-key"}
+            ],
+            "availableModels": ["user-custom", "gpt-6.2-astra", "removed-old"]
+        }))
+        .unwrap();
+        let (bytes, _) = render(Some(&source), &credential()).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let models = value["models"].as_array().unwrap();
+        assert!(models
+            .iter()
+            .any(|m| m["id"] == "user-custom" && m["vendor"] == "Other"));
+        assert!(models
+            .iter()
+            .any(|m| m["id"] == "gpt-6.2-astra" && m["vendor"] == "Other"));
+        assert!(!models
+            .iter()
+            .any(|m| m["id"] == "gpt-6.2-astra" && m["vendor"] == VENDOR));
+        assert!(!models.iter().any(|m| m["id"] == "removed-old"));
+        assert!(models
+            .iter()
+            .any(|m| m["id"] == "gpt-6-astra" && m["vendor"] == VENDOR));
+        assert!(models
+            .iter()
+            .any(|m| m["id"] == "deepseek-v4.1-flash" && m["vendor"] == VENDOR));
+
+        let available = value["availableModels"].as_array().unwrap();
+        assert!(available.iter().any(|id| id == "user-custom"));
+        // 还有别家同 id 型号存在时，不删 availableModels 里的该 id。
+        assert!(available.iter().any(|id| id == "gpt-6.2-astra"));
+        // 仅由 YesChoy 写入且被取消勾选的型号，同步从 availableModels 移除。
+        assert!(!available.iter().any(|id| id == "removed-old"));
+        assert!(available.iter().any(|id| id == "gpt-6-astra"));
+        assert!(available.iter().any(|id| id == "deepseek-v4.1-flash"));
+    }
+
+    #[test]
     fn malformed_or_tampered_catalog_fails_closed() {
         assert!(render(Some(br#"{"models":"wrong"}"#), &credential()).is_err());
         let home = common::temporary_working_directory("workbuddy-tamper").unwrap();
@@ -860,5 +1039,107 @@ mod tests {
         assert!(!is_catalog(Path::new(
             "/Users/a/.workbuddy-ai/settings.json"
         )));
+        let custom = Path::new("/opt/workbuddy-custom");
+        assert!(is_catalog_with(
+            Path::new("/opt/workbuddy-custom/models.json"),
+            Some(custom)
+        ));
+        assert!(!is_catalog_with(
+            Path::new("/opt/workbuddy-custom/settings.json"),
+            Some(custom)
+        ));
+    }
+
+    #[test]
+    fn apply_profile_maps_reasoning_efforts_and_only_reasoning_from_catalog() {
+        // 不可关闭思考且含 defaultReasoning 与超出 WorkBuddy 枚举的 `ultra`：
+        // 写 onlyReasoning=true、canDisableThinking=false，并过滤掉 `ultra`。
+        let mut forced = Map::new();
+        apply_profile(&mut forced, "gpt-6.1-sol");
+        assert_eq!(forced.get("supportsReasoning"), Some(&json!(true)));
+        assert_eq!(forced.get("onlyReasoning"), Some(&json!(true)));
+        assert_eq!(
+            forced.get("reasoning"),
+            Some(&json!({
+                "supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+                "defaultEffort": "medium",
+                "canDisableThinking": false
+            }))
+        );
+
+        // 允许关闭思考（含 `none`）：不写 onlyReasoning 和 canDisableThinking，档位列表去掉 `none`。
+        let mut toggleable = Map::new();
+        apply_profile(&mut toggleable, "gpt-6-sol");
+        assert_eq!(toggleable.get("supportsReasoning"), Some(&json!(true)));
+        assert!(toggleable.get("onlyReasoning").is_none());
+        assert_eq!(
+            toggleable.get("reasoning"),
+            Some(&json!({
+                "supportedEfforts": ["low", "medium", "high", "xhigh", "max"],
+                "defaultEffort": "medium"
+            }))
+        );
+
+        // 仅含 `none` / `adaptive`：支持思考但无可映射档位，且允许关闭思考，不写空的 reasoning 对象。
+        let mut adaptive = Map::new();
+        apply_profile(&mut adaptive, "minimax-m3");
+        assert_eq!(adaptive.get("supportsReasoning"), Some(&json!(true)));
+        assert!(adaptive.get("onlyReasoning").is_none());
+        assert!(adaptive.get("reasoning").is_none());
+
+        // 非思考模型与未知模型会清掉残留的 onlyReasoning / reasoning。
+        let mut non_reasoning = Map::new();
+        non_reasoning.insert("onlyReasoning".into(), json!(true));
+        non_reasoning.insert("reasoning".into(), json!({"defaultEffort": "high"}));
+        apply_profile(&mut non_reasoning, "qwen3-coder-plus");
+        assert_eq!(non_reasoning.get("supportsReasoning"), Some(&json!(false)));
+        assert!(non_reasoning.get("onlyReasoning").is_none());
+        assert!(non_reasoning.get("reasoning").is_none());
+
+        let mut unknown = Map::new();
+        unknown.insert("onlyReasoning".into(), json!(true));
+        unknown.insert("reasoning".into(), json!({"defaultEffort": "high"}));
+        apply_profile(&mut unknown, "totally-unknown-model");
+        assert!(unknown.get("supportsReasoning").is_none());
+        assert!(unknown.get("onlyReasoning").is_none());
+        assert!(unknown.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn custom_config_dir_writes_only_configured_catalog_and_rejects_unsafe_paths() {
+        let home = common::temporary_working_directory("workbuddy-custom-dir").unwrap();
+        let custom_dir = home.join("custom-wb-dir");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        // 默认目录也存在，但指定了环境变量目录时只改自定义目录。
+        std::fs::create_dir_all(home.join(".workbuddy")).unwrap();
+
+        let mut prepared = prepare_catalog_in(&home, Some(&custom_dir), &credential()).unwrap();
+        assert_eq!(prepared.changes().len(), 1);
+        assert_eq!(prepared.changes()[0].path, custom_dir.join("models.json"));
+        prepared.commit().unwrap();
+        assert!(!home.join(".workbuddy/models.json").exists());
+        assert!(custom_dir.join("models.json").is_file());
+        prepared.rollback().unwrap();
+        assert!(!custom_dir.join("models.json").exists());
+
+        // 空白环境变量视作未设置；相对路径与含 `..` 的路径按外部覆盖拒掉。
+        assert_eq!(
+            validate_config_dir(std::ffi::OsStr::new("   ")).unwrap(),
+            None
+        );
+        assert_eq!(
+            validate_config_dir(custom_dir.as_os_str()).unwrap(),
+            Some(custom_dir.clone())
+        );
+        assert!(matches!(
+            validate_config_dir(std::ffi::OsStr::new("relative/workbuddy")),
+            Err(AdapterFailure::ExternalOverride)
+        ));
+        assert!(matches!(
+            validate_config_dir(std::ffi::OsStr::new("/tmp/workbuddy/../escape")),
+            Err(AdapterFailure::ExternalOverride)
+        ));
+
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

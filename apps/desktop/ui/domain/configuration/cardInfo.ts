@@ -462,6 +462,7 @@ export function chosenModel(
 const PREFERRED_MODELS: readonly string[] = [
   "claude-opus-5-6",
   "claude-opus-5.6",
+  "gpt-6.3-astra",
 ];
 
 /**

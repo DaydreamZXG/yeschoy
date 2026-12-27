@@ -89,7 +89,11 @@ export function deriveStage(input: StageInput): StageState {
   const models = signedIn ? input.models : undefined;
   // 画图的型号不能拿去接应用：名片和接入屏都不列它，首页点人数时也不算。
   const cast = models?.length
-    ? groupModels(models.filter((m) => !isImageGenerationModel(m.id)))
+    ? groupModels(
+        models.filter(
+          (m) => !isImageGenerationModel(m.id, m.supportedEndpointTypes),
+        ),
+      )
     : null;
   const connections = input.connections ?? [];
   const here = (c: ToolConnection) =>

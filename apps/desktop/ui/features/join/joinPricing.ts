@@ -37,7 +37,10 @@ import {
   characterOfModel,
   type RosterId,
 } from "../../domain/roster/roster";
-import { workerOf } from "../../domain/configuration/connectionState";
+import {
+  onOtherStation,
+  workerOf,
+} from "../../domain/configuration/connectionState";
 import { joinToolExtras } from "./tools";
 
 interface Input {
@@ -72,7 +75,11 @@ export function useJoinPricing({
 }: Input) {
   const { t } = useTranslation();
   const usable = useMemo(
-    () => models.filter((model) => !isImageGenerationModel(model.id)),
+    () =>
+      models.filter(
+        (model) =>
+          !isImageGenerationModel(model.id, model.supportedEndpointTypes),
+      ),
     [models],
   );
   const cast = useMemo(() => {
@@ -153,22 +160,28 @@ export function useJoinPricing({
       : (id: string) => plansOf(id).includes(group);
   };
 
+  const sameStationSaved =
+    saved && !onOtherStation(saved, lineId) ? saved : undefined;
   const ids = cast[who];
   const modelId =
     chosenModel && ids?.includes(chosenModel)
       ? chosenModel
-      : joinModel(who, ids, saved, picks, inRoleGroup(who));
+      : joinModel(who, ids, sameStationSaved, picks, inRoleGroup(who));
   const model = usable.find((item) => item.id === modelId);
-  // 这个应用里已经存过的型号和分组。分组决定价格，存过的原样沿用，不替用户换。
+  // 这个应用里已经存过的型号和分组。分组决定价格，存过的原样沿用，不替用户换；
+  // 接在别的站上的旧连接不算本站点存过的分组，避免跨站套用不存在的计费组。
   const remembered = useMemo(
     () =>
-      !saved || saved.state === "not_connected"
+      !sameStationSaved || sameStationSaved.state === "not_connected"
         ? []
         : [
-            { modelId: saved.modelId, billingGroup: saved.billingGroup },
-            ...(saved.models ?? []),
+            {
+              modelId: sameStationSaved.modelId,
+              billingGroup: sameStationSaved.billingGroup,
+            },
+            ...(sameStationSaved.models ?? []),
           ].filter((item) => item.modelId && item.billingGroup),
-    [saved],
+    [sameStationSaved],
   );
   // 存过的方案站点还给不给，决定了能不能原样再用。不给了也不替用户换：
   // 先问一句，他点了头才用新的（`approved`）。
@@ -222,8 +235,18 @@ export function useJoinPricing({
   const others = offered.filter(
     (id) => id !== billingGroup && !refused.includes(`${modelId}\n${id}`),
   );
+  const otherGroups = plansForApp(app, model).filter((group) =>
+    others.includes(group.id),
+  );
+  // 换方案时也照当前选路策略挑（避开无折扣的 default），没有倍率数据时再兜底 default / 首项。
   const nextGroup =
-    others.find((id) => id === DEFAULT_BILLING_GROUP) ?? others[0];
+    pickPlanByStrategy(
+      otherGroups,
+      strategy ?? DEFAULT_PRICING_STRATEGY,
+      modelId,
+    ) ??
+    others.find((id) => id === DEFAULT_BILLING_GROUP) ??
+    others[0];
 
   // 除了她，这个应用里还能一起带上的型号：原来名单里的排前面、默认带着。
   const room = modelRoom(app);
@@ -252,9 +275,33 @@ export function useJoinPricing({
   const frozen = (id: string) =>
     !!extrasSpec.appendOnlyCatalog &&
     remembered.some((item) => item.modelId === id);
+  // 每位其他可用同学各挑 1 个推荐型号：多模型应用默认带齐各家热门，用户可随时点卡片或 × 取消。
+  const recommendedCompanions = people
+    .filter((person) => person !== who)
+    .map((person) => {
+      const candidates = (cast[person] ?? []).filter((id) =>
+        companions.includes(id),
+      );
+      return joinModel(
+        person,
+        candidates,
+        undefined,
+        picks,
+        inRoleGroup(person),
+      );
+    })
+    .filter((id, index, all) => !!id && all.indexOf(id) === index)
+    .slice(0, MAX_EXTRA_MODELS);
+  const rememberedVendors = new Set(
+    remembered.map((item) => characterOfModel(item.modelId)),
+  );
+  // 原来已接过的型号继续带着；还没接过的其他厂商默认补齐各自的 1 个热门型号。
   const along = (id: string) =>
     frozen(id) ||
-    (extras[id]?.on ?? remembered.some((item) => item.modelId === id));
+    (extras[id]?.on ??
+      (remembered.some((item) => item.modelId === id) ||
+        (recommendedCompanions.includes(id) &&
+          !rememberedVendors.has(characterOfModel(id)))));
   const extraPlan = (id: string, group: string) => {
     if (room === "sameKey") return group;
     const offer = plansOf(id);
@@ -325,17 +372,6 @@ export function useJoinPricing({
     return sampleId ? withSaving(label, sampleId, group) : label;
   };
   const brought = companions.filter(along);
-  // 每位其他可用同学各挑 1 个推荐型号：小白点一下就能配齐各家常用主力。
-  const recommendedCompanions = people
-    .filter((person) => person !== who)
-    .map((person) =>
-      joinModel(person, cast[person], undefined, picks, inRoleGroup(person)),
-    )
-    .filter(
-      (id, index, all) =>
-        !!id && all.indexOf(id) === index && companions.includes(id),
-    )
-    .slice(0, MAX_EXTRA_MODELS);
   const recommendedOn =
     recommendedCompanions.length > 0 &&
     recommendedCompanions.every(along) &&
@@ -432,6 +468,7 @@ export function useJoinPricing({
   const restart = (was: ToolConnection | undefined) => {
     const back =
       was &&
+      !onOtherStation(was, lineId) &&
       brokenOf(was.state) &&
       usable.some((item) => item.id === was.modelId)
         ? was.modelId
@@ -473,7 +510,8 @@ export function useJoinPricing({
     if (room === "one") {
       setWho(id);
       setPickedVendors([id]);
-      clearChoice();
+      setChosenModel("");
+      setChosenPlan("");
       return;
     }
     if (selectedVendors.includes(id)) {
@@ -485,13 +523,14 @@ export function useJoinPricing({
       const nextPrimaryWho = id === who && next.length > 0 ? next[0] : who;
       const nextPrimaryModel =
         id === who && next.length > 0
-          ? joinModel(
+          ? (brought.find((mid) => characterOfModel(mid) === nextPrimaryWho) ??
+            joinModel(
               nextPrimaryWho,
               cast[nextPrimaryWho],
               undefined,
               picks,
               inRoleGroup(nextPrimaryWho),
-            )
+            ))
           : modelId;
       setPickedVendors(next);
       setExtras((map) => {
@@ -507,8 +546,17 @@ export function useJoinPricing({
         return updated;
       });
       if (id === who && next.length > 0) {
+        const autoModel = joinModel(
+          nextPrimaryWho,
+          cast[nextPrimaryWho],
+          sameStationSaved,
+          picks,
+          inRoleGroup(nextPrimaryWho),
+        );
         setWho(nextPrimaryWho);
-        setChosenModel("");
+        // 只有会弹回旧 saved.modelId 或已选型号与自动推导不同时才固定 chosenModel，
+        // 其余情况保持空串，以便后续点击厂商分组胶囊时仍能按分组自动切换默认型号。
+        setChosenModel(nextPrimaryModel === autoModel ? "" : nextPrimaryModel);
         setChosenPlan(planByStrategy(nextPrimaryModel, pickedStrategy) ?? "");
       }
       return;
@@ -516,7 +564,13 @@ export function useJoinPricing({
     const next = [...selectedVendors, id];
     const switchingPrimary = selectedVendors.length === 0;
     const nextPrimaryModel = switchingPrimary
-      ? joinModel(id, cast[id], undefined, picks, inRoleGroup(id))
+      ? joinModel(
+          id,
+          cast[id],
+          id === who && !gone ? sameStationSaved : undefined,
+          picks,
+          inRoleGroup(id),
+        )
       : modelId;
     const nextPrimaryPlan =
       switchingPrimary && nextPrimaryModel !== modelId
@@ -527,8 +581,15 @@ export function useJoinPricing({
         : billingGroup;
     setPickedVendors(next);
     if (switchingPrimary) {
+      const autoModel = joinModel(
+        id,
+        cast[id],
+        sameStationSaved,
+        picks,
+        inRoleGroup(id),
+      );
       setWho(id);
-      setChosenModel("");
+      setChosenModel(nextPrimaryModel === autoModel ? "" : nextPrimaryModel);
       setChosenPlan(planByStrategy(nextPrimaryModel, pickedStrategy) ?? "");
     }
     setExtras((map) => {
@@ -618,7 +679,13 @@ export function useJoinPricing({
     const nextModel =
       chosenModel && ids?.includes(chosenModel)
         ? chosenModel
-        : joinModel(who, ids, saved, picks, inRoleGroup(who, nextRolePlans));
+        : joinModel(
+            who,
+            ids,
+            sameStationSaved,
+            picks,
+            inRoleGroup(who, nextRolePlans),
+          );
     const primaryPlan = planByStrategy(nextModel, mode);
     setChosenPlan(primaryPlan ?? "");
     setExtras((map) => {
@@ -729,6 +796,38 @@ export function useJoinPricing({
     setChosenModel(id);
     setChosenPlan(room === "many" ? nextPlan : billingGroup);
   };
+  /** 取消当前的默认主用：由已选里的下一个型号顶替默认，原默认彻底移出名单。 */
+  const removePrimary = () => {
+    const nextId = brought[0];
+    if (!nextId || frozen(modelId)) return;
+    const prevModel = modelId;
+    const prevWho = who;
+    const nextPlan = extraPlan(nextId, billingGroup);
+    const nextWho = characterOfModel(nextId);
+    const remaining = brought.slice(1);
+    const prevWhoStillUsed =
+      nextWho === prevWho ||
+      remaining.some((id) => characterOfModel(id) === prevWho);
+    setPickedVendors((prev) =>
+      Array.from(
+        new Set([
+          ...prev.filter((vendor) => prevWhoStillUsed || vendor !== prevWho),
+          nextWho,
+        ]),
+      ),
+    );
+    setExtras((map) => {
+      const next = { ...map };
+      delete next[nextId];
+      if (prevModel) {
+        next[prevModel] = { on: false };
+      }
+      return next;
+    });
+    setWho(nextWho);
+    setChosenModel(nextId);
+    setChosenPlan(room === "many" ? nextPlan : billingGroup);
+  };
 
   const alongUnlocked = room === "one" || brought.length > 0 || vendorPicked;
   // 能放好几个型号的应用里，分组由上面的选路策略定；点了哪一家，下面「同时装进」里就有默认
@@ -801,6 +900,7 @@ export function useJoinPricing({
     bringAll,
     clearBrought,
     makePrimary,
+    removePrimary,
   };
 }
 

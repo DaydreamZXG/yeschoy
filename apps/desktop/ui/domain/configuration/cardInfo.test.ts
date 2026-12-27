@@ -357,6 +357,21 @@ describe("card picks", () => {
     );
   });
 
+  it("prefers GPT-6.3 Astra when nothing is chosen, but only inside the group in use", () => {
+    const none = { model: {}, plan: {} };
+    const ids = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"];
+    expect(pickedModel("gpt", ids, none)).toBe("gpt-6.3-astra");
+    expect(pickedModel("gpt", ids, none, () => true)).toBe("gpt-6.3-astra");
+    // 这一家用的分组里没有它：不为它换分组，照旧挑别的。
+    expect(pickedModel("gpt", ids, none, (id) => id !== "gpt-6.3-astra")).toBe(
+      "gpt-6-astra",
+    );
+    // 挑过的照旧。
+    expect(
+      pickedModel("gpt", ids, { model: { gpt: "gpt-6-astra" }, plan: {} }),
+    ).toBe("gpt-6-astra");
+  });
+
   it("picks the cheapest tier for cheap, the middle tier for value and the priciest tier for quality", () => {
     const groups = [
       { id: "default", ratio: 0.6 },

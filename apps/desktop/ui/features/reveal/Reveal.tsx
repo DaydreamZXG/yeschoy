@@ -161,6 +161,16 @@ export function Reveal({
                 {t("screens.reveal.firstRun", { app: appName })}
               </em>
             )}
+            {joined.imageMcp === "connected" && (
+              <em data-testid="kaifan-reveal-image-mcp">
+                {t("screens.reveal.imageMcpConnected")}
+              </em>
+            )}
+            {joined.imageMcp === "failed" && (
+              <em data-testid="kaifan-reveal-image-mcp-failed">
+                {t("screens.reveal.imageMcpFailed")}
+              </em>
+            )}
             {joined.toolId === "workbuddy" && (
               <em data-testid="kaifan-reveal-pick">
                 {t("screens.reveal.pickWorkbuddy", {

@@ -11,10 +11,12 @@ const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=embedded-custom-
 const FRONTEND_MODE_MARKER: &str = "desktop_shell frontend_mode=dev-server";
 
 // 领域层全部在 crates/* 的独立 crate 里，这里取同名别名给应用壳用。
-use yeschoy_activation::{claude_login_takeover, exit_restore, open_connection, tool_activation};
-use yeschoy_bridges::local_bridge;
+use yeschoy_activation::{
+    claude_login_takeover, exit_restore, image_mcp_activation, open_connection, tool_activation,
+};
+use yeschoy_bridges::{image_mcp, local_bridge};
 use yeschoy_catalog::{model_catalog, provider_presets};
-use yeschoy_credentials::tool_credentials;
+use yeschoy_credentials::{image_mcp_credentials, tool_credentials};
 use yeschoy_install::{app_installation, app_localization};
 use yeschoy_net as net_route;
 use yeschoy_platform::{
@@ -51,6 +53,7 @@ mod update_channel;
 mod window_appearance;
 
 pub use data_purge::purge_helper_exit_code;
+pub use image_mcp::image_mcp_exit_code;
 pub use tool_credentials::credential_helper_exit_code;
 
 use exit_restore::{ExitResponse, ExitStatus};
@@ -207,6 +210,12 @@ pub fn run() {
                     connection_recovery::follow_client_location,
                 )
                 .await;
+                if !cfg!(debug_assertions) {
+                    let _ = tauri::async_runtime::spawn_blocking(
+                        image_mcp_activation::follow_client_location,
+                    )
+                    .await;
+                }
                 // 型号目录更新过的话，已接好应用里的型号能力（能不能看图、思考档位、
                 // 上下文长度）跟着改，不用用户重新接。
                 let _ = tauri::async_runtime::spawn_blocking(

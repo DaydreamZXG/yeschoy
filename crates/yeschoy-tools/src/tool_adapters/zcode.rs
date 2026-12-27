@@ -156,12 +156,18 @@ fn model_config(id: &str) -> Value {
 }
 
 /// ZCode 只认带思考档位的默认型号，没带就当没设，退回列表里第一家的第一个型号。
-fn default_level(config: &Value) -> Option<String> {
+fn default_level(model_id: &str, config: &Value) -> Option<String> {
     let values: Vec<&str> = config["optionSpecs"]["reasoningLevel"]["values"]
         .as_array()?
         .iter()
         .filter_map(Value::as_str)
         .collect();
+    // 各应用共用一套默认档位规则（GPT 一律 xhigh，其余比最高档低一档）。
+    if let Some(want) = tool_model_profile::preferred_default_effort(model_id) {
+        if values.contains(&want) {
+            return Some(want.to_owned());
+        }
+    }
     ["medium", "high"]
         .into_iter()
         .find(|want| values.contains(want))
@@ -316,7 +322,7 @@ fn render(
             let model_id = model.as_str().unwrap_or_default();
             let rule = model_rule(provider_id, model_id);
             if model_id == credential.model_id {
-                selected = default_level(&rule["config"]).map(|level| {
+                selected = default_level(model_id, &rule["config"]).map(|level| {
                     json!({
                         "providerId": provider_id,
                         "modelId": model_id,
@@ -758,7 +764,7 @@ mod tests {
         assert_eq!(
             config["defaultModelSelection"],
             json!({"providerId": "yeschoy-2", "modelId": "gpt-6.2-sol",
-                "options": {"reasoningLevel": "medium"}})
+                "options": {"reasoningLevel": "xhigh"}})
         );
         assert_eq!(rules[0]["providerName"], "YesChoy · group-a");
         assert_eq!(rules[1]["providerName"], "YesChoy · group-b");

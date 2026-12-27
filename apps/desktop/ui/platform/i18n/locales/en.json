@@ -269,9 +269,104 @@
         "generic": "Couldn't send that just now. Your draft is still here if you'd like to retry."
       }
     },
+    "image": {
+      "nav": "Image MCP",
+      "saysReady": "Pick your station's image models and wire them into your AI tools in one click.",
+      "saysConnected": "Image generation is ready in {{count}} tool(s). Just ask them to draw.",
+      "saysApplied": "Done! Wired image generation into {{count}} tool(s).",
+      "saysBusy": "Minting a scoped key and writing MCP configs, one moment...",
+      "saysSignedOut": "Connect your station first to wire image models into your AI tools.",
+      "signedOutTitle": "Connect your station to enable image generation",
+      "signedOutBody": "YesChoy runs a local stdio MCP server (yeschoy-image) for OpenAI Images generation and editing (GPT Image, Flux, Imagen, etc.). Keys stay in your OS keyring, never in plaintext configs.",
+      "connectStation": "Connect a station",
+      "modelsTitle": "Image models",
+      "modelsHint": "Auto-detected from your station catalog. Switch the billing group above in one click, or add custom model IDs below.",
+      "noAutoModels": "No image models were auto-detected in this station catalog. Enter any model ID your station supports below (such as gpt-image-2 or flux-1.1-pro).",
+      "selectedCount": "{{count}} selected",
+      "groupLabel": "Image group",
+      "groupBarHint": "Click to apply to matching models",
+      "groupModelsCount": "{{count}} models",
+      "groupMixed": "Per-model groups",
+      "isDefault": "Default",
+      "setDefault": "Set default",
+      "customPlaceholder": "Add custom model ID (e.g. gpt-image-2, flux-1.1-pro)",
+      "addModel": "Add",
+      "sources": {
+        "endpoint_and_rule": "Endpoint + Rule",
+        "endpoint": "Endpoint",
+        "rule": "Name rule",
+        "custom": "Custom"
+      },
+      "clientsTitle": "Target AI tools",
+      "clientsHint": "Writes a yeschoy-image MCP server entry into the selected tools. Disconnecting removes only that entry and preserves your other MCP servers.",
+      "clients": {
+        "claude_code": {
+          "name": "Claude Code",
+          "desc": "Writes ~/.claude.json for instant image generation"
+        },
+        "codex": {
+          "name": "Codex (CLI + Desktop)",
+          "desc": "Writes ~/.codex/config.toml with a 180s tool timeout"
+        },
+        "cursor": {
+          "name": "Cursor",
+          "desc": "Writes ~/.cursor/mcp.json (restart to reload)"
+        },
+        "claude_desktop": {
+          "name": "Claude Desktop",
+          "desc": "Writes claude_desktop_config.json (restart to reload)"
+        },
+        "opencode": {
+          "name": "OpenCode",
+          "desc": "Writes local MCP entry into opencode.json"
+        }
+      },
+      "status": {
+        "connected": "Connected",
+        "repair": "Needs repair",
+        "detected": "Detected",
+        "notDetected": "Not detected",
+        "unsupported": "Unsupported OS"
+      },
+      "disconnectOne": "Disconnect",
+      "disconnectAll": "Disconnect all",
+      "apply": "Connect image MCP",
+      "update": "Update image MCP",
+      "applying": "Applying...",
+      "successBanner": "Connected {{count}} tool(s). You can ask them to generate images with yeschoy-image right away.",
+      "restartBanner": "Config saved. Restart these apps to load the new MCP server: {{apps}}.",
+      "tryTitle": "Try it out (copy to your AI tool)",
+      "samplePrompt": "Use the yeschoy-image tool to generate a pixel-art Shiba Inu programmer wearing headphones and save it to ./shiba-dev.png",
+      "tryToolsList": "Tools: generate_image · edit_image · list_image_models",
+      "copyPrompt": "Copy prompt",
+      "copied": "Copied",
+      "securityNote": "Security: scoped station keys are stored only in your OS keyring. Tool configs contain only the local launch command, never plaintext API keys.",
+      "fail": {
+        "signed_out": "Please sign in to this station before configuring image generation.",
+        "server_unavailable": "Couldn't reach the station to mint a scoped key. Check your connection or proxy and try again.",
+        "assistant_shutting_down": "YesChoy is shutting down. Please try again after reopening.",
+        "invalid_image_mcp_request": "Invalid request parameters. Please recheck your selected models and tools.",
+        "invalid_image_mcp_models": "Please select at least one valid image model and choose a default.",
+        "no_image_mcp_clients_selected": "Please select at least one AI tool.",
+        "invalid_image_mcp_credential": "Invalid station origin (HTTPS required) or credential validation failed.",
+        "secure_storage_unavailable": "Couldn't access the OS keyring. Make sure your keyring is unlocked.",
+        "image_mcp_unsupported_platform": "The selected tool is not supported on this OS.",
+        "image_mcp_invalid_executable": "Couldn't locate the YesChoy executable path. Launch from the installed app directory.",
+        "image_mcp_unsafe_config_path": "Target config path failed safety checks (symlink or size limit). Write aborted.",
+        "image_mcp_config_read_failed": "Couldn't read the target tool's config file. Check file permissions.",
+        "image_mcp_config_parse_failed": "The target tool's existing config file is malformed. Write aborted to keep it safe.",
+        "image_mcp_config_external_change": "The target config file was modified externally during write. Please retry.",
+        "image_mcp_config_write_failed": "Failed to write tool configs. Previous files were restored automatically.",
+        "image_mcp_config_readback_failed": "Post-write verification failed. Previous files were restored automatically.",
+        "image_mcp_config_rollback_failed": "Write failed and rollback was incomplete. Check target config file permissions.",
+        "invalid_image_mcp_response": "The local image MCP status response did not match the expected format. Restart or update YesChoy and try again.",
+        "generic": "That didn't go through. Your existing configs were kept intact; please try again."
+      }
+    },
     "nav": {
       "label": "Menu",
       "home": "Home",
+      "image": "Image",
       "ledger": "Ledger",
       "news": "News",
       "settings": "Settings",
@@ -563,6 +658,7 @@
       "defaultBadge": "Default",
       "setAsDefault": "Set {{model}} as default",
       "removeModel": "Remove {{model}}",
+      "planUnavailableOption": "{{plan}} (unavailable)",
       "searchModels": "Search models or classmates…",
       "noMatchingModels": "No matching models — try another keyword.",
       "notHere": "Not on this station",
@@ -720,7 +816,9 @@
         "riskUninstall": "To remove it, run {{command}} in a terminal."
       },
       "cursorppConsent": "Allow YesChoy to connect Cursor via Cursor++ (~/.ccursor/providers.json): it adds one entry for this station, leaves your own settings alone, and puts everything back when you disconnect.",
-      "cursorppInstallConsent": "I understand the risks above and allow YesChoy to run local npx to install Cursor++ (modifying Cursor's program files), write ~/.ccursor/providers.json, and open Cursor."
+      "cursorppInstallConsent": "I understand the risks above and allow YesChoy to run local npx to install Cursor++ (modifying Cursor's program files), write ~/.ccursor/providers.json, and open Cursor.",
+      "imageMcpToggleOne": "Also wire Image MCP (yeschoy-image, default {{model}}; removed on restore)",
+      "imageMcpToggleMany": "Also wire Image MCP (yeschoy-image, default {{model}}, {{count}} image models; removed on restore)"
     },
     "reveal": {
       "kicker": "MODEL ONLINE",
@@ -734,6 +832,8 @@
       "multiReady": "Added {{count}} models in total (including {{models}}) — switch anytime inside {{app}}.",
       "modelsMore": "{{models}} and {{count}} more",
       "firstRun": "The first time you open {{app}}, it asks a few setup questions in English (like a color theme, or whether to trust this folder). The defaults are fine, just keep going.",
+      "imageMcpConnected": "Image MCP (yeschoy-image) is also wired in — just ask to generate images in chat, or adjust/disconnect anytime under Image MCP.",
+      "imageMcpFailed": "Image MCP could not be wired automatically this time (chat works normally); you can connect it anytime under Image MCP.",
       "pickWorkbuddy": "In WorkBuddy you choose the model yourself: pick {{model}} (the entry YesChoy added) in its model list to get {{name}}.",
       "open": "Open {{app}} ➜",
       "opening": "Opening {{app}}…",

@@ -74,6 +74,7 @@ import {
 import type { AccountStatus } from "../domain/account/session";
 import { collectDiagnostics } from "../domain/diagnostics/report";
 import { Feedback } from "../features/feedback/Feedback";
+import { ImageMcp } from "../features/image/ImageMcp";
 import { Settings } from "../features/settings/Settings";
 import {
   presetOfLine,
@@ -474,7 +475,8 @@ export function App() {
   const usable = useMemo(
     () =>
       (projection?.models ?? []).filter(
-        (model) => !isImageGenerationModel(model.id),
+        (model) =>
+          !isImageGenerationModel(model.id, model.supportedEndpointTypes),
       ),
     [projection?.models],
   );
@@ -665,6 +667,10 @@ export function App() {
             claimableRewards={rewardsEnabled ? rewards.claimableCount : 0}
             panel={panel}
             onHome={home}
+            onImage={() => {
+              sound.whoosh();
+              show({ type: "panel", panel: "image" });
+            }}
             onLedger={() => {
               sound.whoosh();
               openLedger();
@@ -727,6 +733,15 @@ export function App() {
             }
             onJoin={setup}
             onClose={() => show({ type: "card", open: false })}
+          />
+          <ImageMcp
+            open={panel === "image"}
+            who={state.current}
+            reach={reach}
+            lineId={lineId}
+            models={signedIn ? (projection?.models ?? []) : []}
+            onConnect={() => openConnect(false)}
+            onClose={home}
           />
           <Ledger
             open={panel === "ledger"}

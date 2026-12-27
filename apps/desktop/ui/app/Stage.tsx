@@ -69,6 +69,7 @@ interface Props {
   panel?: Panel | null;
   /** 点「首页」：收起开着的面板。 */
   onHome: () => void;
+  onImage: () => void;
   onLedger: () => void;
   onNews: () => void;
   onFeedback: () => void;
@@ -82,6 +83,8 @@ const ASIDE_GAP_MS = [16000, 26000];
 
 const ICONS = {
   home: "M4 11l8-7 8 7v9H4z",
+  image:
+    "M4 5h16v14H4zM8.5 10.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM20 15l-4.5-4.5L9 17l-2.5-2.5L4 17",
   ledger: "M4 20V10M10 20V4M16 20v-8M22 20H2",
   news: "M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0",
   feedback: "M4 5h16v11H9l-5 4z",
@@ -114,6 +117,7 @@ export function Stage({
   claimableRewards = 0,
   panel = null,
   onHome,
+  onImage,
   onLedger,
   onNews,
   onFeedback,
@@ -454,6 +458,20 @@ export function Stage({
               <path d={ICONS.home} />
             </svg>
             {t("screens.nav.home")}
+          </a>
+          <a
+            href="#image"
+            aria-current={panel === "image" ? "page" : undefined}
+            onClick={(event) => {
+              event.preventDefault();
+              onImage();
+            }}
+            data-testid="kaifan-nav-image"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d={ICONS.image} />
+            </svg>
+            {t("screens.nav.image")}
           </a>
           <a
             href="#ledger"

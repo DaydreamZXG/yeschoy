@@ -21,6 +21,7 @@ pub mod claude_bridge;
 pub mod cline_bridge;
 pub mod codex_responses_bridge;
 pub mod hermes_bridge;
+pub mod image_mcp;
 pub mod local_bridge;
 pub mod openclaw_bridge;
 pub mod opencode_bridge;

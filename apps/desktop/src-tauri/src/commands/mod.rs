@@ -13,6 +13,7 @@ mod connection;
 mod diagnostics;
 mod discovery;
 mod feedback;
+mod image_mcp;
 mod install;
 mod localization;
 mod location;
@@ -58,6 +59,9 @@ pub(crate) fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + '
         discovery::discovery_tools_scan,
         feedback::feedback_open,
         feedback::feedback_submit,
+        image_mcp::image_mcp_configure,
+        image_mcp::image_mcp_disconnect,
+        image_mcp::image_mcp_status_get,
         install::install_manage,
         localization::localization_manage,
         location::location_clear,

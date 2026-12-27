@@ -269,9 +269,104 @@
         "generic": "这次没提交上去，你写的内容还留着，可以再试一次。"
       }
     },
+    "image": {
+      "nav": "生图接入",
+      "saysReady": "挑几个你中转站的生图模型，一键接到 AI 工具里就能直接画图改图。",
+      "saysConnected": "已为 {{count}} 个工具接好生图能力，直接对它们说画图就行。",
+      "saysApplied": "搞定！已把生图能力写进 {{count}} 个工具。",
+      "saysBusy": "正在生成限域密钥并写入 MCP 配置，稍等一下…",
+      "saysSignedOut": "先连上你的中转站，就能把生图模型一键接到常用 AI 工具里。",
+      "signedOutTitle": "连接中转站后一键开启生图",
+      "signedOutBody": "YesChoy 会在本机提供标准 stdio MCP 服务（yeschoy-image），支持 OpenAI Images 生图与改图接口（GPT Image、Flux、Imagen 等），密钥只存系统钥匙串，不写明文进工具配置。",
+      "connectStation": "先去连接站点",
+      "modelsTitle": "生图模型",
+      "modelsHint": "已自动识别站点的生图模型；上方可一键切换计费分组，站点未列出的型号也可在下方手动补充。",
+      "noAutoModels": "这个站点目录里没自动扫到生图型号。在下面填一个站点支持的生图型号 ID（比如 gpt-image-2、flux-1.1-pro）就能接。",
+      "selectedCount": "已选 {{count}} 项",
+      "groupLabel": "生图分组",
+      "groupBarHint": "点击可一键统一切换",
+      "groupModelsCount": "{{count}} 个模型",
+      "groupMixed": "按型号分别设置",
+      "isDefault": "默认",
+      "setDefault": "设为默认",
+      "customPlaceholder": "手动添加型号 ID（如 gpt-image-2、flux-1.1-pro）",
+      "addModel": "添加",
+      "sources": {
+        "endpoint_and_rule": "端点+规则",
+        "endpoint": "站点端点",
+        "rule": "名称规则",
+        "custom": "手动添加"
+      },
+      "clientsTitle": "接入到 AI 工具",
+      "clientsHint": "会向所选工具的配置里写入名为 yeschoy-image 的 MCP 服务；断开时只撤掉这一项，保留你自己的其他 MCP 配置。",
+      "clients": {
+        "claude_code": {
+          "name": "Claude Code",
+          "desc": "写入 ~/.claude.json，支持直接画图和改图"
+        },
+        "codex": {
+          "name": "Codex（CLI + 桌面版）",
+          "desc": "写入 ~/.codex/config.toml（超时 180 秒）"
+        },
+        "cursor": {
+          "name": "Cursor",
+          "desc": "写入 ~/.cursor/mcp.json，重启后生效"
+        },
+        "claude_desktop": {
+          "name": "Claude Desktop",
+          "desc": "写入 claude_desktop_config.json，重启后生效"
+        },
+        "opencode": {
+          "name": "OpenCode",
+          "desc": "写入 opencode.json 本地 MCP 项"
+        }
+      },
+      "status": {
+        "connected": "已接入",
+        "repair": "需修复",
+        "detected": "已检测到",
+        "notDetected": "未检测到",
+        "unsupported": "当前系统不支持"
+      },
+      "disconnectOne": "断开",
+      "disconnectAll": "全部断开",
+      "apply": "一键接入生图",
+      "update": "更新生图配置",
+      "applying": "正在写入…",
+      "successBanner": "已成功接入 {{count}} 个工具，现在可以直接让它们调用 yeschoy-image 生图了。",
+      "restartBanner": "配置已写入，请重启以下应用使新 MCP 生效：{{apps}}。",
+      "tryTitle": "试试看（复制发给 AI）",
+      "samplePrompt": "使用 yeschoy-image 生图工具画一只戴耳机的像素风柴犬程序员，并保存到 ./shiba-dev.png",
+      "tryToolsList": "提供工具：generate_image · edit_image · list_image_models",
+      "copyPrompt": "复制提示词",
+      "copied": "已复制",
+      "securityNote": "安全说明：站点限域密钥仅加密保存在本机系统钥匙串中，各工具的配置文件只写本地启动命令，不存明文 API Key。",
+      "fail": {
+        "signed_out": "请先登录当前站点或重新授权后再接入。",
+        "server_unavailable": "暂时连不上当前站点，申请限域密钥失败，请检查网络或代理后重试。",
+        "assistant_shutting_down": "应用正在退出，请稍后再试。",
+        "invalid_image_mcp_request": "请求参数无效，请重新选择模型和工具后再试。",
+        "invalid_image_mcp_models": "请至少选择一个有效的生图模型，并指定默认型号。",
+        "no_image_mcp_clients_selected": "请至少选择一个要接入的 AI 工具。",
+        "invalid_image_mcp_credential": "当前站点地址无效（生图接口仅允许 HTTPS 站点）或凭据校验未通过。",
+        "secure_storage_unavailable": "无法读写系统钥匙串，请检查系统钥匙串是否已解锁。",
+        "image_mcp_unsupported_platform": "所选工具不支持当前操作系统。",
+        "image_mcp_invalid_executable": "无法定位 YesChoy 可执行文件路径，请重新安装或从正式目录启动。",
+        "image_mcp_unsafe_config_path": "检测到目标配置文件路径不安全（含符号链接或超出大小限制），已取消写入。",
+        "image_mcp_config_read_failed": "读取目标工具配置文件失败，请检查文件权限。",
+        "image_mcp_config_parse_failed": "目标工具的配置文件格式损坏，为避免覆盖你的配置已中止写入。",
+        "image_mcp_config_external_change": "写入过程中目标配置文件被其他程序改动，请稍后重试。",
+        "image_mcp_config_write_failed": "写入目标工具配置失败，已自动回滚到原来的状态。",
+        "image_mcp_config_readback_failed": "写盘后校验未通过，已自动回滚到原来的状态。",
+        "image_mcp_config_rollback_failed": "写入失败且回滚未完全成功，请检查目标配置文件权限。",
+        "invalid_image_mcp_response": "读取本机生图状态时返回格式不匹配，请更新或重启 YesChoy 后再试。",
+        "generic": "这次操作没成功，刚才的配置没有弄乱，可以稍后再试。"
+      }
+    },
     "nav": {
       "label": "导航",
       "home": "首页",
+      "image": "生图",
       "ledger": "账本",
       "news": "公告",
       "settings": "设置",
@@ -563,6 +658,7 @@
       "defaultBadge": "默认",
       "setAsDefault": "把 {{model}} 设为默认主用",
       "removeModel": "取消带上 {{model}}",
+      "planUnavailableOption": "{{plan}}（已不提供）",
       "searchModels": "搜索型号或同学名…",
       "noMatchingModels": "没有匹配的型号，换个关键词试试。",
       "notHere": "这个站没有她",
@@ -720,7 +816,9 @@
         "riskUninstall": "不想用了，在终端运行 {{command}}。"
       },
       "cursorppConsent": "允许 YesChoy 借助 Cursor++ 写入配置文件（~/.ccursor/providers.json）以接入 Cursor：加一项这个站点的设置，你自己原有的设置不动，断开时放回原样。",
-      "cursorppInstallConsent": "我已了解上述风险，允许 YesChoy 调用本机 npx 安装 Cursor++ 插件（会修改 Cursor 程序文件）并写入配置文件（~/.ccursor/providers.json），完成后自动打开 Cursor。"
+      "cursorppInstallConsent": "我已了解上述风险，允许 YesChoy 调用本机 npx 安装 Cursor++ 插件（会修改 Cursor 程序文件）并写入配置文件（~/.ccursor/providers.json），完成后自动打开 Cursor。",
+      "imageMcpToggleOne": "同时注入生图 MCP（yeschoy-image，默认 {{model}}；还原时会一并撤回）",
+      "imageMcpToggleMany": "同时注入生图 MCP（yeschoy-image，默认 {{model}} 等 {{count}} 个生图模型；还原时会一并撤回）"
     },
     "reveal": {
       "kicker": "MODEL ONLINE",
@@ -734,6 +832,8 @@
       "multiReady": "这次共装进 {{count}} 个模型（还顺带了 {{models}}），打开 {{app}} 后可在模型列表里随时切换。",
       "modelsMore": "{{models}} 等 {{count}} 个",
       "firstRun": "如果是第一次打开 {{app}}，它会先用英文问几个设置（比如配色、要不要信任这个文件夹），按默认一路往下点就行。",
+      "imageMcpConnected": "已顺带注入生图 MCP（yeschoy-image），对话里直接让它画图就行；可在侧栏「生图接入」里随时调整或断开。",
+      "imageMcpFailed": "生图 MCP 这次没能顺带写入（对话功能不受影响），可以稍后在侧栏「生图接入」里单独接上。",
       "pickWorkbuddy": "WorkBuddy 里用哪个型号要你自己选：在它的型号列表里选 {{model}}（YesChoy 加进去的那一项），才是 {{name}}。",
       "open": "打开 {{app}} ➜",
       "opening": "正在打开 {{app}}…",

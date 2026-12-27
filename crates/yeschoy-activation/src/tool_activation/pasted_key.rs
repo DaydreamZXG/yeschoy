@@ -13,6 +13,7 @@ pub(super) fn lease(key: &str) -> TokenLease {
         key: key.to_owned(),
         // 不是我们铸的：失败回滚时不删，换新时也没有旧的要退。
         created: false,
+        updated: None,
         retire_after_commit: Vec::new(),
     }
 }
@@ -314,23 +315,17 @@ async fn probe_workbuddy_transport(
 ) -> (tool_credentials::WorkBuddyTransport, bool) {
     use crate::protocol_cache::EndpointKind;
 
-    let responses_first = protocol::model_family(model) == protocol::ModelFamily::OpenAiResponses;
-    let first_endpoint = if responses_first {
-        EndpointKind::OpenAiResponses
-    } else {
-        EndpointKind::OpenAiChat
-    };
-    let (first, _, mut used_network) = resolve_endpoint(
+    let (chat, _, mut used_network) = resolve_endpoint(
         cache,
         client,
         origin,
         billing_group,
         key,
         model,
-        first_endpoint,
+        EndpointKind::OpenAiChat,
     )
     .await;
-    let second = if !responses_first && first == ProbeOutcome::Rejected {
+    let responses = if chat == ProbeOutcome::Rejected {
         let (outcome, _, second_network) = resolve_endpoint(
             cache,
             client,
@@ -346,10 +341,10 @@ async fn probe_workbuddy_transport(
     } else {
         None
     };
-    let transport = protocol::workbuddy_transport_from_probes(model, first, second);
+    let transport = protocol::workbuddy_transport_from_probes(chat, responses);
     log::info!(
-        "workbuddy_probe model={model} responses_first={responses_first} first={first:?} \
-         second={second:?} cached={} transport={}",
+        "workbuddy_probe model={model} chat={chat:?} responses={responses:?} \
+         cached={} transport={}",
         !used_network,
         transport.credential_value()
     );
@@ -1129,7 +1124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workbuddy_probes_select_responses_for_codex_and_fallback_to_chat() {
+    async fn workbuddy_probes_prefer_chat_and_fallback_to_responses_when_chat_is_rejected() {
         use tool_credentials::WorkBuddyTransport;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1164,6 +1159,7 @@ mod tests {
 
         let bindings = [
             binding("gpt-5.3-codex", "default"),
+            binding("gpt-5.3-codex-responses-only", "default"),
             binding("gpt-5-chat-only", "default"),
             binding("deepseek-v4", "default"),
             binding("responses-only", "default"),
@@ -1186,6 +1182,9 @@ mod tests {
         assert_eq!(
             transports,
             vec![
+                Some(ModelTransport::WorkBuddy(
+                    WorkBuddyTransport::ChatCompletions
+                )),
                 Some(ModelTransport::WorkBuddy(WorkBuddyTransport::Responses)),
                 Some(ModelTransport::WorkBuddy(
                     WorkBuddyTransport::ChatCompletions
@@ -1262,10 +1261,11 @@ mod tests {
         let bindings = [
             binding("claude-sonnet-4-6", "default"),
             binding("gpt-5.3-codex", "default"),
+            binding("deepseek-v4", "default"),
         ];
         let lease_list = leases(&bindings, "sk-user-key");
 
-        // 1. Claude Code probes once per model (2 total HTTP requests).
+        // 1. Claude Code probes once per model (3 total HTTP requests).
         let mut claude_transports =
             vec![Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)); bindings.len()];
         let claude_probed = apply_claude_probes_with_cache(
@@ -1278,30 +1278,34 @@ mod tests {
             &mut claude_transports,
         )
         .await;
-        assert_eq!(claude_probed.len(), 2);
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(claude_probed.len(), 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
         assert_eq!(
             claude_transports,
             vec![
                 Some(ModelTransport::Claude(ClaudeTransport::DirectAnthropic)),
                 Some(ModelTransport::Claude(ClaudeTransport::ResponsesBridge)),
+                Some(ModelTransport::Claude(ClaudeTransport::ChatBridge)),
             ]
         );
 
-        // 2. Codex Desktop reuses both cached verdicts with 0 network probes!
-        let mut codex_transports =
-            vec![Some(ModelTransport::Codex(CodexTransport::DirectResponses)); bindings.len()];
+        // 2. Codex Desktop reuses cached verdicts for claude & codex with 0 network probes!
+        let codex_bindings = &bindings[..2];
+        let mut codex_transports = vec![
+            Some(ModelTransport::Codex(CodexTransport::DirectResponses));
+            codex_bindings.len()
+        ];
         let codex_probed = apply_codex_probes_with_cache(
             &cache,
             &client,
             &origin,
-            &bindings,
+            codex_bindings,
             &lease_list,
             &mut codex_transports,
         )
         .await;
         assert!(codex_probed.is_empty());
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
         assert_eq!(
             codex_transports,
             vec![
@@ -1310,8 +1314,8 @@ mod tests {
             ]
         );
 
-        // 3. WorkBuddy reuses cached OpenAiResponses for gpt-5.3-codex with 0 probes!
-        let wb_bindings = [binding("gpt-5.3-codex", "default")];
+        // 3. WorkBuddy reuses cached OpenAiChat for deepseek-v4 with 0 probes!
+        let wb_bindings = [binding("deepseek-v4", "default")];
         let mut wb_transports = vec![Some(ModelTransport::WorkBuddy(
             WorkBuddyTransport::ChatCompletions,
         ))];
@@ -1325,11 +1329,11 @@ mod tests {
         )
         .await;
         assert!(wb_probed.is_empty());
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
         assert_eq!(
             wb_transports,
             vec![Some(ModelTransport::WorkBuddy(
-                WorkBuddyTransport::Responses
+                WorkBuddyTransport::ChatCompletions
             ))]
         );
     }

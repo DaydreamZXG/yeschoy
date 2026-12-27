@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActivationToolId } from "../../domain/configuration/activation";
+import type { AutoImageMcpInput } from "../../domain/image-mcp/imageMcpApi";
 import type { ToolConnection } from "../../domain/configuration/connections";
 import type { OpenResult } from "../../domain/configuration/launchApi";
 import type { AccountLineId } from "../../domain/account/lineId";
@@ -37,6 +38,9 @@ interface Props {
   setMoreApps: Dispatch<SetStateAction<boolean>>;
   cursorppAllowed: boolean;
   setCursorppAllowed: Dispatch<SetStateAction<boolean>>;
+  autoImageMcp: AutoImageMcpInput | null;
+  injectImageMcp: boolean;
+  setInjectImageMcp: Dispatch<SetStateAction<boolean>>;
 }
 
 /** 「选」这一步：挑应用、挑人、挑型号和方案，点一下接入。 */
@@ -58,6 +62,9 @@ export function JoinPick({
   setMoreApps,
   cursorppAllowed,
   setCursorppAllowed,
+  autoImageMcp,
+  injectImageMcp,
+  setInjectImageMcp,
 }: Props) {
   const { t } = useTranslation();
   const {
@@ -216,7 +223,7 @@ export function JoinPick({
                     type="button"
                     className="strategy-pill is-cheap"
                     data-testid="kaifan-join-strategy-cheap"
-                    aria-pressed={strategy === "cheap"}
+                    aria-pressed={!gone && strategy === "cheap"}
                     onClick={() => {
                       sound.tick();
                       applyStrategy("cheap");
@@ -229,7 +236,7 @@ export function JoinPick({
                     type="button"
                     className="strategy-pill is-value"
                     data-testid="kaifan-join-strategy-value"
-                    aria-pressed={strategy === "value"}
+                    aria-pressed={!gone && strategy === "value"}
                     onClick={() => {
                       sound.tick();
                       applyStrategy("value");
@@ -242,7 +249,7 @@ export function JoinPick({
                     type="button"
                     className="strategy-pill is-quality"
                     data-testid="kaifan-join-strategy-quality"
-                    aria-pressed={strategy === "quality"}
+                    aria-pressed={!gone && strategy === "quality"}
                     onClick={() => {
                       sound.tick();
                       applyStrategy("quality");
@@ -295,12 +302,15 @@ export function JoinPick({
                     className="inp join-select"
                     aria-label={t("screens.card.plan")}
                     data-testid="kaifan-join-plan-select"
+                    data-gone={gone ? "" : undefined}
                     value={billingGroup}
                     onChange={(event) => pickPlan(event.target.value)}
                   >
                     {gone && (
                       <option value={billingGroup} disabled>
-                        {planName(billingGroup)}
+                        {t("screens.join.planUnavailableOption", {
+                          plan: planName(billingGroup),
+                        })}
                       </option>
                     )}
                     {offered.map((id) => (
@@ -412,12 +422,9 @@ export function JoinPick({
                     <span>
                       {here
                         ? modelDisplayName(
-                            joinModel(
-                              id,
-                              cast[id],
-                              primary ? saved : undefined,
-                              picks,
-                            ),
+                            primary && modelId
+                              ? modelId
+                              : joinModel(id, cast[id], undefined, picks),
                           )
                         : t("screens.join.notHere")}
                     </span>
@@ -469,6 +476,9 @@ export function JoinPick({
           onOpen={onOpen}
           cursorppAllowed={cursorppAllowed}
           setCursorppAllowed={setCursorppAllowed}
+          autoImageMcp={autoImageMcp}
+          injectImageMcp={injectImageMcp}
+          setInjectImageMcp={setInjectImageMcp}
         />
       )}
     </>

@@ -56,6 +56,8 @@ pub(crate) async fn app_data_purge(
             return Err("restore_incomplete".into());
         }
         crate::claude_login_takeover::restore().map_err(|_| "claude_login_restore_failed")?;
+        crate::image_mcp_activation::disconnect_all_for_purge()
+            .map_err(|_| "image_mcp_restore_failed")?;
         forget_secrets().map_err(|()| "secure_storage_unavailable")?;
         // 登录项指着的是马上要删掉的程序。删不掉不拦卸载：留下的只是一条
         // 登录时什么都拉不起来的登记。
@@ -100,6 +102,7 @@ fn forget_secrets() -> Result<(), ()> {
     for tool in crate::exit_restore::TOOLS {
         crate::tool_credentials::restore(tool, None).map_err(|_| ())?;
     }
+    crate::image_mcp_credentials::clear().map_err(|_| ())?;
     crate::connection_recovery::forget_encryption_key()
 }
 

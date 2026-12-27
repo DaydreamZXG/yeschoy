@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActivationToolId } from "../../domain/configuration/activation";
+import type { AutoImageMcpInput } from "../../domain/image-mcp/imageMcpApi";
 import type { OpenResult } from "../../domain/configuration/launchApi";
 import { modelDisplayName } from "../../domain/model-profiles/profile";
 import type { JoinActivate } from "./joinActivate";
@@ -19,6 +20,9 @@ interface Props {
   onOpen?: (toolId: ActivationToolId) => Promise<OpenResult>;
   cursorppAllowed: boolean;
   setCursorppAllowed: Dispatch<SetStateAction<boolean>>;
+  autoImageMcp: AutoImageMcpInput | null;
+  injectImageMcp: boolean;
+  setInjectImageMcp: Dispatch<SetStateAction<boolean>>;
 }
 
 /** 底栏：这次点下去会怎样的一句话，加上「接入」「安装」「改回原样」这几个按钮。 */
@@ -32,6 +36,9 @@ export function JoinFooter({
   onOpen,
   cursorppAllowed,
   setCursorppAllowed,
+  autoImageMcp,
+  injectImageMcp,
+  setInjectImageMcp,
 }: Props) {
   const { t } = useTranslation();
   const {
@@ -61,16 +68,39 @@ export function JoinFooter({
     activate;
   const extras = joinToolExtras(app);
   const Consent = extras.Consent;
-  const showConsent = !!Consent && (!missing || (absent && selfInstall));
+  const actionReady = !missing || (absent && selfInstall);
+  const showConsent = !!Consent && actionReady;
+  const showImageMcp = !!autoImageMcp && !retired && actionReady;
   return (
     <div className="join-footer">
-      {showConsent && (
+      {(showConsent || showImageMcp) && (
         <div className="join-consent">
-          <Consent
-            checked={cursorppAllowed}
-            onChange={setCursorppAllowed}
-            installing={absent && selfInstall}
-          />
+          {showConsent && (
+            <Consent
+              checked={cursorppAllowed}
+              onChange={setCursorppAllowed}
+              installing={absent && selfInstall}
+            />
+          )}
+          {showImageMcp && (
+            <label className="cl-note" data-testid="kaifan-join-image-mcp">
+              <input
+                type="checkbox"
+                data-testid="kaifan-join-image-mcp-toggle"
+                checked={injectImageMcp}
+                onChange={(event) => setInjectImageMcp(event.target.checked)}
+              />{" "}
+              {t(
+                autoImageMcp.models.length > 1
+                  ? "screens.join.imageMcpToggleMany"
+                  : "screens.join.imageMcpToggleOne",
+                {
+                  model: autoImageMcp.defaultModel,
+                  count: autoImageMcp.models.length,
+                },
+              )}
+            </label>
+          )}
         </div>
       )}
       <div className="pf">

@@ -305,6 +305,16 @@ pub(super) fn owned_token(
     name_matches && token.get("group").and_then(Value::as_str) == Some(group)
 }
 
+/// 还在有效期、没被停用的密钥 —— 型号列表对不对另说。
+fn token_active(token: &serde_json::Map<String, Value>) -> bool {
+    let expiry = token
+        .get("expired_time")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    token.get("status").and_then(Value::as_i64) == Some(1)
+        && (expiry == -1 || expiry > (now_epoch_ms() / 1000) as i64)
+}
+
 pub(super) fn reusable_token(
     token: &serde_json::Map<String, Value>,
     name: &str,
@@ -317,13 +327,8 @@ pub(super) fn reusable_token(
     if token.get("plan_scoped").and_then(Value::as_bool) == Some(true) {
         return token.get("status").and_then(Value::as_i64) == Some(1);
     }
-    let expiry = token
-        .get("expired_time")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
     owned_token(token, name, group, exact)
-        && token.get("status").and_then(Value::as_i64) == Some(1)
-        && (expiry == -1 || expiry > (now_epoch_ms() / 1000) as i64)
+        && token_active(token)
         && token.get("model_limits_enabled").and_then(Value::as_bool) == Some(true)
         && token
             .get("model_limits")
@@ -498,7 +503,53 @@ pub(super) async fn acquire_token_using(
             id,
             key: fetch_token_key(api, origin, id).await?,
             created: false,
+            updated: None,
             retire_after_commit,
+        });
+    }
+
+    // 型号集合变了的在用自己的密钥：原地把型号列表改成这次要的，不再新铸一把 ——
+    // 否则账号里每改一次型号就多一把钥匙。接入后面失败时，按 updated 存着的
+    // 改动前内容 PUT 回去（restore_updated_tokens）。
+    if let Some((id, original)) = tokens
+        .iter()
+        .filter(|token| owned_token(token, &prefix, group, false))
+        .filter(|token| token_is_ours(token, &prefix))
+        .filter(|token| token_active(token))
+        .filter_map(|token| {
+            token
+                .get("id")
+                .and_then(Value::as_u64)
+                .map(|id| (id, token))
+        })
+        .max_by_key(|(id, _)| *id)
+    {
+        let mut body = original.clone();
+        body.insert("model_limits_enabled".into(), Value::Bool(true));
+        body.insert("model_limits".into(), Value::String(model_ids.join(",")));
+        let (status, value) = api
+            .request(
+                Method::PUT,
+                &format!("{origin}/api/token/"),
+                Some(Value::Object(body)),
+            )
+            .await?;
+        if matches!(status, 401 | 403) {
+            return Err(ActivationFailure::SignedOut);
+        }
+        if !server_success(status, &value) {
+            log_token_rejection("update", status, &value);
+            return Err(ActivationFailure::ServerUnavailable);
+        }
+        return Ok(TokenLease {
+            id,
+            key: fetch_token_key(api, origin, id).await?,
+            created: false,
+            updated: Some(Value::Object(original.clone())),
+            retire_after_commit: retire_after_commit
+                .into_iter()
+                .filter(|stale| *stale != id)
+                .collect(),
         });
     }
 
@@ -557,6 +608,7 @@ pub(super) async fn acquire_token_using(
         id,
         key,
         created: true,
+        updated: None,
         retire_after_commit,
     })
 }
@@ -592,6 +644,28 @@ pub(super) async fn delete_created_tokens(
             .iter()
             .map(|(_, lease)| delete_created_token(api, origin, lease)),
     )
+    .await;
+}
+
+/// 收回时与删新铸密钥并列的一步：这次接入原地改过的密钥，按改动前的内容 PUT 回去。
+/// 失败和删除失败一样只吞掉：密钥还在，只是型号范围不同，用户重试接入时会再对上。
+pub(super) async fn restore_updated_tokens(
+    api: &impl TokenApi,
+    origin: &str,
+    leases: &[(String, TokenLease)],
+) {
+    futures::future::join_all(leases.iter().map(|(_, lease)| async move {
+        let Some(original) = &lease.updated else {
+            return;
+        };
+        let _ = api
+            .request(
+                Method::PUT,
+                &format!("{origin}/api/token/"),
+                Some(original.clone()),
+            )
+            .await;
+    }))
     .await;
 }
 

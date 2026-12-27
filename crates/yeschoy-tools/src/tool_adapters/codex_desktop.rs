@@ -296,6 +296,8 @@ fn ensure_desktop_conversation_detail_mode(
 }
 
 const CODEX_ULTRA_DESCRIPTION: &str = "Maximum reasoning with automatic task delegation";
+/// Codex 档位表里 ultra 之上还有一档 `persistent`（持续工作直到任务完成）。
+const CODEX_PERSISTENT_DESCRIPTION: &str = "Keeps working persistently until the task is complete";
 
 /// Codex 客户端的 `ultra` 档位（自动任务委派 + 最高推理）。
 ///
@@ -392,8 +394,16 @@ fn catalog_value(model: &str, transport: CodexTransport) -> Result<Value, Adapte
     {
         levels.push(json!({"effort": "ultra", "description": CODEX_ULTRA_DESCRIPTION}));
     }
-    let default_level = profile
-        .and_then(|p| p.default_reasoning.as_deref())
+    // persistent 是 Codex 档位表里最高的一档，和 ultra 一样补给 Codex 内置目录
+    // 覆盖到的主力 GPT 型号；目录自己登记了 persistent 的未来型号原样保留。
+    if levels.iter().any(|level| level["effort"] == "ultra")
+        && !levels.iter().any(|level| level["effort"] == "persistent")
+        && supports_codex_ultra(model)
+    {
+        levels.push(json!({"effort": "persistent", "description": CODEX_PERSISTENT_DESCRIPTION}));
+    }
+    let default_level = crate::tool_model_profile::preferred_default_effort(model)
+        .or_else(|| profile.and_then(|p| p.default_reasoning.as_deref()))
         .or(fallback_default)
         .or_else(|| {
             if levels.is_empty() {
@@ -1329,25 +1339,28 @@ mod tests {
     }
 
     #[test]
-    fn only_unknown_openai_reasoning_models_get_the_five_level_fallback() {
+    fn codex_catalog_efforts_match_the_model_and_its_fallback() {
+        // 主力 GPT 可以补 persistent；有 ultra 的其他变体不一定能补。
+        let main_gpt: &[&str] = &[
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ];
+        let through_ultra: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
         for (model, expected) in [
-            (
-                "gpt-99.1-future",
-                &["low", "medium", "high", "xhigh", "max", "ultra"][..],
-            ),
-            (
-                "openai/GPT-99-future",
-                &["low", "medium", "high", "xhigh", "max", "ultra"],
-            ),
+            ("gpt-99.1-future", main_gpt),
+            ("openai/GPT-99-future", main_gpt),
             ("o99-future", &["low", "medium", "high", "xhigh", "max"]),
-            (
-                "gpt-99-preview",
-                &["low", "medium", "high", "xhigh", "max", "ultra"],
-            ),
-            (
-                "gpt-99-luna",
-                &["low", "medium", "high", "xhigh", "max", "ultra"],
-            ),
+            ("gpt-99-preview", main_gpt),
+            ("gpt-99-luna", through_ultra),
+            ("gpt-99-mini", through_ultra),
+            ("gpt-99-nano", through_ultra),
+            ("gpt-99-spark", through_ultra),
+            ("gpt-99-pro", &[]),
             (
                 "gpt-6-luna",
                 &["none", "low", "medium", "high", "xhigh", "max", "ultra"],
@@ -1358,7 +1371,16 @@ mod tests {
             ),
             (
                 "gpt-5.6-sol",
-                &["none", "low", "medium", "high", "xhigh", "max", "ultra"],
+                &[
+                    "none",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                    "ultra",
+                    "persistent",
+                ],
             ),
             ("gpt-5-pro", &[]),
             ("openai/GPT-5-PRO-2025-10-06", &[]),
@@ -1401,11 +1423,15 @@ mod tests {
             if expected.is_empty() {
                 assert!(entry["default_reasoning_level"].is_null(), "{model}");
             } else {
-                assert!(entry["default_reasoning_level"].is_string(), "{model}");
+                let default = entry["default_reasoning_level"].as_str().unwrap();
+                assert!(expected.contains(&default), "{model}: {default}");
+                if expected.contains(&"persistent") {
+                    assert_eq!(default, "xhigh", "{model}");
+                }
             }
         }
         let astra = bridge_catalog_models(&["gpt-6.3-astra".into()]).unwrap();
-        assert_eq!(astra["models"][0]["default_reasoning_level"], "medium");
+        assert_eq!(astra["models"][0]["default_reasoning_level"], "xhigh");
         let flash = bridge_catalog_models(&["deepseek-flash".into()]).unwrap();
         assert_eq!(flash["models"][0]["display_name"], "DeepSeek Flash");
         assert_eq!(flash["models"][0]["default_reasoning_level"], "high");
@@ -1432,10 +1458,25 @@ mod tests {
             .iter()
             .map(|v| v["effort"].as_str().unwrap())
             .collect();
-        assert_eq!(levels, ["low", "medium", "high", "xhigh", "max", "ultra"]);
+        assert_eq!(
+            levels,
+            [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
+        );
         assert_eq!(
             gpt["supported_reasoning_levels"][5]["description"],
             CODEX_ULTRA_DESCRIPTION
+        );
+        assert_eq!(
+            gpt["supported_reasoning_levels"][6]["description"],
+            CODEX_PERSISTENT_DESCRIPTION
         );
         let ds = &catalog["models"][1];
         assert_eq!(ds["default_reasoning_level"], "high");
@@ -1453,9 +1494,17 @@ mod tests {
             .collect();
         assert_eq!(
             sol_levels,
-            ["low", "medium", "high", "xhigh", "max", "ultra"]
+            [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
         );
-        assert_eq!(sol["models"][0]["default_reasoning_level"], "medium");
+        assert_eq!(sol["models"][0]["default_reasoning_level"], "xhigh");
         let grok = bridge_catalog_models(&["grok-4.7".into()]).unwrap();
         let grok_levels: Vec<_> = grok["models"][0]["supported_reasoning_levels"]
             .as_array()

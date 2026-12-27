@@ -939,7 +939,7 @@ async fn responses(
         let chunks = upstream
             .bytes_stream()
             .map(|chunk| chunk.map_err(std::io::Error::other));
-        let events = converted.response_stream_from_chat(chunks);
+        let events = end_at_terminal_event("chat", converted.response_stream_from_chat(chunks));
         let recorded = record_responses_sse_stream(events, history, session_scope);
         return Response::builder()
             .status(StatusCode::OK)
@@ -1122,7 +1122,10 @@ async fn forward_as_messages(
         let chunks = upstream
             .bytes_stream()
             .map(|chunk| chunk.map_err(std::io::Error::other));
-        return event_stream(converted.response_stream_from_messages(chunks));
+        return event_stream(end_at_terminal_event(
+            "messages",
+            converted.response_stream_from_messages(chunks),
+        ));
     }
 
     let Ok(bytes) = to_bytes_from(upstream).await else {
@@ -1160,6 +1163,45 @@ fn event_stream(
         .header(header::CONTENT_TYPE, "text/event-stream")
         .body(Body::from_stream(events))
         .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "response failed"))
+}
+
+/// 转好的流发出终止事件就收尾，不再等站点关连接。
+///
+/// 上游的转换器在 `message_stop` 之后还会一直读到站点断开才结束；有的中转（号池、
+/// 带缓冲的反代）在 `message_stop` 之后不立刻关连接，Codex 这边就一直挂着，
+/// 直到连接被谁掐断 —— 账单上那一次调用早就结束了，界面却要等几分钟才动。
+/// Chat 那条路在 `[DONE]` 就收尾，这里把两条路对齐。终止事件之后转换器不会再产出
+/// 任何东西，提前收尾丢不掉内容；断开上游的那条连接也只是读完了的响应。
+fn end_at_terminal_event(
+    route: &'static str,
+    events: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    let started = std::time::Instant::now();
+    async_stream::stream! {
+        let mut events = std::pin::pin!(events);
+        while let Some(item) = events.next().await {
+            let terminal = matches!(&item, Ok(event) if is_terminal_event(event));
+            yield item;
+            if terminal {
+                log::info!(
+                    "codex_bridge stage=stream_finished route={route} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
+                return;
+            }
+        }
+    }
+}
+
+fn is_terminal_event(event: &[u8]) -> bool {
+    let first_line = event
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    matches!(
+        first_line,
+        b"event: response.completed" | b"event: response.failed" | b"event: response.incomplete"
+    )
 }
 
 /// 一段没标 `text/event-stream` 的响应体，开头是不是 SSE 的字段行。
@@ -2563,6 +2605,14 @@ mod tests {
         assert_eq!(std::str::from_utf8(&arrived).unwrap(), sent_body);
     }
 
+    #[test]
+    fn chat_maps_codex_persistent_to_the_highest_declared_effort() {
+        for (model, expected) in [("gpt-6-astra", "ultra"), ("gpt-5.6-sol", "max")] {
+            let chat = convert(model, "persistent", json!({}));
+            assert_eq!(chat["reasoning_effort"], expected, "{model}");
+        }
+    }
+
     #[tokio::test]
     async fn unknown_gpt_effort_reaches_both_upstream_transports() {
         let (origin, mut received) = stub_upstream(
@@ -2577,7 +2627,16 @@ mod tests {
             state.credential.models[0].codex_transport = Some(transport.into());
             let token = state.local_token.clone();
             let shared = Arc::new(RwLock::new(Arc::new(state)));
-            for effort in ["low", "medium", "high", "xhigh", "max"] {
+            // Responses 保留原值；Chat 只发模型目录实际支持的档位。
+            for (effort, chat_effort) in [
+                ("low", "low"),
+                ("medium", "medium"),
+                ("high", "high"),
+                ("xhigh", "xhigh"),
+                ("max", "max"),
+                ("ultra", "ultra"),
+                ("persistent", "ultra"),
+            ] {
                 let response = dispatch(
                     State(shared.clone()),
                     signed(
@@ -2593,7 +2652,7 @@ mod tests {
                 assert_eq!(sent["model"], model);
                 if transport == "chat_bridge" {
                     assert_eq!(path, "/v1/chat/completions");
-                    assert_eq!(sent["reasoning_effort"], effort);
+                    assert_eq!(sent["reasoning_effort"], chat_effort, "{effort}");
                 } else {
                     assert_eq!(path, "/v1/responses");
                     assert_eq!(sent["reasoning"]["effort"], effort);
@@ -2978,6 +3037,52 @@ mod tests {
         assert_eq!(call["call_id"], "toolu_gmail");
         assert_eq!(call["namespace"], "mcp__codex_apps__gmail");
         assert_eq!(call["name"], "_search_emails");
+    }
+
+    /// 有的中转发完 `message_stop` 不关连接。Codex 等的是这条流结束：
+    /// 跟着站点一起挂着，一次早就结束的调用会让界面卡上几分钟。
+    #[tokio::test]
+    async fn a_messages_stream_ends_at_message_stop_even_if_the_relay_keeps_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/v1/messages",
+            axum::routing::post(|| async {
+                let lingering = futures::stream::iter([Ok::<_, std::io::Error>(
+                    Bytes::from_static(MESSAGES_SSE.as_bytes()),
+                )])
+                .chain(futures::stream::pending());
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    Body::from_stream(lingering),
+                )
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut state = pointed_at(&origin);
+        state.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let token = state.local_token.clone();
+        let shared = Arc::new(RwLock::new(Arc::new(state)));
+
+        let response = dispatch(
+            State(shared),
+            signed("/codex/v1/responses", &token, streaming_claude_request()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = tokio::time::timeout(
+            Duration::from_secs(3),
+            to_bytes(response.into_body(), 1024 * 1024),
+        )
+        .await
+        .expect("message_stop 之后流必须结束，不能等站点关连接")
+        .unwrap();
+        let events = data_events(&body);
+        assert_eq!(
+            events.last().and_then(|event| event["type"].as_str()),
+            Some("response.completed"),
+            "{events:?}"
+        );
     }
 
     /// 有的网关不理会 `stream: true`，回一整条 JSON。Codex 等的是事件流：

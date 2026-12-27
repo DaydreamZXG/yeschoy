@@ -37,7 +37,7 @@ const TOKEN_PAGE_SIZE: usize = 100;
 /// 最多翻这么多页。中转默认每用户 1000 把密钥，20 页绰绰有余；真有账户超过
 /// 这个数，后面的就当没有 —— 宁可多铸一把，也不在接入路径上无限翻页。
 const TOKEN_PAGE_LIMIT: usize = 20;
-pub static ACTIVATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub use crate::ACTIVATION_LOCK;
 const ACTIVATION_PROGRESS_EVENT: &str = "yeschoy://activation-progress";
 const ACTIVATION_PROGRESS_TOTAL: u8 = 7;
 const CONNECTION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -196,6 +196,9 @@ pub struct ToolActivationRequest {
     /// 里有专门的测试防止这种隐式同意（ru056），不能在这里破例。
     #[serde(default)]
     displace_claude_login: bool,
+    /// 可选：接入 Codex / Claude Code 时顺带注入生图 MCP 的默认模型与分组列表。
+    #[serde(default)]
+    image_mcp: Option<crate::image_mcp_activation::AutoImageMcpInput>,
 }
 
 impl ToolActivationRequest {
@@ -227,6 +230,8 @@ pub struct ToolActivationProjection {
     /// 但界面必须说得出少了谁 —— 否则用户看到「接入完成」，而列表里那个模型
     /// 其实不能用，比直接失败还糟。
     skipped: Vec<SkippedBinding>,
+    /// 顺带注入生图 MCP 的结果：`none`（未请求）、`connected`（已注入）、`failed`（注入失败，主接入不受影响）。
+    image_mcp: &'static str,
 }
 
 /// 被跳过的一个绑定，带上它自己的原因码。
@@ -248,9 +253,9 @@ impl ToolActivationProjection {
     ) -> Self {
         Self {
             request_id: request.request_id.clone(),
-            // 5：新增 `skipped`。渲染层的 `exactKeys` 要求键集完全一致，所以
-            // 加字段必须升版本，不能在 4 上悄悄多带一个键。
-            schema_version: 5,
+            // 6：新增 `imageMcp`（生图 MCP 联动结果）。渲染层的 `exactKeys` 要求键集
+            // 完全一致，所以加字段必须升版本，不能在旧版本上悄悄多带一个键。
+            schema_version: 6,
             status,
             tool_id: request.tool_id.clone(),
             model_id: request.model_id.clone(),
@@ -259,6 +264,7 @@ impl ToolActivationProjection {
             reason_code,
             models: request.bindings(),
             skipped: Vec::new(),
+            image_mcp: "none",
         }
     }
 
@@ -271,6 +277,11 @@ impl ToolActivationProjection {
     /// 不能借用来表达别的意思。界面自己从 `skipped` 里找那一个。
     fn with_skipped(mut self, skipped: Vec<SkippedBinding>) -> Self {
         self.skipped = skipped;
+        self
+    }
+
+    fn with_image_mcp(mut self, image_mcp: &'static str) -> Self {
+        self.image_mcp = image_mcp;
         self
     }
 }
@@ -350,6 +361,8 @@ struct TokenLease {
     id: u64,
     key: String,
     created: bool,
+    /// 这次接入原地改过型号列表的密钥：存着改动前的完整内容，收回时 PUT 回去。
+    updated: Option<Value>,
     retire_after_commit: Vec<u64>,
 }
 
@@ -698,6 +711,10 @@ pub async fn connection_manage(
                 // 接入时挪走的 claude.ai 登录态搬回来。没接管过就什么都不做。
                 if request.tool_id == "claude_code" {
                     crate::claude_login_takeover::restore().map_err(|_| ())?;
+                }
+                // 接入 Codex / Claude Code 时顺带注入的生图 MCP 一并按三方合并撤回（不动用户自己的其他 MCP）。
+                if let Some(tool) = ToolId::from_slug(&request.tool_id) {
+                    crate::image_mcp_activation::disconnect_client_for_tool_restore(tool);
                 }
             }
             Ok(kept)
@@ -1295,6 +1312,7 @@ mod tests {
                 id: 1,
                 key: "sk-x".into(),
                 created: true,
+                updated: None,
                 retire_after_commit: vec![],
             },
         )];
@@ -1576,6 +1594,7 @@ mod tests {
                 id: 1,
                 key: "synthetic-key".into(),
                 created: false,
+                updated: None,
                 retire_after_commit: vec![],
             },
         )];
@@ -1773,6 +1792,7 @@ mod tests {
                     id: 1,
                     key: "synthetic-key-cheap".into(),
                     created: false,
+                    updated: None,
                     retire_after_commit: vec![],
                 },
             ),
@@ -1782,6 +1802,7 @@ mod tests {
                     id: 2,
                     key: "synthetic-key-standard".into(),
                     created: false,
+                    updated: None,
                     retire_after_commit: vec![],
                 },
             ),
@@ -1815,10 +1836,11 @@ mod tests {
             "tool_request_verified",
         ))
         .unwrap();
-        // 5：新增 `skipped`（跳过的绑定）。渲染层按键集精确校验，加字段必须升版本。
-        assert_eq!(out["schemaVersion"], 5);
+        // 6：新增 `imageMcp`（生图 MCP 联动结果）。渲染层按键集精确校验，加字段必须升版本。
+        assert_eq!(out["schemaVersion"], 6);
         assert_eq!(out["models"].as_array().unwrap().len(), 2);
         assert!(out["skipped"].as_array().unwrap().is_empty());
+        assert_eq!(out["imageMcp"], "none");
         assert!(!out.to_string().contains("synthetic-key"));
         for bad in [
             json!([]),
@@ -1901,6 +1923,7 @@ mod tests {
             installation_job_id: None,
             restart_running_app: false,
             displace_claude_login: false,
+            image_mcp: None,
         }
     }
 
@@ -2038,6 +2061,7 @@ mod tests {
                         id: 5,
                         key: "sk-minted-now".into(),
                         created: true,
+                        updated: None,
                         retire_after_commit: vec![],
                     },
                 ),
@@ -2047,6 +2071,7 @@ mod tests {
                         id: 6,
                         key: "sk-reused".into(),
                         created: false,
+                        updated: None,
                         retire_after_commit: vec![],
                     },
                 ),
@@ -2092,6 +2117,7 @@ mod tests {
                     id: 7,
                     key: "sk-minted-now".into(),
                     created: true,
+                    updated: None,
                     retire_after_commit: vec![],
                 },
             )],
@@ -2215,6 +2241,16 @@ mod tests {
                     200,
                     json!({"success":true,"data":{"key":format!("synthetic-only-test-token-{id:04}")}}),
                 ));
+            }
+            if method == Method::PUT && path == "/api/token/" {
+                let updated = body.unwrap();
+                let target_id = updated["id"].as_u64().unwrap_or(0);
+                let slot = tokens
+                    .iter_mut()
+                    .find(|t| t["id"].as_u64() == Some(target_id))
+                    .expect("PUT must target an existing token");
+                *slot = updated;
+                return Ok((200, json!({"success":true,"message":""})));
             }
             if method == Method::DELETE {
                 tokens.retain(|t| t["id"] != id);
@@ -2580,12 +2616,30 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(replacement.created);
-        assert_ne!(replacement.id, first.id);
-        assert_eq!(replacement.retire_after_commit, vec![first.id]);
+        assert!(!replacement.created);
+        assert_eq!(replacement.id, first.id);
+        assert!(replacement.retire_after_commit.is_empty());
+        assert!(replacement.updated.is_some());
+        {
+            let tokens = api.tokens.lock().unwrap();
+            assert_eq!(
+                tokens.len(),
+                1,
+                "active key is updated in place without minting a second one"
+            );
+            assert_eq!(tokens[0]["model_limits"], "model-c");
+        }
+
+        // Rolling back restores the previous model_limits snapshot.
+        tokens::restore_updated_tokens(
+            &api,
+            "https://mock.invalid",
+            &[("default".to_string(), replacement)],
+        )
+        .await;
         let tokens = api.tokens.lock().unwrap();
-        assert_eq!(tokens.len(), 2, "old key stays valid until local commit");
-        assert_eq!(tokens[1]["model_limits"], "model-c");
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0]["model_limits"], "model-b,model-a");
     }
 
     #[test]
@@ -2899,6 +2953,7 @@ mod tests {
             installation_job_id: None,
             restart_running_app: false,
             displace_claude_login: false,
+            image_mcp: None,
         };
         assert!(request_is_valid(&valid));
         let mut invalid = valid.clone();
@@ -2926,6 +2981,7 @@ mod tests {
             installation_job_id: None,
             restart_running_app: false,
             displace_claude_login: false,
+            image_mcp: None,
         };
         assert!(request_is_valid(&valid));
         valid.line_id = "station_connect:http://example.com".into();

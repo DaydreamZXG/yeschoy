@@ -193,6 +193,32 @@ describe("desktop tool activation boundary", () => {
     const { skipped: _skipped, ...v4 } = { ...v5, schemaVersion: 4 };
     expect(decodeToolActivation(v4, "activate-test")).not.toBeNull();
   });
+
+  it("decodes v6 imageMcp outcome and rejects invalid imageMcp values", () => {
+    const bindings = [{ modelId: "gpt-5.4", billingGroup: "default" }];
+    const v6 = {
+      ...projection(),
+      schemaVersion: 6,
+      toolId: "codex_desktop",
+      modelId: "gpt-5.4",
+      billingGroup: "default",
+      models: bindings,
+      skipped: [],
+      imageMcp: "connected",
+    };
+    expect(decodeToolActivation(v6, "activate-test")).toEqual(v6);
+    expect(
+      decodeToolActivation({ ...v6, imageMcp: "none" }, "activate-test"),
+    ).not.toBeNull();
+    expect(
+      decodeToolActivation({ ...v6, imageMcp: "failed" }, "activate-test"),
+    ).not.toBeNull();
+    expect(
+      decodeToolActivation({ ...v6, imageMcp: "unknown" }, "activate-test"),
+    ).toBeNull();
+    const { imageMcp: _missing, ...missingField } = v6;
+    expect(decodeToolActivation(missingField, "activate-test")).toBeNull();
+  });
   it("accepts only the exact secret-free native projection", () => {
     expect(decodeToolActivation(projection(), "activate-test")).toEqual(
       projection(),
